@@ -1,0 +1,368 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Hardened Global Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerified() && request.auth.token.email == 'Martiligando@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (synced with firebase-blueprint.json)
+    // -------------------------------------------------------------------------
+    function isValidAdmin(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == adminUid &&
+        isValidString(data.email, 3, 254) &&
+        isValidString(data.displayName, 1, 120) &&
+        data.role in ['owner', 'admin'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGallery(data, galleryId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'slug', 'eventName', 'clientName', 'eventDate',
+          'category', 'status', 'accessMode', 'allowIndividualDownload',
+          'allowBulkDownload', 'expiresAt', 'photoCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'slug', 'eventName', 'clientName', 'eventDate',
+          'category', 'description', 'status', 'accessMode', 'passwordHash',
+          'allowIndividualDownload', 'allowBulkDownload', 'expiresAt',
+          'photoCount', 'coverMediaId', 'driveFolderId', 'driveLastSyncedAt',
+          'draftConfig', 'publishedConfig', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == galleryId &&
+        isValidId(data.ownerUid) &&
+        isValidString(data.slug, 2, 80) &&
+        data.slug.matches('^[a-z0-9\\-]+$') &&
+        isValidString(data.eventName, 1, 140) &&
+        isValidString(data.clientName, 1, 120) &&
+        isValidString(data.eventDate, 1, 32) &&
+        data.category in ['Wedding', 'Birthday', 'Corporate event', 'Photobooth', 'Studio session', 'Other'] &&
+        isOptionalString(data, 'description', 1000) &&
+        data.status in ['draft', 'published', 'expired', 'archived'] &&
+        data.accessMode in ['unlisted', 'password'] &&
+        isOptionalString(data, 'passwordHash', 256) &&
+        data.allowIndividualDownload is bool &&
+        data.allowBulkDownload is bool &&
+        isValidString(data.expiresAt, 1, 40) &&
+        data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 50000 &&
+        isOptionalString(data, 'coverMediaId', 128) &&
+        isOptionalString(data, 'driveFolderId', 128) &&
+        isOptionalString(data, 'driveLastSyncedAt', 40) &&
+        (!('draftConfig' in data) || data.draftConfig is map) &&
+        (!('publishedConfig' in data) || data.publishedConfig is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryMedia(data, mediaId) {
+      return data.keys().hasAll([
+          'id', 'galleryId', 'ownerUid', 'filename', 'mimeType',
+          'width', 'height', 'sortOrder', 'hidden', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'galleryId', 'ownerUid', 'driveFileId', 'filename', 'mimeType',
+          'width', 'height', 'sizeBytes', 'collectionId', 'sortOrder',
+          'hidden', 'isPhotostrip', 'takenAt', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == mediaId &&
+        isValidId(data.galleryId) &&
+        isValidId(data.ownerUid) &&
+        isOptionalString(data, 'driveFileId', 128) &&
+        isValidString(data.filename, 1, 255) &&
+        isValidString(data.mimeType, 1, 64) &&
+        data.width is int && data.width > 0 && data.width <= 30000 &&
+        data.height is int && data.height > 0 && data.height <= 30000 &&
+        (!('sizeBytes' in data) || (data.sizeBytes is int && data.sizeBytes >= 0)) &&
+        isOptionalString(data, 'collectionId', 128) &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000 &&
+        data.hidden is bool &&
+        (!('isPhotostrip' in data) || data.isPhotostrip is bool) &&
+        isOptionalString(data, 'takenAt', 40) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCollection(data, collectionId) {
+      return data.keys().hasAll(['id', 'galleryId', 'ownerUid', 'name', 'sortOrder', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'galleryId', 'ownerUid', 'name', 'sortOrder', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == collectionId &&
+        isValidId(data.galleryId) &&
+        isValidId(data.ownerUid) &&
+        isValidString(data.name, 1, 80) &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 500 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFavoriteSubmission(data, favoriteId) {
+      return data.keys().hasAll(['id', 'galleryId', 'sessionKey', 'mediaIds', 'isPrintInquiry', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'galleryId', 'sessionKey', 'guestName', 'guestEmail', 'note', 'mediaIds', 'isPrintInquiry', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == favoriteId &&
+        isValidId(data.galleryId) &&
+        isValidString(data.sessionKey, 4, 128) &&
+        isOptionalString(data, 'guestName', 120) &&
+        isOptionalString(data, 'guestEmail', 254) &&
+        isOptionalString(data, 'note', 600) &&
+        data.mediaIds is list &&
+        data.mediaIds.size() <= 200 &&
+        (data.mediaIds.size() == 0 || (data.mediaIds[0] is string && data.mediaIds[0].size() <= 128)) &&
+        data.isPrintInquiry is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAnalytics(data, analyticsId) {
+      return data.keys().hasAll([
+          'id', 'galleryId', 'dateKey', 'visits', 'uniqueSessions',
+          'photoDownloads', 'bulkDownloads', 'favoritesCount', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'galleryId', 'dateKey', 'visits', 'uniqueSessions',
+          'photoDownloads', 'bulkDownloads', 'favoritesCount', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == analyticsId &&
+        isValidId(data.galleryId) &&
+        isValidString(data.dateKey, 10, 10) &&
+        data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.visits is int && data.visits >= 0 &&
+        data.uniqueSessions is int && data.uniqueSessions >= 0 &&
+        data.photoDownloads is int && data.photoDownloads >= 0 &&
+        data.bulkDownloads is int && data.bulkDownloads >= 0 &&
+        data.favoritesCount is int && data.favoritesCount >= 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data, settingId) {
+      return data.keys().hasAll([
+          'id', 'businessName', 'defaultTheme', 'defaultExpirationDays',
+          'defaultAllowIndividualDownload', 'defaultAllowBulkDownload', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'businessName', 'logoText', 'contactEmail', 'websiteUrl',
+          'facebookUrl', 'messengerUrl', 'footerMessage', 'defaultTheme',
+          'defaultExpirationDays', 'defaultAllowIndividualDownload',
+          'defaultAllowBulkDownload', 'publicBaseUrl', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == settingId &&
+        isValidString(data.businessName, 1, 120) &&
+        isOptionalString(data, 'logoText', 80) &&
+        isOptionalString(data, 'contactEmail', 254) &&
+        isOptionalString(data, 'websiteUrl', 300) &&
+        isOptionalString(data, 'facebookUrl', 300) &&
+        isOptionalString(data, 'messengerUrl', 300) &&
+        isOptionalString(data, 'footerMessage', 240) &&
+        data.defaultTheme in ['light', 'dark'] &&
+        data.defaultExpirationDays is int && data.defaultExpirationDays >= 1 && data.defaultExpirationDays <= 3650 &&
+        data.defaultAllowIndividualDownload is bool &&
+        data.defaultAllowBulkDownload is bool &&
+        isOptionalString(data, 'publicBaseUrl', 300) &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Blocks (100% blueprint coverage)
+    // -------------------------------------------------------------------------
+
+    // 1. admins (PII isolated to owner or verified admin)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isVerified() && (request.auth.uid == adminUid || isBootstrappedOwner());
+      allow list: if isBootstrappedOwner() && resource.data.role in ['owner', 'admin'];
+      allow create: if isValidId(adminUid) &&
+        isBootstrappedOwner() &&
+        isValidAdmin(incoming(), adminUid) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(adminUid) &&
+        isBootstrappedOwner() &&
+        isValidAdmin(incoming(), adminUid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'email']);
+      allow delete: if isValidId(adminUid) && isBootstrappedOwner() && adminUid != request.auth.uid;
+    }
+
+    // 2. galleries (private admin metadata; public access served exclusively via sanitized API)
+    match /galleries/{galleryId} {
+      allow get: if isValidId(galleryId) && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid is string;
+      allow create: if isValidId(galleryId) &&
+        isValidGallery(incoming(), galleryId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(galleryId) &&
+        isValidGallery(incoming(), galleryId) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'slug', 'eventName', 'clientName', 'eventDate', 'category',
+            'description', 'status', 'accessMode', 'passwordHash',
+            'allowIndividualDownload', 'allowBulkDownload', 'expiresAt',
+            'photoCount', 'coverMediaId', 'driveFolderId', 'driveLastSyncedAt',
+            'draftConfig', 'publishedConfig', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(galleryId) && isAdmin();
+    }
+
+    // 3. galleryMedia (contains private driveFileId; master gate verifies parent gallery exists)
+    match /galleryMedia/{mediaId} {
+      allow get: if isValidId(mediaId) && isAdmin();
+      allow list: if isAdmin() && resource.data.galleryId is string;
+      allow create: if isValidId(mediaId) &&
+        isValidGalleryMedia(incoming(), mediaId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/galleries/$(incoming().galleryId));
+      allow update: if isValidId(mediaId) &&
+        isValidGalleryMedia(incoming(), mediaId) &&
+        incoming().id == existing().id &&
+        incoming().galleryId == existing().galleryId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'collectionId', 'sortOrder', 'hidden', 'isPhotostrip', 'filename'
+        ]);
+      allow delete: if isValidId(mediaId) && isAdmin();
+    }
+
+    // 4. collections (master gate verifies parent gallery exists)
+    match /collections/{collectionId} {
+      allow get: if isValidId(collectionId) && isAdmin();
+      allow list: if isAdmin() && resource.data.galleryId is string;
+      allow create: if isValidId(collectionId) &&
+        isValidCollection(incoming(), collectionId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/galleries/$(incoming().galleryId));
+      allow update: if isValidId(collectionId) &&
+        isValidCollection(incoming(), collectionId) &&
+        incoming().id == existing().id &&
+        incoming().galleryId == existing().galleryId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sortOrder']);
+      allow delete: if isValidId(collectionId) && isAdmin();
+    }
+
+    // 5. gallerySessions (strictly server-side managed; never accessible to client SDK)
+    match /gallerySessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    // 6. favorites (PII isolated: readable only by verified admins; guests submit via validated server API or verified write)
+    match /favorites/{favoriteId} {
+      allow get: if isValidId(favoriteId) && isAdmin();
+      allow list: if isAdmin() && resource.data.galleryId is string;
+      allow create: if isValidId(favoriteId) &&
+        isValidFavoriteSubmission(incoming(), favoriteId) &&
+        incoming().createdAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/galleries/$(incoming().galleryId));
+      allow update: if false;
+      allow delete: if isValidId(favoriteId) && isAdmin();
+    }
+
+    // 7. galleryAnalytics (admin read/write; daily aggregated counters)
+    match /galleryAnalytics/{analyticsId} {
+      allow get: if isValidId(analyticsId) && isAdmin();
+      allow list: if isAdmin() && resource.data.galleryId is string;
+      allow create: if isValidId(analyticsId) &&
+        isValidAnalytics(incoming(), analyticsId) &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/galleries/$(incoming().galleryId));
+      allow update: if isValidId(analyticsId) &&
+        isValidAnalytics(incoming(), analyticsId) &&
+        incoming().id == existing().id &&
+        incoming().galleryId == existing().galleryId &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'visits', 'uniqueSessions', 'photoDownloads', 'bulkDownloads', 'favoritesCount', 'updatedAt'
+        ]);
+      allow delete: if isValidId(analyticsId) && isAdmin();
+    }
+
+    // 8. settings (Paper Dreams Cebu studio branding & defaults)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(settingId) &&
+        isValidSettings(incoming(), settingId) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(settingId) &&
+        isValidSettings(incoming(), settingId) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'businessName', 'logoText', 'contactEmail', 'websiteUrl',
+          'facebookUrl', 'messengerUrl', 'footerMessage', 'defaultTheme',
+          'defaultExpirationDays', 'defaultAllowIndividualDownload',
+          'defaultAllowBulkDownload', 'publicBaseUrl', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}

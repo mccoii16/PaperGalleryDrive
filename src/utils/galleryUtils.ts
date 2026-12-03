@@ -1,0 +1,310 @@
+import type { AppSettings, GalleryDesignConfig } from '../types/gallery';
+
+export const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
+
+export interface DriveFolderExtraction {
+  valid: boolean;
+  folderId: string | null;
+  error?: string;
+}
+
+/**
+ * Validates and extracts a Google Drive folder identifier from standard Drive URLs or raw IDs.
+ */
+export function extractDriveFolderId(rawInput: string): DriveFolderExtraction {
+  const input = rawInput.trim();
+  if (!input) {
+    return { valid: false, folderId: null, error: 'Please paste a Google Drive folder link or folder ID.' };
+  }
+
+  // Raw Drive ID pattern (typically 25-44 alphanumeric, hyphen, underscore chars)
+  if (/^[a-zA-Z0-9_-]{18,64}$/.test(input)) {
+    return { valid: true, folderId: input };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(input);
+  } catch {
+    return {
+      valid: false,
+      folderId: null,
+      error: 'Enter a valid Google Drive folder URL (e.g., https://drive.google.com/drive/folders/...).',
+    };
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { valid: false, folderId: null, error: 'Only https:// Google Drive URLs are supported.' };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname !== 'drive.google.com' && hostname !== 'www.drive.google.com') {
+    return {
+      valid: false,
+      folderId: null,
+      error: 'The link must point to drive.google.com.',
+    };
+  }
+
+  if (parsed.pathname.includes('/file/d/')) {
+    return {
+      valid: false,
+      folderId: null,
+      error: 'This looks like a single file link. Please paste a Google Drive folder link instead.',
+    };
+  }
+
+  // Pattern 1: /drive/folders/<ID> or /drive/u/0/folders/<ID>
+  const folderMatch = parsed.pathname.match(/\/folders\/([a-zA-Z0-9_-]{10,64})/);
+  if (folderMatch && folderMatch[1]) {
+    return { valid: true, folderId: folderMatch[1] };
+  }
+
+  // Pattern 2: /open?id=<ID> or ?id=<ID>
+  const queryId = parsed.searchParams.get('id');
+  if (queryId && /^[a-zA-Z0-9_-]{10,64}$/.test(queryId)) {
+    return { valid: true, folderId: queryId };
+  }
+
+  return {
+    valid: false,
+    folderId: null,
+    error: 'Could not find a folder identifier in this Google Drive URL.',
+  };
+}
+
+/**
+ * Generates a URL-safe slug from an event name.
+ */
+export function slugifyEventName(name: string): string {
+  const normalized = name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-');
+  return normalized.slice(0, 72) || 'untitled-gallery';
+}
+
+export function isValidSlug(slug: string): boolean {
+  return /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/.test(slug);
+}
+
+export function isGalleryExpired(expiresAt: string, now: Date = new Date()): boolean {
+  const expiryMs = Date.parse(expiresAt);
+  if (Number.isNaN(expiryMs)) return false;
+  return expiryMs < now.getTime();
+}
+
+export function daysUntilExpiration(expiresAt: string, now: Date = new Date()): number {
+  const expiryMs = Date.parse(expiresAt);
+  if (Number.isNaN(expiryMs)) return 0;
+  return Math.ceil((expiryMs - now.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+export function addDaysIso(days: number, from: Date = new Date()): string {
+  const d = new Date(from.getTime() + days * 24 * 60 * 60 * 1000);
+  return d.toISOString();
+}
+
+/**
+ * Splits a list of media items into bounded ZIP batches respecting both max file count and max total bytes.
+ */
+export function splitIntoZipBatches<T extends { sizeBytes: number }>(
+  items: T[],
+  maxFiles: number = 50,
+  maxBytes: number = 250 * 1024 * 1024,
+): T[][] {
+  if (items.length === 0) return [];
+  const safeMaxFiles = Math.max(1, maxFiles);
+  const safeMaxBytes = Math.max(1024 * 1024, maxBytes);
+
+  const batches: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = 0;
+
+  for (const item of items) {
+    const itemSize = Math.max(0, item.sizeBytes || 0);
+    const exceedsFiles = current.length >= safeMaxFiles;
+    const exceedsBytes = current.length > 0 && currentBytes + itemSize > safeMaxBytes;
+
+    if (exceedsFiles || exceedsBytes) {
+      batches.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+
+    current.push(item);
+    currentBytes += itemSize;
+  }
+
+  if (current.length > 0) {
+    batches.push(current);
+  }
+
+  return batches;
+}
+
+/**
+ * Builds an RFC-4180 compliant CSV string of favorited filenames for studio culling workflows.
+ */
+export function buildFavoritesCsv(
+  rows: Array<{ filename: string; galleryName: string; guestName?: string; submittedAt?: string }>,
+): string {
+  const escapeCell = (val: string): string => {
+    const str = String(val ?? '');
+    // Prevent CSV formula injection when opened in Excel/Sheets
+    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    if (/[",\n\r]/.test(neutralized)) {
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    }
+    return neutralized;
+  };
+
+  const header = ['Filename', 'Gallery', 'Guest', 'Submitted At'].join(',');
+  const body = rows.map((row) =>
+    [
+      escapeCell(row.filename),
+      escapeCell(row.galleryName),
+      escapeCell(row.guestName || 'Anonymous guest'),
+      escapeCell(row.submittedAt || ''),
+    ].join(','),
+  );
+
+  return [header, ...body].join('\n');
+}
+
+/**
+ * Normalizes a Public Base URL, unwrapping accidental Google redirect wrappers
+ * (e.g. https://www.google.com/url?sa=E&q=...) and trimming trailing slashes.
+ */
+export function normalizePublicBaseUrl(rawUrl: string): string {
+  let candidate = (rawUrl || '').trim().replace(/^["']|["']$/g, '').trim();
+  if (!candidate) return '';
+
+  try {
+    let parsed = new URL(candidate);
+    if (
+      (parsed.hostname === 'www.google.com' || parsed.hostname === 'google.com') &&
+      parsed.pathname === '/url'
+    ) {
+      const target = parsed.searchParams.get('q') || parsed.searchParams.get('url');
+      if (target) {
+        candidate = target.trim();
+        parsed = new URL(candidate);
+      }
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Builds the canonical public gallery URL using the configured production Public Base URL when present.
+ */
+export function buildPublicGalleryUrl(publicBaseUrl: string, slug: string, fallbackOrigin?: string): string {
+  const cleanSlug = encodeURIComponent(slug.trim());
+  const normalizedPrimary = normalizePublicBaseUrl(publicBaseUrl);
+  const rawBase = normalizedPrimary || normalizePublicBaseUrl(fallbackOrigin || '');
+  if (!rawBase) {
+    return `/g/${cleanSlug}`;
+  }
+  return `${rawBase}/g/${cleanSlug}`;
+}
+
+/**
+ * Validates external URLs to block javascript: and data: schemes.
+ */
+export function sanitizeExternalUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  return `${value >= 10 || unitIdx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIdx]}`;
+}
+
+export function formatEventDate(isoDate: string): string {
+  if (!isoDate) return 'Date TBD';
+  const parsed = new Date(isoDate.length === 10 ? `${isoDate}T12:00:00Z` : isoDate);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(parsed);
+}
+
+export function createDefaultDesignConfig(settings: AppSettings, coverMediaId = ''): GalleryDesignConfig {
+  const isDark = settings.defaultTheme === 'dark';
+  return {
+    coverMediaId,
+    coverStyle: 'fullscreen',
+    coverFocalX: 50,
+    coverFocalY: 42,
+    overlayOpacity: 34,
+    titleAlignment: 'center',
+    coverHeight: 'cinema',
+
+    headingFont: 'Cormorant Garamond',
+    bodyFont: 'Manrope',
+    headingSize: 'lg',
+    bodySize: 'md',
+    headingWeight: 500,
+    textAlignment: 'center',
+    headingColor: isDark ? '#F9F8F5' : '#191919',
+    bodyColor: isDark ? '#B7B2AE' : '#57534E',
+
+    theme: settings.defaultTheme,
+    backgroundColor: isDark ? '#141413' : '#F9F8F5',
+    accentColor: '#B98094',
+    imageSpacing: 'balanced',
+    contentWidth: 'standard',
+    showBranding: true,
+    showHeader: true,
+    showFooter: true,
+
+    layout: 'editorial',
+
+    businessName: settings.businessName,
+    logoText: settings.logoText,
+    logoUrl: settings.logoUrl,
+    websiteUrl: settings.websiteUrl,
+    facebookUrl: settings.facebookUrl,
+    messengerUrl: settings.messengerUrl,
+    bookingCtaEnabled: true,
+    bookingCtaLabel: 'Inquire on Messenger',
+    footerMessage: settings.footerMessage,
+    welcomeMessage: 'Thank you for celebrating with us. Browse, favorite, and download your keepsakes below.',
+  };
+}

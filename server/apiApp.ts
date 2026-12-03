@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import type { Archiver } from 'archiver';
 import { driveProvider } from './driveProvider.js';
 import { DEMO_PHOTO_ASSETS, galleryStore } from './store.js';
@@ -18,8 +17,16 @@ import {
 import { extractDriveFolderId, isGalleryExpired, slugifyEventName } from '../src/utils/galleryUtils.js';
 import type { GalleryMediaItem } from '../src/types/gallery.js';
 
-const require = createRequire(import.meta.url);
-const archiver = require('archiver') as (format: 'zip', options?: { store?: boolean }) => Archiver;
+type ArchiverFactory = (format: 'zip', options?: { store?: boolean }) => Archiver;
+
+async function createZipArchive(): Promise<Archiver> {
+  const mod = (await import('archiver')) as unknown as ArchiverFactory | { default?: ArchiverFactory };
+  const factory = typeof mod === 'function' ? mod : mod.default;
+  if (typeof factory !== 'function') {
+    throw new Error('ZIP archiver library is unavailable.');
+  }
+  return factory('zip', { store: true });
+}
 
 const MAX_ZIP_FILES = Math.max(1, Number(process.env.DRIVE_MAX_ZIP_FILES) || 50);
 const MAX_ZIP_MB = Math.max(10, Number(process.env.DRIVE_MAX_ZIP_MB) || 250);
@@ -723,7 +730,7 @@ export function createApiApp(): express.Express {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${safeZipName}"`);
 
-    const archive = archiver('zip', { store: true }); // Store mode avoids re-compressing JPEGs & saves CPU/RAM
+    const archive = await createZipArchive(); // Store mode avoids re-compressing JPEGs & saves CPU/RAM
     archive.on('error', (err: Error) => {
       if (!res.headersSent) {
         res.status(500).json({ error: err.message });

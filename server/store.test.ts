@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs';
+import { GalleryServerStore } from './store';
+import { createDefaultDesignConfig } from '../src/utils/galleryUtils';
+
+function startMockUpstashServer() {
+  const kv = new Map<string, string>();
+  const server = http.createServer((req, res) => {
+    const auth = req.headers.authorization;
+    if (auth !== 'Bearer test-redis-token') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
+      return;
+    }
+
+    if (req.method === 'GET' && req.url?.startsWith('/get/')) {
+      const key = decodeURIComponent(req.url.slice('/get/'.length));
+      const value = kv.has(key) ? kv.get(key) : null;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ result: value }));
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as [string, string, string];
+          if (parsed[0] === 'SET') {
+            kv.set(parsed[1], parsed[2]);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ result: 'OK' }));
+            return;
+          }
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Unsupported command' }));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  return new Promise<{ url: string; close: () => Promise<void> }>((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve({
+        url: `http://127.0.0.1:${port}`,
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+test('GalleryServerStore persists deletions of template galleries and new galleries across cold starts via Redis', async () => {
+  const mockRedis = await startMockUpstashServer();
+  const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const prevToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const tmpFileA = path.join(os.tmpdir(), `pg-test-a-${Date.now()}.json`);
+  const tmpFileB = path.join(os.tmpdir(), `pg-test-b-${Date.now()}.json`);
+  const tmpFileC = path.join(os.tmpdir(), `pg-test-c-${Date.now()}.json`);
+
+  try {
+    process.env.UPSTASH_REDIS_REST_URL = mockRedis.url;
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'test-redis-token';
+
+    // Container 1: boot with demo templates, delete all of them, create a real event gallery
+    const storeA = new GalleryServerStore(tmpFileA);
+    assert.equal(storeA.getPersistenceStatus().mode, 'redis');
+    assert.equal(storeA.getPersistenceStatus().persistent, true);
+
+    await storeA.ensureHydrated(false);
+    const initialIds = storeA.getAdminBootstrap().galleries.map((g) => g.id);
+    assert.ok(initialIds.length >= 5, 'Should initially contain template galleries');
+
+    for (const id of initialIds) {
+      assert.equal(storeA.deleteGallery(id), true);
+    }
+
+    const settings = storeA.getAdminBootstrap().settings;
+    const created = storeA.createGallery({
+      gallery: {
+        slug: 'real-wedding-cebu',
+        eventName: 'Real Cebu Wedding',
+        clientName: 'Ana & Marco',
+        eventDate: '2026-12-20',
+        category: 'Wedding',
+        description: 'Actual client gallery',
+        status: 'published',
+        accessMode: 'unlisted',
+        hasPassword: false,
+        allowIndividualDownload: true,
+        allowBulkDownload: true,
+        expiresAt: new Date(Date.now() + 86400000 * 30).toISOString(),
+        photoCount: 1,
+        driveFolderId: 'folder-abc-123',
+        driveFolderName: 'Ana & Marco Folder',
+        driveLastSyncedAt: new Date().toISOString(),
+        isSampleDemo: false,
+        draftConfig: createDefaultDesignConfig(settings, 'm-real-1'),
+        publishedConfig: null,
+        hasUnpublishedChanges: false,
+      },
+      collections: [],
+      media: [
+        {
+          id: 'm-real-1',
+          galleryId: 'pending',
+          driveFileId: 'driveFile1234567890',
+          filename: 'IMG_0001.jpg',
+          mimeType: 'image/jpeg',
+          width: 1600,
+          height: 1200,
+          sizeBytes: 2500000,
+          collectionId: '',
+          sortOrder: 0,
+          hidden: false,
+          isPhotostrip: false,
+          takenAt: new Date().toISOString(),
+          thumbUrl: '',
+          previewUrl: '',
+        },
+      ],
+    });
+    await storeA.flushPersistence();
+
+    // Container 2 (simulated Vercel cold start with fresh /tmp): must load ONLY the real gallery, never templates
+    const storeB = new GalleryServerStore(tmpFileB);
+    await storeB.ensureHydrated(false);
+    const afterColdStart = storeB.getAdminBootstrap();
+    assert.equal(afterColdStart.galleries.length, 1);
+    assert.equal(afterColdStart.galleries[0].id, created.gallery.id);
+    assert.equal(afterColdStart.galleries[0].slug, 'real-wedding-cebu');
+    assert.equal(afterColdStart.media.length, 1);
+    assert.equal(afterColdStart.persistence.lastError, null);
+
+    // Delete the last remaining gallery so workspace is completely empty (0 galleries)
+    assert.equal(storeB.deleteGallery(created.gallery.id), true);
+    await storeB.flushPersistence();
+
+    // Container 3 (another cold start): workspace must remain empty (0 galleries), NOT revert to templates
+    const storeC = new GalleryServerStore(tmpFileC);
+    await storeC.ensureHydrated(false);
+    assert.equal(storeC.getAdminBootstrap().galleries.length, 0);
+  } finally {
+    if (prevUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = prevUrl;
+    if (prevToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = prevToken;
+
+    for (const f of [tmpFileA, tmpFileB, tmpFileC]) {
+      try {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    await mockRedis.close();
+  }
+});

@@ -80,6 +80,9 @@ export function GalleryRenderer({
   const [favSubmittedSuccess, setFavSubmittedSuccess] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
+  const initialBatchSize = isPreview ? 15 : 24;
+  const [visibleCount, setVisibleCount] = useState(initialBatchSize);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const touchStartX = useRef<number | null>(null);
 
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
@@ -98,6 +101,32 @@ export function GalleryRenderer({
     }
     return media;
   }, [media, activeCollection, favoriteSet]);
+
+  useEffect(() => {
+    setVisibleCount(initialBatchSize);
+  }, [activeCollection, initialBatchSize]);
+
+  const displayedMedia = useMemo(
+    () => visibleMedia.slice(0, visibleCount),
+    [visibleMedia, visibleCount],
+  );
+
+  const hasMoreMedia = displayedMedia.length < visibleMedia.length;
+
+  useEffect(() => {
+    if (!hasMoreMedia || !loadMoreRef.current) return;
+    const el = loadMoreRef.current;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(visibleMedia.length, prev + 24));
+        }
+      },
+      { rootMargin: '500px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMoreMedia, visibleMedia.length]);
 
   const currentLightboxItem =
     lightboxIndex !== null && visibleMedia[lightboxIndex] ? visibleMedia[lightboxIndex] : null;
@@ -700,7 +729,7 @@ export function GalleryRenderer({
         ) : config.layout === 'editorial' ? (
           /* LAYOUT 1: EDITORIAL — rhythmic hero spread + alternating diptych & asymmetric sections */
           <div className={`space-y-6 sm:space-y-10`}>
-            {visibleMedia.map((item, idx) => {
+            {displayedMedia.map((item, idx) => {
               // Group into repeating 5-item magazine cadence: 0=Full spread, 1+2=Balanced 2-up, 3+4=Asymmetric 7/5
               const mod = idx % 5;
               if (mod === 0) {
@@ -711,7 +740,7 @@ export function GalleryRenderer({
                 );
               }
               if (mod === 1) {
-                const pair = visibleMedia[idx + 1];
+                const pair = displayedMedia[idx + 1];
                 return (
                   <div key={item.id} className={`grid sm:grid-cols-2 ${gapClass}`}>
                     {renderPhotoCard(item, idx, 'aspect-[3/4]')}
@@ -721,7 +750,7 @@ export function GalleryRenderer({
               }
               if (mod === 2) return null;
               if (mod === 3) {
-                const pair = visibleMedia[idx + 1];
+                const pair = displayedMedia[idx + 1];
                 return (
                   <div key={item.id} className={`grid md:grid-cols-12 ${gapClass} items-stretch`}>
                     <div className="md:col-span-7">
@@ -741,7 +770,7 @@ export function GalleryRenderer({
         ) : config.layout === 'mosaic' ? (
           /* LAYOUT 2: MOSAIC — responsive natural-aspect masonry columns */
           <div className="columns-1 sm:columns-2 lg:columns-3 gap-5 space-y-5">
-            {visibleMedia.map((item, idx) => (
+            {displayedMedia.map((item, idx) => (
               <div key={item.id} className="break-inside-avoid">
                 {renderPhotoCard(item, idx)}
               </div>
@@ -750,12 +779,26 @@ export function GalleryRenderer({
         ) : config.layout === 'classic' ? (
           /* LAYOUT 3: CLASSIC — balanced uniform photography grid */
           <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 ${gapClass}`}>
-            {visibleMedia.map((item, idx) => renderPhotoCard(item, idx, 'aspect-[4/3]'))}
+            {displayedMedia.map((item, idx) => renderPhotoCard(item, idx, 'aspect-[4/3]'))}
           </div>
         ) : (
           /* LAYOUT 4: PHOTOSTRIP — vertical 2x6 photobooth strips with zero cropping */
           <div className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 ${gapClass}`}>
-            {visibleMedia.map((item, idx) => renderPhotoCard(item, idx))}
+            {displayedMedia.map((item, idx) => renderPhotoCard(item, idx))}
+          </div>
+        )}
+
+        {/* Progressive Infinite-Scroll Sentinel + Explicit Load More Control */}
+        {hasMoreMedia && (
+          <div ref={loadMoreRef} className="mt-10 flex flex-col items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setVisibleCount((prev) => Math.min(visibleMedia.length, prev + 24))}
+              style={{ borderColor: borderSubtle, color: config.headingColor }}
+              className="px-6 py-2.5 text-xs font-medium tracking-wide border hover:opacity-80 transition-opacity"
+            >
+              Load more photographs ({visibleMedia.length - displayedMedia.length} remaining)
+            </button>
           </div>
         )}
 

@@ -87,6 +87,7 @@ export function GalleryEditorPage() {
   const [newCollectionName, setNewCollectionName] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [visibleStripCount, setVisibleStripCount] = useState(30);
 
   const initializedIdRef = useRef<string | null>(null);
   const autosaveTimerRef = useRef<number | null>(null);
@@ -446,7 +447,7 @@ export function GalleryEditorPage() {
 
             {bottomPanelOpen && (
               <div className="px-4 pb-3 flex items-center gap-3 overflow-x-auto">
-                {galleryMedia.map((item) => {
+                {galleryMedia.slice(0, visibleStripCount).map((item) => {
                   const isCover = draftConfig.coverMediaId === item.id;
                   return (
                     <div
@@ -467,6 +468,7 @@ export function GalleryEditorPage() {
                         <SafeImage
                           src={item.thumbUrl}
                           alt={item.filename}
+                          loading="lazy"
                           className="w-full h-full object-cover"
                         />
                       </div>
@@ -490,6 +492,18 @@ export function GalleryEditorPage() {
                     </div>
                   );
                 })}
+                {visibleStripCount < galleryMedia.length && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleStripCount((prev) => Math.min(galleryMedia.length, prev + 30))}
+                    className="shrink-0 h-24 px-4 border border-dashed border-[#191919]/20 dark:border-white/20 text-xs text-[#6E6A67] dark:text-[#A9A4A0] hover:border-[#B98094] hover:text-[#B98094] transition-colors"
+                  >
+                    + Load {Math.min(30, galleryMedia.length - visibleStripCount)} more
+                    <span className="block text-[10px] opacity-75">
+                      ({galleryMedia.length - visibleStripCount} left)
+                    </span>
+                  </button>
+                )}
               </div>
             )}
           </div>

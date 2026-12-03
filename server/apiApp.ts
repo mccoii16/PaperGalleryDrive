@@ -79,6 +79,17 @@ export function createApiApp(): express.Express {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
 
+  // Hydrate persistent state (Upstash Redis / Vercel KV) on serverless cold starts
+  app.use('/api', async (req, _res, next) => {
+    if (req.path === '/drive/status' || req.path.startsWith('/admin/drive-media/')) {
+      next();
+      return;
+    }
+    const isMutation = req.method !== 'GET' && req.method !== 'HEAD';
+    await galleryStore.ensureHydrated(isMutation);
+    next();
+  });
+
   // ---------------------------------------------------------------------------
   // Health & Integration Status
   // ---------------------------------------------------------------------------
@@ -87,6 +98,7 @@ export function createApiApp(): express.Express {
       ok: true,
       service: 'PaperGallery by Paper Dreams Cebu',
       drive: driveProvider.getStatus(),
+      persistence: galleryStore.getPersistenceStatus(),
       maxZipFiles: MAX_ZIP_FILES,
       maxZipMb: MAX_ZIP_MB,
     });
@@ -348,11 +360,11 @@ export function createApiApp(): express.Express {
     }
 
     try {
-      const maxDim = variant === 'preview' ? 1600 : 640;
+      const maxDim = variant === 'preview' ? 1280 : 480;
       const { buffer, contentType } = await driveProvider.fetchThumbnailBuffer(fileId, maxDim);
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Length', String(buffer.length));
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.end(buffer);
     } catch (err) {
@@ -362,7 +374,7 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.post('/api/admin/galleries', (req, res) => {
+  app.post('/api/admin/galleries', async (req, res) => {
     const body = req.body;
     if (!body?.gallery?.eventName || !body?.gallery?.clientName) {
       res.status(400).json({ error: 'Event name and client name are required.' });
@@ -380,47 +392,53 @@ export function createApiApp(): express.Express {
       media: Array.isArray(body.media) ? body.media : [],
     });
 
+    await galleryStore.flushPersistence();
     res.status(201).json(created);
   });
 
-  app.patch('/api/admin/galleries/:id', (req, res) => {
+  app.patch('/api/admin/galleries/:id', async (req, res) => {
     const updated = galleryStore.updateGallery(req.params.id, req.body || {});
     if (!updated) {
       res.status(404).json({ error: 'Gallery not found.' });
       return;
     }
+    await galleryStore.flushPersistence();
     res.json({ gallery: updated });
   });
 
-  app.post('/api/admin/galleries/:id/publish', (req, res) => {
+  app.post('/api/admin/galleries/:id/publish', async (req, res) => {
     const published = galleryStore.publishGalleryRevision(req.params.id);
     if (!published) {
       res.status(404).json({ error: 'Gallery not found.' });
       return;
     }
+    await galleryStore.flushPersistence();
     res.json({ gallery: published });
   });
 
-  app.post('/api/admin/galleries/:id/duplicate', (req, res) => {
+  app.post('/api/admin/galleries/:id/duplicate', async (req, res) => {
     const duplicated = galleryStore.duplicateGallery(req.params.id);
     if (!duplicated) {
       res.status(404).json({ error: 'Gallery not found.' });
       return;
     }
+    await galleryStore.flushPersistence();
     res.status(201).json(duplicated);
   });
 
-  app.delete('/api/admin/galleries/:id', (req, res) => {
+  app.delete('/api/admin/galleries/:id', async (req, res) => {
     const deleted = galleryStore.deleteGallery(req.params.id);
     if (!deleted) {
       res.status(404).json({ error: 'Gallery not found.' });
       return;
     }
+    await galleryStore.flushPersistence();
     res.json({ ok: true, note: 'Gallery record deleted. Original Google Drive files were not modified.' });
   });
 
-  app.patch('/api/admin/settings', (req, res) => {
+  app.patch('/api/admin/settings', async (req, res) => {
     const updated = galleryStore.updateSettings(req.body || {});
+    await galleryStore.flushPersistence();
     res.json({ settings: updated });
   });
 
@@ -467,10 +485,10 @@ export function createApiApp(): express.Express {
     }
     if (coverItem.driveFileId && driveProvider.getStatus().configured) {
       try {
-        const { buffer, contentType } = await driveProvider.fetchThumbnailBuffer(coverItem.driveFileId, 1200);
+        const { buffer, contentType } = await driveProvider.fetchThumbnailBuffer(coverItem.driveFileId, 1080);
         res.setHeader('Content-Type', contentType);
         res.setHeader('Content-Length', String(buffer.length));
-        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800');
         res.setHeader('Referrer-Policy', 'no-referrer');
         res.end(buffer);
         return;
@@ -535,7 +553,7 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/public/galleries/:slug/favorites', (req, res) => {
+  app.post('/api/public/galleries/:slug/favorites', async (req, res) => {
     applyPrivateCacheHeaders(res);
     const slug = req.params.slug;
     const gallery = galleryStore.findGalleryBySlug(slug);
@@ -572,6 +590,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    await galleryStore.flushPersistence();
     res.status(201).json({ submission: saved });
   });
 
@@ -622,8 +641,11 @@ export function createApiApp(): express.Express {
       galleryStore.recordDownload(slug, 'single', 1);
       const safeName = sanitizeDownloadFilename(mediaItem.filename);
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    } else if (gallery.accessMode === 'unlisted') {
+      res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800');
+      res.setHeader('Referrer-Policy', 'no-referrer');
     } else {
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
       res.setHeader('Referrer-Policy', 'no-referrer');
     }
 
@@ -631,7 +653,7 @@ export function createApiApp(): express.Express {
     if (mediaItem.driveFileId && driveProvider.getStatus().configured) {
       try {
         if (variant === 'thumb' || variant === 'preview') {
-          const maxDim = variant === 'preview' ? 1600 : 640;
+          const maxDim = variant === 'preview' ? 1280 : 480;
           const { buffer, contentType } = await driveProvider.fetchThumbnailBuffer(mediaItem.driveFileId, maxDim);
           res.setHeader('Content-Type', contentType);
           res.setHeader('Content-Length', String(buffer.length));

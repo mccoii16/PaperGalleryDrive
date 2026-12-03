@@ -49,18 +49,21 @@ function maskEmail(email: string): string {
  */
 export class GoogleDriveServiceAccountProvider implements IDriveProvider {
   private lastError: string | null = null;
+  private cachedClientKey: string | null = null;
+  private cachedDriveClient: { drive: drive_v3.Drive; auth: InstanceType<typeof google.auth.JWT> } | null = null;
   private thumbnailLinkCache = new Map<string, { url: string; expiresAt: number }>();
   private thumbnailBufferCache = new Map<string, { buffer: Buffer; contentType: string; expiresAt: number }>();
+  private inFlightThumbs = new Map<string, Promise<{ buffer: Buffer; contentType: string }>>();
 
   private cacheThumbnailLink(fileId: string, url: string) {
     if (!fileId || !url) return;
-    if (this.thumbnailLinkCache.size > 2000) {
+    if (this.thumbnailLinkCache.size > 3000) {
       const oldestKey = this.thumbnailLinkCache.keys().next().value;
       if (oldestKey) this.thumbnailLinkCache.delete(oldestKey);
     }
     this.thumbnailLinkCache.set(fileId, {
       url,
-      expiresAt: Date.now() + 15 * 60 * 1000,
+      expiresAt: Date.now() + 30 * 60 * 1000,
     });
   }
 
@@ -76,14 +79,14 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
 
   private cacheThumbnailBuffer(key: string, buffer: Buffer, contentType: string) {
     if (buffer.length > 2 * 1024 * 1024) return;
-    if (this.thumbnailBufferCache.size >= 220) {
+    if (this.thumbnailBufferCache.size >= 400) {
       const oldestKey = this.thumbnailBufferCache.keys().next().value;
       if (oldestKey) this.thumbnailBufferCache.delete(oldestKey);
     }
     this.thumbnailBufferCache.set(key, {
       buffer,
       contentType,
-      expiresAt: Date.now() + 15 * 60 * 1000,
+      expiresAt: Date.now() + 30 * 60 * 1000,
     });
   }
 
@@ -115,6 +118,11 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
       );
     }
 
+    const clientKey = `${creds.email}:${creds.privateKey.length}`;
+    if (this.cachedDriveClient && this.cachedClientKey === clientKey) {
+      return this.cachedDriveClient;
+    }
+
     const auth = new google.auth.JWT({
       email: creds.email,
       key: creds.privateKey,
@@ -122,7 +130,9 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     });
 
     const drive = google.drive({ version: 'v3', auth });
-    return { drive, auth };
+    this.cachedClientKey = clientKey;
+    this.cachedDriveClient = { drive, auth };
+    return this.cachedDriveClient;
   }
 
   getStatus(): DriveProviderStatus {
@@ -230,7 +240,7 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
 
   async fetchThumbnailBuffer(
     fileId: string,
-    maxDim: number = 640,
+    maxDim: number = 480,
   ): Promise<{ buffer: Buffer; contentType: string }> {
     const safeDim = Math.max(240, Math.min(2048, Math.round(maxDim)));
     const cacheKey = `${fileId}:${safeDim}`;
@@ -239,6 +249,23 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
       return cached;
     }
 
+    const existingFlight = this.inFlightThumbs.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const task = this.loadThumbnailBufferUncached(fileId, safeDim, cacheKey).finally(() => {
+      this.inFlightThumbs.delete(cacheKey);
+    });
+    this.inFlightThumbs.set(cacheKey, task);
+    return task;
+  }
+
+  private async loadThumbnailBufferUncached(
+    fileId: string,
+    safeDim: number,
+    cacheKey: string,
+  ): Promise<{ buffer: Buffer; contentType: string }> {
     const { drive, auth } = this.createDriveClient();
     let thumbUrl = this.getCachedThumbnailLink(fileId);
 
@@ -278,18 +305,19 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
 
     if (thumbUrl) {
       const resizedUrl = thumbUrl.replace(/=s\d+$/, `=s${safeDim}`);
-      const attempt1 = await tryFetch(resizedUrl, true);
+      // Try pre-signed thumbnail URL directly first (avoids extra OAuth overhead)
+      const attempt1 = await tryFetch(resizedUrl, false);
       if (attempt1) {
         this.cacheThumbnailBuffer(cacheKey, attempt1.buffer, attempt1.contentType);
         return attempt1;
       }
-      const attempt2 = await tryFetch(resizedUrl, false);
+      const attempt2 = await tryFetch(resizedUrl, true);
       if (attempt2) {
         this.cacheThumbnailBuffer(cacheKey, attempt2.buffer, attempt2.contentType);
         return attempt2;
       }
       if (resizedUrl !== thumbUrl) {
-        const attempt3 = await tryFetch(thumbUrl, true);
+        const attempt3 = await tryFetch(thumbUrl, false);
         if (attempt3) {
           this.cacheThumbnailBuffer(cacheKey, attempt3.buffer, attempt3.contentType);
           return attempt3;
@@ -308,7 +336,7 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     return { buffer, contentType: original.contentType };
   }
 
-  async streamThumbnail(fileId: string, maxDim: number = 960): Promise<{ stream: Readable; contentType: string }> {
+  async streamThumbnail(fileId: string, maxDim: number = 480): Promise<{ stream: Readable; contentType: string }> {
     const { Readable: NodeReadable } = await import('node:stream');
     const { buffer, contentType } = await this.fetchThumbnailBuffer(fileId, maxDim);
     return { stream: NodeReadable.from(buffer), contentType };

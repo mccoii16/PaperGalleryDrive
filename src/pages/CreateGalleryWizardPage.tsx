@@ -97,6 +97,7 @@ export function CreateGalleryWizardPage() {
   const [newColName, setNewColName] = useState('');
   const [previewPhoto, setPreviewPhoto] = useState<GalleryMediaItem | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [visibleStep3Count, setVisibleStep3Count] = useState(24);
 
   // Step 4: Appearance
   const [designConfig, setDesignConfig] = useState<GalleryDesignConfig>(() =>
@@ -637,7 +638,7 @@ export function CreateGalleryWizardPage() {
 
           {/* Draggable Photo Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-            {mediaItems.map((item) => {
+            {mediaItems.slice(0, visibleStep3Count).map((item) => {
               const isSelected = selectedMediaIds.includes(item.id);
               const isCover = designConfig.coverMediaId === item.id;
               const colName = collections.find((c) => c.id === item.collectionId)?.name || 'Highlights';
@@ -723,6 +724,18 @@ export function CreateGalleryWizardPage() {
               );
             })}
           </div>
+
+          {visibleStep3Count < mediaItems.length && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleStep3Count((prev) => Math.min(mediaItems.length, prev + 24))}
+                className="px-5 py-2 text-xs font-medium border border-[#191919]/20 dark:border-white/20 hover:border-[#B98094] hover:text-[#B98094] transition-colors"
+              >
+                Load more photographs ({mediaItems.length - visibleStep3Count} remaining)
+              </button>
+            </div>
+          )}
         </div>
       )}
 

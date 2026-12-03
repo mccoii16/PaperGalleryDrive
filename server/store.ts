@@ -886,6 +886,50 @@ const STORE_DATA_FILE = process.env.VERCEL
   ? path.join('/tmp', 'papergallery-data.json')
   : path.resolve(process.cwd(), '.papergallery-data.json');
 
+const REDIS_STATE_KEY = 'papergallery:studio_state:v1';
+
+interface RemoteKvConfig {
+  url: string;
+  token: string;
+  provider: string;
+}
+
+function getRemoteKvConfig(): RemoteKvConfig | null {
+  const upstashUrl = (process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
+  const upstashToken = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+  if (upstashUrl && upstashToken) {
+    return { url: upstashUrl, token: upstashToken, provider: 'Upstash Redis' };
+  }
+
+  const kvUrl = (process.env.KV_REST_API_URL || '').trim().replace(/\/+$/, '');
+  const kvToken = (process.env.KV_REST_API_TOKEN || '').trim();
+  if (kvUrl && kvToken) {
+    return { url: kvUrl, token: kvToken, provider: 'Vercel KV / Upstash' };
+  }
+
+  // Support custom-prefixed Vercel Marketplace Upstash Redis variables (e.g. STORAGE_KV_REST_API_URL)
+  for (const [key, rawVal] of Object.entries(process.env)) {
+    const val = (rawVal || '').trim().replace(/\/+$/, '');
+    if (!val || !val.startsWith('https://')) continue;
+    if (key.endsWith('_REST_API_URL')) {
+      const tokenKey = key.replace(/_REST_API_URL$/, '_REST_API_TOKEN');
+      const token = (process.env[tokenKey] || '').trim();
+      if (token) {
+        return { url: val, token, provider: 'Vercel Upstash Redis' };
+      }
+    }
+    if (key.endsWith('_REDIS_REST_URL')) {
+      const tokenKey = key.replace(/_REDIS_REST_URL$/, '_REDIS_REST_TOKEN');
+      const token = (process.env[tokenKey] || '').trim();
+      if (token) {
+        return { url: val, token, provider: 'Upstash Redis' };
+      }
+    }
+  }
+
+  return null;
+}
+
 function hydrateMediaUrls(item: GalleryMediaItem): GalleryMediaItem {
   if (!item.driveFileId) return item;
   const encodedId = encodeURIComponent(item.driveFileId);
@@ -896,59 +940,203 @@ function hydrateMediaUrls(item: GalleryMediaItem): GalleryMediaItem {
   };
 }
 
+function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerStoreState): ServerStoreState | null {
+  if (!Array.isArray(parsed.galleries) || !Array.isArray(parsed.media)) {
+    return null;
+  }
+  const demoCorporate = fallback.galleries.find((g) => g.id === 'gal-ayala-gala');
+  const hydratedGalleries: InternalGallery[] = parsed.galleries.map((g) => {
+    const copy = { ...g } as InternalGallery;
+    if (copy.id === 'gal-ayala-gala' && !copy.passwordHash && demoCorporate?.passwordHash) {
+      copy.passwordHash = demoCorporate.passwordHash;
+    }
+    return copy;
+  });
+  const mergedSettings: AppSettings = {
+    ...fallback.settings,
+    ...(parsed.settings || {}),
+    publicBaseUrl: normalizePublicBaseUrl(
+      parsed.settings?.publicBaseUrl ||
+        process.env.PUBLIC_BASE_URL ||
+        (process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : ''),
+    ),
+  };
+  return {
+    settings: mergedSettings,
+    galleries: hydratedGalleries,
+    collections: Array.isArray(parsed.collections) ? parsed.collections : [],
+    media: parsed.media.map(hydrateMediaUrls),
+    favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
+    analytics: Array.isArray(parsed.analytics) ? parsed.analytics : fallback.analytics,
+  };
+}
+
 export class GalleryServerStore {
   private state: ServerStoreState;
+  private readonly dataFilePath: string;
+  private remoteHydratedAt = 0;
+  private pendingRemoteWrite: Promise<void> | null = null;
+  private lastRemoteError: string | null = null;
 
-  constructor() {
-    this.state = this.loadPersistedOrInitial();
+  constructor(dataFilePath: string = STORE_DATA_FILE) {
+    this.dataFilePath = dataFilePath;
+    this.state = this.loadLocalFileOrInitial();
   }
 
-  private loadPersistedOrInitial(): ServerStoreState {
-    const fallback = createInitialStore();
+  private createSeedState(): ServerStoreState {
+    if (process.env.START_EMPTY === 'true') {
+      return {
+        settings: makeInitialSettings(),
+        galleries: [],
+        collections: [],
+        media: [],
+        favorites: [],
+        analytics: [],
+      };
+    }
+    return createInitialStore();
+  }
+
+  private loadLocalFileOrInitial(): ServerStoreState {
+    const fallback = this.createSeedState();
     try {
-      if (fs.existsSync(STORE_DATA_FILE)) {
-        const raw = fs.readFileSync(STORE_DATA_FILE, 'utf8');
+      if (fs.existsSync(this.dataFilePath)) {
+        const raw = fs.readFileSync(this.dataFilePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<ServerStoreState>;
-        if (Array.isArray(parsed.galleries) && Array.isArray(parsed.media)) {
-          const demoCorporate = fallback.galleries.find((g) => g.id === 'gal-ayala-corporate');
-          const hydratedGalleries: InternalGallery[] = parsed.galleries.map((g) => {
-            const copy = { ...g } as InternalGallery;
-            if (copy.id === 'gal-ayala-corporate' && !copy.passwordHash && demoCorporate?.passwordHash) {
-              copy.passwordHash = demoCorporate.passwordHash;
-            }
-            return copy;
-          });
-          const mergedSettings: AppSettings = {
-            ...fallback.settings,
-            ...(parsed.settings || {}),
-            publicBaseUrl: normalizePublicBaseUrl(
-              parsed.settings?.publicBaseUrl || process.env.PUBLIC_BASE_URL || '',
-            ),
-          };
-          const loaded: ServerStoreState = {
-            settings: mergedSettings,
-            galleries: hydratedGalleries,
-            collections: Array.isArray(parsed.collections) ? parsed.collections : fallback.collections,
-            media: parsed.media.map(hydrateMediaUrls),
-            favorites: Array.isArray(parsed.favorites) ? parsed.favorites : fallback.favorites,
-            analytics: Array.isArray(parsed.analytics) ? parsed.analytics : fallback.analytics,
-          };
-          return loaded;
-        }
+        const hydrated = hydrateLoadedState(parsed, fallback);
+        if (hydrated) return hydrated;
       }
     } catch {
-      // Fall back cleanly to initial store if persisted file is unreadable
+      // Fall back cleanly if local file is unreadable
     }
     return fallback;
   }
 
+  getPersistenceStatus(): {
+    mode: 'redis' | 'local_file' | 'ephemeral_tmp';
+    persistent: boolean;
+    provider: string;
+    lastError: string | null;
+  } {
+    const kv = getRemoteKvConfig();
+    if (kv) {
+      return {
+        mode: 'redis',
+        persistent: true,
+        provider: kv.provider,
+        lastError: this.lastRemoteError,
+      };
+    }
+    if (process.env.VERCEL) {
+      return {
+        mode: 'ephemeral_tmp',
+        persistent: false,
+        provider: 'Vercel temporary memory (connect Upstash Redis for permanent storage)',
+        lastError: null,
+      };
+    }
+    return {
+      mode: 'local_file',
+      persistent: true,
+      provider: 'Local disk storage',
+      lastError: null,
+    };
+  }
+
+  /**
+   * Loads the latest persisted state from Upstash Redis / Vercel KV when configured.
+   * Ensures cold-started or multi-instance serverless containers always see deletions and new galleries.
+   */
+  async ensureHydrated(force: boolean = false): Promise<void> {
+    const kv = getRemoteKvConfig();
+    if (!kv) return;
+
+    const now = Date.now();
+    if (!force && this.remoteHydratedAt > 0 && now - this.remoteHydratedAt < 3000) {
+      return;
+    }
+
+    try {
+      const res = await fetch(`${kv.url}/get/${encodeURIComponent(REDIS_STATE_KEY)}`, {
+        headers: { Authorization: `Bearer ${kv.token}` },
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        this.lastRemoteError = `Remote storage read failed (${res.status})`;
+        return;
+      }
+      const body = (await res.json()) as { result?: string | null };
+      if (typeof body.result === 'string' && body.result.length > 2) {
+        const parsed = JSON.parse(body.result) as Partial<ServerStoreState>;
+        const hydrated = hydrateLoadedState(parsed, this.createSeedState());
+        if (hydrated) {
+          this.state = hydrated;
+        }
+      } else if (this.remoteHydratedAt === 0) {
+        // First boot on an empty Redis database: persist initial state once
+        await this.writeRemoteState(kv);
+      }
+      this.remoteHydratedAt = Date.now();
+      this.lastRemoteError = null;
+    } catch (err) {
+      this.lastRemoteError = err instanceof Error ? err.message : 'Unable to reach remote storage.';
+    }
+  }
+
+  private async writeRemoteState(kv: RemoteKvConfig): Promise<void> {
+    try {
+      const res = await fetch(kv.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['SET', REDIS_STATE_KEY, JSON.stringify(this.state)]),
+      });
+      if (!res.ok) {
+        this.lastRemoteError = `Remote storage write failed (${res.status})`;
+      } else {
+        this.remoteHydratedAt = Date.now();
+        this.lastRemoteError = null;
+      }
+    } catch (err) {
+      this.lastRemoteError = err instanceof Error ? err.message : 'Unable to save to remote storage.';
+    }
+  }
+
   private persistState() {
     try {
-      const tmpPath = `${STORE_DATA_FILE}.tmp`;
+      const tmpPath = `${this.dataFilePath}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(this.state), 'utf8');
-      fs.renameSync(tmpPath, STORE_DATA_FILE);
+      fs.renameSync(tmpPath, this.dataFilePath);
     } catch {
       // Non-fatal in read-only filesystems
+    }
+
+    const kv = getRemoteKvConfig();
+    if (kv) {
+      const prev = this.pendingRemoteWrite || Promise.resolve();
+      const next = prev.catch(() => undefined).then(() => this.writeRemoteState(kv));
+      this.pendingRemoteWrite = next;
+    }
+  }
+
+  /**
+   * Awaits any in-flight remote persistence write so Vercel Serverless functions
+   * never terminate before gallery creations/deletions are durably stored.
+   */
+  async flushPersistence(): Promise<void> {
+    const current = this.pendingRemoteWrite;
+    if (current) {
+      try {
+        await current;
+      } finally {
+        if (this.pendingRemoteWrite === current) {
+          this.pendingRemoteWrite = null;
+        }
+      }
     }
   }
 
@@ -960,6 +1148,7 @@ export class GalleryServerStore {
       media: this.state.media.map(hydrateMediaUrls),
       favorites: this.state.favorites,
       analytics: this.state.analytics,
+      persistence: this.getPersistenceStatus(),
     };
   }
 

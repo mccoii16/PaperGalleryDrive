@@ -1,11 +1,23 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 
-// Session signing key: read from process.env with secure ephemeral fallback (never hardcoded)
-const SESSION_SIGNING_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+// Session signing key: read from process.env with serverless-safe server-only fallback (never hardcoded)
+function resolveSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32) {
+    return process.env.SESSION_SECRET;
+  }
+  const driveKeyMaterial = (process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || '').trim();
+  if (driveKeyMaterial.length >= 64) {
+    return crypto
+      .createHash('sha256')
+      .update('papergallery-session-key-v1:')
+      .update(driveKeyMaterial)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SIGNING_SECRET = resolveSessionSecret();
 
 const SCRYPT_KEYLEN = 64;
 

@@ -1,7 +1,7 @@
 import { google, type drive_v3 } from 'googleapis';
 import type { Readable } from 'node:stream';
-import type { DriveProviderStatus } from '../src/types/gallery';
-import { SUPPORTED_IMAGE_MIME_TYPES } from '../src/utils/galleryUtils';
+import type { DriveProviderStatus } from '../src/types/gallery.js';
+import { SUPPORTED_IMAGE_MIME_TYPES } from '../src/utils/galleryUtils.js';
 
 export interface DriveRemoteFile {
   driveFileId: string;

@@ -10,14 +10,14 @@ import type {
   GalleryMediaItem,
   GalleryRecord,
   PublicGalleryResponse,
-} from '../src/types/gallery';
+} from '../src/types/gallery.js';
 import {
   addDaysIso,
   createDefaultDesignConfig,
   isGalleryExpired,
   normalizePublicBaseUrl,
-} from '../src/utils/galleryUtils';
-import { hashGalleryPassword, verifyGalleryPassword } from './security';
+} from '../src/utils/galleryUtils.js';
+import { hashGalleryPassword, verifyGalleryPassword } from './security.js';
 
 // Generated bespoke editorial photography assets (relative to project root / Vite public resolution)
 export const DEMO_PHOTO_ASSETS = {
@@ -56,7 +56,12 @@ function makeInitialSettings(): AppSettings {
     defaultExpirationDays: 90,
     defaultAllowIndividualDownload: true,
     defaultAllowBulkDownload: true,
-    publicBaseUrl: normalizePublicBaseUrl(process.env.PUBLIC_BASE_URL || ''),
+    publicBaseUrl: normalizePublicBaseUrl(
+      process.env.PUBLIC_BASE_URL ||
+        (process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : ''),
+    ),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -877,7 +882,9 @@ function createInitialStore(): ServerStoreState {
   };
 }
 
-const STORE_DATA_FILE = path.resolve(process.cwd(), '.papergallery-data.json');
+const STORE_DATA_FILE = process.env.VERCEL
+  ? path.join('/tmp', 'papergallery-data.json')
+  : path.resolve(process.cwd(), '.papergallery-data.json');
 
 function hydrateMediaUrls(item: GalleryMediaItem): GalleryMediaItem {
   if (!item.driveFileId) return item;

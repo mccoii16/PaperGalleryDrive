@@ -136,6 +136,8 @@ export interface PublicGalleryMediaItem {
   takenAt: string;
   thumbUrl: string;
   previewUrl: string;
+  fallbackThumbUrl?: string;
+  fallbackPreviewUrl?: string;
   downloadUrl: string;
   stripFrames?: string[];
   stripCaption?: string;

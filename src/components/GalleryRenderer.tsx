@@ -131,6 +131,27 @@ export function GalleryRenderer({
   const currentLightboxItem =
     lightboxIndex !== null && visibleMedia[lightboxIndex] ? visibleMedia[lightboxIndex] : null;
 
+  // Preload next & previous lightbox previews so swiping/arrowing is instantaneous
+  useEffect(() => {
+    if (lightboxIndex === null || visibleMedia.length <= 1) return;
+    const neighborIndices = [
+      (lightboxIndex + 1) % visibleMedia.length,
+      (lightboxIndex - 1 + visibleMedia.length) % visibleMedia.length,
+    ];
+    const preloaded: HTMLImageElement[] = [];
+    for (const idx of neighborIndices) {
+      const item = visibleMedia[idx];
+      if (!item || !item.previewUrl) continue;
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.src = item.previewUrl;
+      preloaded.push(img);
+    }
+    return () => {
+      preloaded.length = 0;
+    };
+  }, [lightboxIndex, visibleMedia]);
+
   // Keyboard navigation for Lightbox
   useEffect(() => {
     if (lightboxIndex === null) return;
@@ -289,8 +310,10 @@ export function GalleryRenderer({
             <div className={`w-full overflow-hidden ${aspectOverrideClass || ''}`}>
               <SafeImage
                 src={item.thumbUrl}
+                fallbackSrc={item.fallbackThumbUrl}
                 alt={item.filename}
-                loading="lazy"
+                loading={index < 6 ? 'eager' : 'lazy'}
+                fetchPriority={index < 3 ? 'high' : 'auto'}
                 className={`w-full ${
                   aspectOverrideClass ? 'h-full object-cover' : 'h-auto object-cover'
                 } transition-transform duration-500 group-hover:scale-[1.02]`}
@@ -438,7 +461,10 @@ export function GalleryRenderer({
           {coverMedia && (
             <SafeImage
               src={coverMedia.previewUrl}
+              fallbackSrc={coverMedia.fallbackPreviewUrl}
               alt={eventName}
+              loading="eager"
+              fetchPriority="high"
               className="absolute inset-0 w-full h-full object-cover"
               style={{ objectPosition: `${config.coverFocalX}% ${config.coverFocalY}%` }}
             />
@@ -518,7 +544,10 @@ export function GalleryRenderer({
             {coverMedia && (
               <SafeImage
                 src={coverMedia.previewUrl}
+                fallbackSrc={coverMedia.fallbackPreviewUrl}
                 alt={eventName}
+                loading="eager"
+                fetchPriority="high"
                 className="w-full h-full object-cover"
                 style={{ objectPosition: `${config.coverFocalX}% ${config.coverFocalY}%` }}
               />
@@ -561,7 +590,10 @@ export function GalleryRenderer({
             <div className="aspect-[16/9] max-h-[62vh] w-full overflow-hidden bg-black/5">
               <SafeImage
                 src={coverMedia.previewUrl}
+                fallbackSrc={coverMedia.fallbackPreviewUrl}
                 alt={eventName}
+                loading="eager"
+                fetchPriority="high"
                 className="w-full h-full object-cover"
                 style={{ objectPosition: `${config.coverFocalX}% ${config.coverFocalY}%` }}
               />
@@ -990,12 +1022,17 @@ export function GalleryRenderer({
                 />
               </div>
             ) : (
-              <img
-                src={currentLightboxItem.previewUrl}
-                alt={currentLightboxItem.filename}
-                referrerPolicy="no-referrer"
-                className="max-h-[82vh] max-w-full object-contain select-none"
-              />
+              <div className="relative flex items-center justify-center max-h-[82vh] max-w-full">
+                <SafeImage
+                  key={currentLightboxItem.id}
+                  src={currentLightboxItem.previewUrl}
+                  fallbackSrc={currentLightboxItem.fallbackPreviewUrl || currentLightboxItem.thumbUrl}
+                  alt={currentLightboxItem.filename}
+                  loading="eager"
+                  fetchPriority="high"
+                  className="max-h-[82vh] max-w-full object-contain select-none"
+                />
+              </div>
             )}
 
             {visibleMedia.length > 1 && (

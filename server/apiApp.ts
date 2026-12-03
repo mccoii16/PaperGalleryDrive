@@ -335,8 +335,17 @@ export function createApiApp(): express.Express {
   // ---------------------------------------------------------------------------
   app.get('/api/admin/bootstrap', (_req, res) => {
     applyPrivateCacheHeaders(res);
+    const bootstrap = galleryStore.getAdminBootstrap();
+    if (driveProvider.getStatus().configured) {
+      const folderIds = Array.from(
+        new Set(bootstrap.galleries.map((g) => g.driveFolderId).filter(Boolean)),
+      ).slice(0, 6);
+      for (const folderId of folderIds) {
+        void driveProvider.primeFolderThumbnailLinks(folderId);
+      }
+    }
     res.json({
-      ...galleryStore.getAdminBootstrap(),
+      ...bootstrap,
       driveStatus: driveProvider.getStatus(),
       maxZipFiles: MAX_ZIP_FILES,
       maxZipMb: MAX_ZIP_MB,
@@ -445,11 +454,23 @@ export function createApiApp(): express.Express {
   // ---------------------------------------------------------------------------
   // Public Client Gallery API (Sanitized, Access-Controlled, Rate-Limited)
   // ---------------------------------------------------------------------------
-  app.get('/api/public/galleries/:slug', (req, res) => {
+  app.get('/api/public/galleries/:slug', async (req, res) => {
     applyPrivateCacheHeaders(res);
     const slug = req.params.slug;
     const token = extractBearerToken(req);
     const hasValidSession = verifyGallerySessionToken(token, slug);
+
+    const gallery = galleryStore.findGalleryBySlug(slug);
+    if (
+      gallery &&
+      gallery.status === 'published' &&
+      !isGalleryExpired(gallery.expiresAt) &&
+      gallery.driveFolderId &&
+      driveProvider.getStatus().configured &&
+      (gallery.accessMode === 'unlisted' || hasValidSession)
+    ) {
+      await driveProvider.primeFolderThumbnailLinks(gallery.driveFolderId);
+    }
 
     const payload = galleryStore.buildPublicGalleryResponse(
       slug,
@@ -457,6 +478,7 @@ export function createApiApp(): express.Express {
       MAX_ZIP_FILES,
       MAX_ZIP_MB,
       hasValidSession ? token : null,
+      (driveFileId) => driveProvider.getCachedThumbnailLink(driveFileId),
     );
 
     if (payload.state === 'unavailable') {
@@ -653,7 +675,10 @@ export function createApiApp(): express.Express {
     if (mediaItem.driveFileId && driveProvider.getStatus().configured) {
       try {
         if (variant === 'thumb' || variant === 'preview') {
-          const maxDim = variant === 'preview' ? 1280 : 480;
+          if (gallery.driveFolderId && !driveProvider.getCachedThumbnailLink(mediaItem.driveFileId)) {
+            await driveProvider.primeFolderThumbnailLinks(gallery.driveFolderId);
+          }
+          const maxDim = variant === 'preview' ? 1440 : 640;
           const { buffer, contentType } = await driveProvider.fetchThumbnailBuffer(mediaItem.driveFileId, maxDim);
           res.setHeader('Content-Type', contentType);
           res.setHeader('Content-Length', String(buffer.length));

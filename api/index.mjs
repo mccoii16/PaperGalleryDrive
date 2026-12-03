@@ -5,7 +5,8 @@ import fs2 from "node:fs";
 import path3 from "node:path";
 
 // server/driveProvider.ts
-import { google } from "googleapis";
+import crypto from "node:crypto";
+import { Readable } from "node:stream";
 
 // src/utils/galleryUtils.ts
 var SUPPORTED_IMAGE_MIME_TYPES = /* @__PURE__ */ new Set([
@@ -141,6 +142,9 @@ function createDefaultDesignConfig(settings, coverMediaId = "") {
 }
 
 // server/driveProvider.ts
+var DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
+var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+var DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 var SETUP_STEPS = [
   "Create a dedicated read-only Google Cloud service account in your Google Cloud project and enable Google Drive API v3.",
   "Generate a JSON key for the service account and add GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY to server-side environment secrets.",
@@ -153,24 +157,60 @@ function maskEmail(email) {
   const prefix = local.slice(0, Math.min(4, local.length));
   return `${prefix}***@${domain}`;
 }
+function base64UrlEncode(input) {
+  return Buffer.from(input).toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+function createServiceAccountJwtAssertion(email, privateKey, nowSeconds = Math.floor(Date.now() / 1e3)) {
+  const header = base64UrlEncode(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claimSet = base64UrlEncode(
+    JSON.stringify({
+      iss: email,
+      scope: DRIVE_READONLY_SCOPE,
+      aud: GOOGLE_TOKEN_URL,
+      iat: nowSeconds,
+      exp: nowSeconds + 3600
+    })
+  );
+  const signingInput = `${header}.${claimSet}`;
+  const signer = crypto.createSign("RSA-SHA256");
+  signer.update(signingInput);
+  signer.end();
+  const signature = base64UrlEncode(signer.sign(privateKey));
+  return `${signingInput}.${signature}`;
+}
+function resizeGoogleThumbnailUrl(rawUrl, maxDim) {
+  const safeDim = Math.max(240, Math.min(2048, Math.round(maxDim)));
+  if (/=s\d+(-[a-zA-Z0-9]+)*$/.test(rawUrl)) {
+    return rawUrl.replace(/=s\d+(-[a-zA-Z0-9]+)*$/, `=s${safeDim}`);
+  }
+  return rawUrl;
+}
+var DriveHttpError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+};
 var GoogleDriveServiceAccountProvider = class {
   constructor() {
     this.lastError = null;
-    this.cachedClientKey = null;
-    this.cachedDriveClient = null;
+    this.cachedAccessToken = null;
+    this.inFlightTokenPromise = null;
     this.thumbnailLinkCache = /* @__PURE__ */ new Map();
+    this.folderPrimedAt = /* @__PURE__ */ new Map();
+    this.inFlightFolderPrime = /* @__PURE__ */ new Map();
     this.thumbnailBufferCache = /* @__PURE__ */ new Map();
     this.inFlightThumbs = /* @__PURE__ */ new Map();
   }
   cacheThumbnailLink(fileId, url) {
     if (!fileId || !url) return;
-    if (this.thumbnailLinkCache.size > 3e3) {
+    if (this.thumbnailLinkCache.size > 4e3) {
       const oldestKey = this.thumbnailLinkCache.keys().next().value;
       if (oldestKey) this.thumbnailLinkCache.delete(oldestKey);
     }
     this.thumbnailLinkCache.set(fileId, {
       url,
-      expiresAt: Date.now() + 30 * 60 * 1e3
+      expiresAt: Date.now() + 25 * 60 * 1e3
     });
   }
   getCachedThumbnailLink(fileId) {
@@ -212,26 +252,72 @@ var GoogleDriveServiceAccountProvider = class {
     const privateKey = rawKey.replace(/\\n/g, "\n");
     return { email, privateKey };
   }
-  createDriveClient() {
+  async getAccessToken() {
     const creds = this.getCredentials();
     if (!creds) {
-      throw new Error(
+      throw new DriveHttpError(
+        401,
         "Google Drive service account credentials are not configured on the server. Add GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY to your environment secrets."
       );
     }
-    const clientKey = `${creds.email}:${creds.privateKey.length}`;
-    if (this.cachedDriveClient && this.cachedClientKey === clientKey) {
-      return this.cachedDriveClient;
+    const credKey = `${creds.email}:${creds.privateKey.length}`;
+    if (this.cachedAccessToken && this.cachedAccessToken.key === credKey && this.cachedAccessToken.expiresAt > Date.now() + 6e4) {
+      return this.cachedAccessToken.token;
     }
-    const auth = new google.auth.JWT({
-      email: creds.email,
-      key: creds.privateKey,
-      scopes: ["https://www.googleapis.com/auth/drive.readonly"]
+    if (this.inFlightTokenPromise) {
+      return this.inFlightTokenPromise;
+    }
+    const task = (async () => {
+      const assertion = createServiceAccountJwtAssertion(creds.email, creds.privateKey);
+      const body = new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion
+      });
+      const res = await fetch(GOOGLE_TOKEN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString()
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload.access_token) {
+        throw new DriveHttpError(
+          res.status || 401,
+          payload.error_description || payload.error || "Failed to authenticate Google Drive service account."
+        );
+      }
+      const ttlSeconds = Math.max(300, Number(payload.expires_in) || 3600);
+      this.cachedAccessToken = {
+        key: credKey,
+        token: payload.access_token,
+        expiresAt: Date.now() + (ttlSeconds - 120) * 1e3
+      };
+      return payload.access_token;
+    })().finally(() => {
+      this.inFlightTokenPromise = null;
     });
-    const drive = google.drive({ version: "v3", auth });
-    this.cachedClientKey = clientKey;
-    this.cachedDriveClient = { drive, auth };
-    return this.cachedDriveClient;
+    this.inFlightTokenPromise = task;
+    return task;
+  }
+  async driveGetJson(endpointPath, params) {
+    const token = await this.getAccessToken();
+    const url = new URL(`${DRIVE_API_BASE}${endpointPath}`);
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== void 0 && v !== "") {
+        url.searchParams.set(k, v);
+      }
+    }
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store"
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new DriveHttpError(
+        res.status,
+        errBody?.error?.message || `Google Drive API error (${res.status})`
+      );
+    }
+    return await res.json();
   }
   getStatus() {
     const creds = this.getCredentials();
@@ -252,18 +338,66 @@ var GoogleDriveServiceAccountProvider = class {
       setupSteps: SETUP_STEPS
     };
   }
+  /**
+   * Batch-fetches fresh Google CDN thumbnailLinks for an entire folder in 1 lightweight
+   * API call (cached 20 minutes per folder and deduplicated in-flight). Eliminates
+   * per-photo Drive API round-trips on serverless cold starts.
+   */
+  async primeFolderThumbnailLinks(folderId) {
+    if (!folderId || !this.getStatus().configured) return;
+    const lastPrimed = this.folderPrimedAt.get(folderId) || 0;
+    if (Date.now() - lastPrimed < 20 * 60 * 1e3) {
+      return;
+    }
+    const existing = this.inFlightFolderPrime.get(folderId);
+    if (existing) {
+      return existing;
+    }
+    const task = (async () => {
+      try {
+        let pageToken;
+        let pageCount = 0;
+        const MAX_PAGES = 4;
+        const safeFolderId = folderId.replace(/'/g, "");
+        do {
+          const data = await this.driveGetJson("/files", {
+            q: `'${safeFolderId}' in parents and trashed = false`,
+            fields: "nextPageToken,files(id,thumbnailLink)",
+            pageSize: "250",
+            pageToken: pageToken || "",
+            supportsAllDrives: "true",
+            includeItemsFromAllDrives: "true"
+          });
+          for (const file of data.files || []) {
+            if (file.id && file.thumbnailLink) {
+              this.cacheThumbnailLink(file.id, file.thumbnailLink);
+            }
+          }
+          pageToken = data.nextPageToken || void 0;
+          pageCount += 1;
+        } while (pageToken && pageCount < MAX_PAGES);
+        this.folderPrimedAt.set(folderId, Date.now());
+      } catch {
+      }
+    })().finally(() => {
+      this.inFlightFolderPrime.delete(folderId);
+    });
+    this.inFlightFolderPrime.set(folderId, task);
+    return task;
+  }
   async validateAndListFolder(folderId) {
-    const { drive } = this.createDriveClient();
     try {
-      const folderMeta = await drive.files.get({
-        fileId: folderId,
-        fields: "id, name, mimeType, trashed",
-        supportsAllDrives: true
-      });
-      if (folderMeta.data.trashed) {
+      const folderMeta = await this.driveGetJson(
+        `/files/${encodeURIComponent(folderId)}`,
+        {
+          fields: "id,name,mimeType,trashed",
+          supportsAllDrives: "true"
+        }
+      );
+      if (folderMeta.trashed) {
         throw new Error("This Google Drive folder is in the trash. Restore it before syncing.");
       }
-      if (folderMeta.data.mimeType !== "application/vnd.google-apps.folder") {
+      if (folderMeta.mimeType !== "application/vnd.google-apps.folder") {
         throw new Error("The provided Google Drive identifier does not refer to a folder.");
       }
       const files = [];
@@ -271,17 +405,18 @@ var GoogleDriveServiceAccountProvider = class {
       let pageToken;
       let pageCount = 0;
       const MAX_PAGES = 10;
+      const safeFolderId = folderId.replace(/'/g, "");
       do {
-        const response = await drive.files.list({
-          q: `'${folderId.replace(/'/g, "")}' in parents and trashed = false`,
-          fields: "nextPageToken, files(id, name, mimeType, size, createdTime, imageMediaMetadata(width, height, time), thumbnailLink)",
+        const response = await this.driveGetJson("/files", {
+          q: `'${safeFolderId}' in parents and trashed = false`,
+          fields: "nextPageToken,files(id,name,mimeType,size,createdTime,imageMediaMetadata(width,height,time),thumbnailLink)",
           orderBy: "name",
-          pageSize: 100,
-          pageToken,
-          supportsAllDrives: true,
-          includeItemsFromAllDrives: true
+          pageSize: "100",
+          pageToken: pageToken || "",
+          supportsAllDrives: "true",
+          includeItemsFromAllDrives: "true"
         });
-        for (const file of response.data.files || []) {
+        for (const file of response.files || []) {
           if (!file.id || !file.name || !file.mimeType) continue;
           if (file.mimeType === "application/vnd.google-apps.folder") continue;
           if (!SUPPORTED_IMAGE_MIME_TYPES.has(file.mimeType.toLowerCase())) {
@@ -302,13 +437,14 @@ var GoogleDriveServiceAccountProvider = class {
             thumbnailLink: file.thumbnailLink || void 0
           });
         }
-        pageToken = response.data.nextPageToken || void 0;
+        pageToken = response.nextPageToken || void 0;
         pageCount += 1;
       } while (pageToken && pageCount < MAX_PAGES);
+      this.folderPrimedAt.set(folderId, Date.now());
       this.lastError = null;
       return {
         folderId,
-        folderName: folderMeta.data.name || "Shared Drive Folder",
+        folderName: folderMeta.name || "Shared Drive Folder",
         files,
         unsupportedFiles,
         nextPageToken: pageToken
@@ -337,16 +473,17 @@ var GoogleDriveServiceAccountProvider = class {
     return task;
   }
   async loadThumbnailBufferUncached(fileId, safeDim, cacheKey) {
-    const { drive, auth } = this.createDriveClient();
     let thumbUrl = this.getCachedThumbnailLink(fileId);
     if (!thumbUrl) {
-      const meta = await drive.files.get({
-        fileId,
-        fields: "thumbnailLink, mimeType",
-        supportsAllDrives: true
-      });
-      if (meta.data.thumbnailLink) {
-        thumbUrl = meta.data.thumbnailLink;
+      const meta = await this.driveGetJson(
+        `/files/${encodeURIComponent(fileId)}`,
+        {
+          fields: "thumbnailLink,mimeType",
+          supportsAllDrives: "true"
+        }
+      );
+      if (meta.thumbnailLink) {
+        thumbUrl = meta.thumbnailLink;
         this.cacheThumbnailLink(fileId, thumbUrl);
       }
     }
@@ -354,10 +491,8 @@ var GoogleDriveServiceAccountProvider = class {
       try {
         let headers;
         if (withAuth) {
-          const tokenResp = await auth.getAccessToken();
-          if (tokenResp.token) {
-            headers = { Authorization: `Bearer ${tokenResp.token}` };
-          }
+          const token = await this.getAccessToken();
+          headers = { Authorization: `Bearer ${token}` };
         }
         const res = await fetch(url, { headers });
         if (!res.ok) return null;
@@ -372,7 +507,7 @@ var GoogleDriveServiceAccountProvider = class {
       }
     };
     if (thumbUrl) {
-      const resizedUrl = thumbUrl.replace(/=s\d+$/, `=s${safeDim}`);
+      const resizedUrl = resizeGoogleThumbnailUrl(thumbUrl, safeDim);
       const attempt1 = await tryFetch(resizedUrl, false);
       if (attempt1) {
         this.cacheThumbnailBuffer(cacheKey, attempt1.buffer, attempt1.contentType);
@@ -401,29 +536,34 @@ var GoogleDriveServiceAccountProvider = class {
     return { buffer, contentType: original.contentType };
   }
   async streamThumbnail(fileId, maxDim = 480) {
-    const { Readable: NodeReadable } = await import("node:stream");
     const { buffer, contentType } = await this.fetchThumbnailBuffer(fileId, maxDim);
-    return { stream: NodeReadable.from(buffer), contentType };
+    return { stream: Readable.from(buffer), contentType };
   }
   async streamOriginalFile(fileId) {
-    const { drive } = this.createDriveClient();
-    const meta = await drive.files.get({
-      fileId,
-      fields: "name, mimeType",
-      supportsAllDrives: true
-    });
-    const mediaRes = await drive.files.get(
+    const token = await this.getAccessToken();
+    const meta = await this.driveGetJson(
+      `/files/${encodeURIComponent(fileId)}`,
       {
-        fileId,
-        alt: "media",
-        supportsAllDrives: true
-      },
-      { responseType: "stream" }
+        fields: "name,mimeType",
+        supportsAllDrives: "true"
+      }
     );
+    const mediaUrl = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+    const mediaRes = await fetch(mediaUrl, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store"
+    });
+    if (!mediaRes.ok || !mediaRes.body) {
+      throw new DriveHttpError(
+        mediaRes.status || 502,
+        `Unable to stream original file from Google Drive (${mediaRes.status}).`
+      );
+    }
+    const nodeStream = Readable.fromWeb(mediaRes.body);
     return {
-      stream: mediaRes.data,
-      contentType: meta.data.mimeType || "image/jpeg",
-      filename: meta.data.name || "photo.jpg"
+      stream: nodeStream,
+      contentType: meta.mimeType || mediaRes.headers.get("content-type") || "image/jpeg",
+      filename: meta.name || "photo.jpg"
     };
   }
   translateDriveError(err) {
@@ -450,12 +590,12 @@ var GoogleDriveServiceAccountProvider = class {
 var driveProvider = new GoogleDriveServiceAccountProvider();
 
 // server/store.ts
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 import fs from "node:fs";
 import path2 from "node:path";
 
 // server/security.ts
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 import path from "node:path";
 function resolveSessionSecret() {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32) {
@@ -463,15 +603,15 @@ function resolveSessionSecret() {
   }
   const driveKeyMaterial = (process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || "").trim();
   if (driveKeyMaterial.length >= 64) {
-    return crypto.createHash("sha256").update("papergallery-session-key-v1:").update(driveKeyMaterial).digest("hex");
+    return crypto2.createHash("sha256").update("papergallery-session-key-v1:").update(driveKeyMaterial).digest("hex");
   }
-  return crypto.randomBytes(32).toString("hex");
+  return crypto2.randomBytes(32).toString("hex");
 }
 var SESSION_SIGNING_SECRET = resolveSessionSecret();
 var SCRYPT_KEYLEN = 64;
 function hashGalleryPassword(password) {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, SCRYPT_KEYLEN).toString("hex");
+  const salt = crypto2.randomBytes(16).toString("hex");
+  const derived = crypto2.scryptSync(password, salt, SCRYPT_KEYLEN).toString("hex");
   return `scrypt$${salt}$${derived}`;
 }
 function verifyGalleryPassword(password, storedHash) {
@@ -481,20 +621,20 @@ function verifyGalleryPassword(password, storedHash) {
   }
   const [, salt, expectedHex] = parts;
   if (!salt || !expectedHex) return false;
-  const derived = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
+  const derived = crypto2.scryptSync(password, salt, SCRYPT_KEYLEN);
   const expected = Buffer.from(expectedHex, "hex");
   if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+  return crypto2.timingSafeEqual(derived, expected);
 }
 function issueGallerySessionToken(slug, ttlMinutes = 120) {
   const exp = Date.now() + ttlMinutes * 60 * 1e3;
   const payload = {
     slug,
     exp,
-    nonce: crypto.randomBytes(12).toString("hex")
+    nonce: crypto2.randomBytes(12).toString("hex")
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const signature = crypto.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
+  const signature = crypto2.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
   return {
     token: `${encoded}.${signature}`,
     expiresAt: new Date(exp).toISOString()
@@ -507,11 +647,11 @@ function verifyGallerySessionToken(token, expectedSlug) {
   const encoded = token.slice(0, dotIdx);
   const providedSig = token.slice(dotIdx + 1);
   if (!encoded || !providedSig) return false;
-  const expectedSig = crypto.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
+  const expectedSig = crypto2.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
   const providedBuf = Buffer.from(providedSig, "utf8");
   const expectedBuf = Buffer.from(expectedSig, "utf8");
   if (providedBuf.length !== expectedBuf.length) return false;
-  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return false;
+  if (!crypto2.timingSafeEqual(providedBuf, expectedBuf)) return false;
   try {
     const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
     if (payload.slug !== expectedSlug) return false;
@@ -1475,6 +1615,7 @@ function hydrateLoadedState(parsed, fallback) {
 var GalleryServerStore = class {
   constructor(dataFilePath = STORE_DATA_FILE) {
     this.remoteHydratedAt = 0;
+    this.inFlightHydration = null;
     this.pendingRemoteWrite = null;
     this.lastRemoteError = null;
     this.dataFilePath = dataFilePath;
@@ -1533,39 +1674,51 @@ var GalleryServerStore = class {
   }
   /**
    * Loads the latest persisted state from Upstash Redis / Vercel KV when configured.
-   * Ensures cold-started or multi-instance serverless containers always see deletions and new galleries.
+   * Deduplicates concurrent reads so bursts of image requests fire only 1 Redis call.
    */
   async ensureHydrated(force = false) {
     const kv = getRemoteKvConfig();
     if (!kv) return;
     const now = Date.now();
-    if (!force && this.remoteHydratedAt > 0 && now - this.remoteHydratedAt < 3e3) {
+    if (!force && this.remoteHydratedAt > 0 && now - this.remoteHydratedAt < 15e3) {
       return;
     }
-    try {
-      const res = await fetch(`${kv.url}/get/${encodeURIComponent(REDIS_STATE_KEY)}`, {
-        headers: { Authorization: `Bearer ${kv.token}` },
-        cache: "no-store"
-      });
-      if (!res.ok) {
-        this.lastRemoteError = `Remote storage read failed (${res.status})`;
-        return;
-      }
-      const body = await res.json();
-      if (typeof body.result === "string" && body.result.length > 2) {
-        const parsed = JSON.parse(body.result);
-        const hydrated = hydrateLoadedState(parsed, this.createSeedState());
-        if (hydrated) {
-          this.state = hydrated;
-        }
-      } else if (this.remoteHydratedAt === 0) {
-        await this.writeRemoteState(kv);
-      }
-      this.remoteHydratedAt = Date.now();
-      this.lastRemoteError = null;
-    } catch (err) {
-      this.lastRemoteError = err instanceof Error ? err.message : "Unable to reach remote storage.";
+    if (this.inFlightHydration) {
+      await this.inFlightHydration;
+      if (!force) return;
     }
+    const task = (async () => {
+      try {
+        const res = await fetch(`${kv.url}/get/${encodeURIComponent(REDIS_STATE_KEY)}`, {
+          headers: { Authorization: `Bearer ${kv.token}` },
+          cache: "no-store"
+        });
+        if (!res.ok) {
+          this.lastRemoteError = `Remote storage read failed (${res.status})`;
+          return;
+        }
+        const body = await res.json();
+        if (typeof body.result === "string" && body.result.length > 2) {
+          const parsed = JSON.parse(body.result);
+          const hydrated = hydrateLoadedState(parsed, this.createSeedState());
+          if (hydrated) {
+            this.state = hydrated;
+          }
+        } else if (this.remoteHydratedAt === 0) {
+          await this.writeRemoteState(kv);
+        }
+        this.remoteHydratedAt = Date.now();
+        this.lastRemoteError = null;
+      } catch (err) {
+        this.lastRemoteError = err instanceof Error ? err.message : "Unable to reach remote storage.";
+      }
+    })().finally(() => {
+      if (this.inFlightHydration === task) {
+        this.inFlightHydration = null;
+      }
+    });
+    this.inFlightHydration = task;
+    await task;
   }
   async writeRemoteState(kv) {
     try {
@@ -1651,7 +1804,7 @@ var GalleryServerStore = class {
     const coverId = gallery.publishedConfig?.coverMediaId || gallery.draftConfig.coverMediaId;
     return galleryMedia.find((m) => m.id === coverId) || galleryMedia[0];
   }
-  buildPublicGalleryResponse(slug, hasValidSession, maxZipFiles, maxZipMb, sessionToken) {
+  buildPublicGalleryResponse(slug, hasValidSession, maxZipFiles, maxZipMb, sessionToken, resolveDirectThumbLink) {
     const gallery = this.findGalleryBySlug(slug);
     if (!gallery || gallery.status === "draft" || gallery.status === "archived" || !gallery.publishedConfig) {
       return {
@@ -1689,6 +1842,7 @@ var GalleryServerStore = class {
     this.bumpTodayAnalytics("visits", 1);
     const galleryCollections = this.state.collections.filter((c) => c.galleryId === gallery.id).sort((a, b) => a.sortOrder - b.sortOrder).map((c) => ({ id: c.id, name: c.name, sortOrder: c.sortOrder }));
     const mediaTokenQuery = gallery.accessMode === "password" && sessionToken ? `?st=${encodeURIComponent(sessionToken)}` : "";
+    const allowDirectCdn = gallery.accessMode === "unlisted" && Boolean(resolveDirectThumbLink);
     return {
       state: "ready",
       gallery: {
@@ -1703,31 +1857,39 @@ var GalleryServerStore = class {
         expiresAt: gallery.expiresAt,
         config,
         collections: galleryCollections,
-        media: galleryMedia.map((m) => ({
-          id: m.id,
-          filename: m.filename,
-          mimeType: m.mimeType,
-          width: m.width,
-          height: m.height,
-          sizeBytes: m.sizeBytes,
-          collectionId: m.collectionId,
-          sortOrder: m.sortOrder,
-          isPhotostrip: m.isPhotostrip,
-          takenAt: m.takenAt,
-          // Application-controlled media proxy for Drive-backed items; includes short-lived signed session token for password-protected galleries so browser <img> tags authenticate cleanly
-          thumbUrl: m.driveFileId ? `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/thumb${mediaTokenQuery}` : m.thumbUrl,
-          previewUrl: m.driveFileId ? `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/preview${mediaTokenQuery}` : m.previewUrl,
-          downloadUrl: `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download`,
-          stripFrames: m.stripFrames,
-          stripCaption: m.stripCaption
-        })),
+        media: galleryMedia.map((m) => {
+          const proxyThumb = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/thumb${mediaTokenQuery}`;
+          const proxyPreview = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/preview${mediaTokenQuery}`;
+          const directLink = allowDirectCdn && m.driveFileId && resolveDirectThumbLink ? resolveDirectThumbLink(m.driveFileId) : null;
+          return {
+            id: m.id,
+            filename: m.filename,
+            mimeType: m.mimeType,
+            width: m.width,
+            height: m.height,
+            sizeBytes: m.sizeBytes,
+            collectionId: m.collectionId,
+            sortOrder: m.sortOrder,
+            isPhotostrip: m.isPhotostrip,
+            takenAt: m.takenAt,
+            // Direct Google edge CDN for unlisted galleries (PicSpot speed, zero serverless hop)
+            // with automatic proxy fallback if a CDN link expires or is blocked
+            thumbUrl: m.driveFileId ? directLink ? resizeGoogleThumbnailUrl(directLink, 640) : proxyThumb : m.thumbUrl,
+            previewUrl: m.driveFileId ? directLink ? resizeGoogleThumbnailUrl(directLink, 1600) : proxyPreview : m.previewUrl,
+            fallbackThumbUrl: m.driveFileId && directLink ? proxyThumb : void 0,
+            fallbackPreviewUrl: m.driveFileId && directLink ? proxyPreview : void 0,
+            downloadUrl: `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download`,
+            stripFrames: m.stripFrames,
+            stripCaption: m.stripCaption
+          };
+        }),
         maxZipFiles,
         maxZipMb
       }
     };
   }
   createGallery(payload) {
-    const id = `gal-${crypto2.randomBytes(5).toString("hex")}`;
+    const id = `gal-${crypto3.randomBytes(5).toString("hex")}`;
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const uniqueSlug = this.ensureUniqueSlug(payload.gallery.slug);
     const hasPassword = payload.gallery.accessMode === "password" && Boolean(payload.password?.trim());
@@ -1748,7 +1910,7 @@ var GalleryServerStore = class {
     };
     const mappedCollections = payload.collections.map((c, idx) => ({
       ...c,
-      id: c.id || `col-${crypto2.randomBytes(4).toString("hex")}`,
+      id: c.id || `col-${crypto3.randomBytes(4).toString("hex")}`,
       galleryId: id,
       sortOrder: idx,
       createdAt: c.createdAt || now
@@ -1756,7 +1918,7 @@ var GalleryServerStore = class {
     const mappedMedia = payload.media.map(
       (m, idx) => hydrateMediaUrls({
         ...m,
-        id: m.id || `m-${crypto2.randomBytes(4).toString("hex")}`,
+        id: m.id || `m-${crypto3.randomBytes(4).toString("hex")}`,
         galleryId: id,
         sortOrder: idx
       })
@@ -1833,17 +1995,17 @@ var GalleryServerStore = class {
   duplicateGallery(id) {
     const source = this.findGalleryById(id);
     if (!source) return null;
-    const newId = `gal-${crypto2.randomBytes(5).toString("hex")}`;
+    const newId = `gal-${crypto3.randomBytes(5).toString("hex")}`;
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const colMap = /* @__PURE__ */ new Map();
     const newCollections = this.state.collections.filter((c) => c.galleryId === id).map((c) => {
-      const mappedId = `col-${crypto2.randomBytes(4).toString("hex")}`;
+      const mappedId = `col-${crypto3.randomBytes(4).toString("hex")}`;
       colMap.set(c.id, mappedId);
       return { ...c, id: mappedId, galleryId: newId, createdAt: now };
     });
     const mediaMap = /* @__PURE__ */ new Map();
     const newMedia = this.state.media.filter((m) => m.galleryId === id).map((m) => {
-      const mappedId = `m-${crypto2.randomBytes(4).toString("hex")}`;
+      const mappedId = `m-${crypto3.randomBytes(4).toString("hex")}`;
       mediaMap.set(m.id, mappedId);
       return hydrateMediaUrls({
         ...m,
@@ -1897,7 +2059,7 @@ var GalleryServerStore = class {
     );
     if (validMedia.length === 0) return null;
     const submission = {
-      id: `fav-${crypto2.randomBytes(5).toString("hex")}`,
+      id: `fav-${crypto3.randomBytes(5).toString("hex")}`,
       galleryId: gallery.id,
       galleryName: gallery.eventName,
       sessionKey: input.sessionKey.slice(0, 100),
@@ -2228,8 +2390,17 @@ function createApiApp() {
   });
   app2.get("/api/admin/bootstrap", (_req, res) => {
     applyPrivateCacheHeaders(res);
+    const bootstrap = galleryStore.getAdminBootstrap();
+    if (driveProvider.getStatus().configured) {
+      const folderIds = Array.from(
+        new Set(bootstrap.galleries.map((g) => g.driveFolderId).filter(Boolean))
+      ).slice(0, 6);
+      for (const folderId of folderIds) {
+        void driveProvider.primeFolderThumbnailLinks(folderId);
+      }
+    }
     res.json({
-      ...galleryStore.getAdminBootstrap(),
+      ...bootstrap,
       driveStatus: driveProvider.getStatus(),
       maxZipFiles: MAX_ZIP_FILES,
       maxZipMb: MAX_ZIP_MB
@@ -2323,17 +2494,22 @@ function createApiApp() {
     await galleryStore.flushPersistence();
     res.json({ settings: updated });
   });
-  app2.get("/api/public/galleries/:slug", (req, res) => {
+  app2.get("/api/public/galleries/:slug", async (req, res) => {
     applyPrivateCacheHeaders(res);
     const slug = req.params.slug;
     const token = extractBearerToken(req);
     const hasValidSession = verifyGallerySessionToken(token, slug);
+    const gallery = galleryStore.findGalleryBySlug(slug);
+    if (gallery && gallery.status === "published" && !isGalleryExpired(gallery.expiresAt) && gallery.driveFolderId && driveProvider.getStatus().configured && (gallery.accessMode === "unlisted" || hasValidSession)) {
+      await driveProvider.primeFolderThumbnailLinks(gallery.driveFolderId);
+    }
     const payload = galleryStore.buildPublicGalleryResponse(
       slug,
       hasValidSession,
       MAX_ZIP_FILES,
       MAX_ZIP_MB,
-      hasValidSession ? token : null
+      hasValidSession ? token : null,
+      (driveFileId) => driveProvider.getCachedThumbnailLink(driveFileId)
     );
     if (payload.state === "unavailable") {
       res.status(404).json(payload);
@@ -2500,7 +2676,10 @@ function createApiApp() {
     if (mediaItem.driveFileId && driveProvider.getStatus().configured) {
       try {
         if (variant === "thumb" || variant === "preview") {
-          const maxDim = variant === "preview" ? 1280 : 480;
+          if (gallery.driveFolderId && !driveProvider.getCachedThumbnailLink(mediaItem.driveFileId)) {
+            await driveProvider.primeFolderThumbnailLinks(gallery.driveFolderId);
+          }
+          const maxDim = variant === "preview" ? 1440 : 640;
           const { buffer, contentType: contentType2 } = await driveProvider.fetchThumbnailBuffer(mediaItem.driveFileId, maxDim);
           res.setHeader("Content-Type", contentType2);
           res.setHeader("Content-Length", String(buffer.length));

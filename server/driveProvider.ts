@@ -1,5 +1,6 @@
-import { google, type drive_v3 } from 'googleapis';
-import type { Readable } from 'node:stream';
+import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import type { DriveProviderStatus } from '../src/types/gallery.js';
 import { SUPPORTED_IMAGE_MIME_TYPES } from '../src/utils/galleryUtils.js';
 
@@ -29,6 +30,10 @@ export interface IDriveProvider {
   streamOriginalFile(fileId: string): Promise<{ stream: Readable; contentType: string; filename: string }>;
 }
 
+const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
+const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+
 const SETUP_STEPS = [
   'Create a dedicated read-only Google Cloud service account in your Google Cloud project and enable Google Drive API v3.',
   'Generate a JSON key for the service account and add GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY to server-side environment secrets.',
@@ -43,31 +48,103 @@ function maskEmail(email: string): string {
   return `${prefix}***@${domain}`;
 }
 
+function base64UrlEncode(input: string | Buffer): string {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+export function createServiceAccountJwtAssertion(
+  email: string,
+  privateKey: string,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): string {
+  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claimSet = base64UrlEncode(
+    JSON.stringify({
+      iss: email,
+      scope: DRIVE_READONLY_SCOPE,
+      aud: GOOGLE_TOKEN_URL,
+      iat: nowSeconds,
+      exp: nowSeconds + 3600,
+    }),
+  );
+  const signingInput = `${header}.${claimSet}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(signingInput);
+  signer.end();
+  const signature = base64UrlEncode(signer.sign(privateKey));
+  return `${signingInput}.${signature}`;
+}
+
+export function resizeGoogleThumbnailUrl(rawUrl: string, maxDim: number): string {
+  const safeDim = Math.max(240, Math.min(2048, Math.round(maxDim)));
+  if (/=s\d+(-[a-zA-Z0-9]+)*$/.test(rawUrl)) {
+    return rawUrl.replace(/=s\d+(-[a-zA-Z0-9]+)*$/, `=s${safeDim}`);
+  }
+  return rawUrl;
+}
+
+interface DriveApiFileMetadata {
+  id?: string;
+  name?: string;
+  mimeType?: string;
+  trashed?: boolean;
+  size?: string;
+  createdTime?: string;
+  thumbnailLink?: string;
+  imageMediaMetadata?: {
+    width?: number;
+    height?: number;
+    time?: string;
+  };
+}
+
+interface DriveApiListResponse {
+  nextPageToken?: string;
+  files?: DriveApiFileMetadata[];
+}
+
+class DriveHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /**
- * Production Google Drive API v3 provider backed by a dedicated read-only Service Account.
+ * Lightweight, zero-cold-start Google Drive API v3 provider backed by a dedicated
+ * read-only Service Account using native Node crypto + fetch (no heavy googleapis SDK).
  * Never exposes service account private keys or access tokens to the client.
  */
 export class GoogleDriveServiceAccountProvider implements IDriveProvider {
   private lastError: string | null = null;
-  private cachedClientKey: string | null = null;
-  private cachedDriveClient: { drive: drive_v3.Drive; auth: InstanceType<typeof google.auth.JWT> } | null = null;
+  private cachedAccessToken: { key: string; token: string; expiresAt: number } | null = null;
+  private inFlightTokenPromise: Promise<string> | null = null;
+
   private thumbnailLinkCache = new Map<string, { url: string; expiresAt: number }>();
+  private folderPrimedAt = new Map<string, number>();
+  private inFlightFolderPrime = new Map<string, Promise<void>>();
+
   private thumbnailBufferCache = new Map<string, { buffer: Buffer; contentType: string; expiresAt: number }>();
   private inFlightThumbs = new Map<string, Promise<{ buffer: Buffer; contentType: string }>>();
 
   private cacheThumbnailLink(fileId: string, url: string) {
     if (!fileId || !url) return;
-    if (this.thumbnailLinkCache.size > 3000) {
+    if (this.thumbnailLinkCache.size > 4000) {
       const oldestKey = this.thumbnailLinkCache.keys().next().value;
       if (oldestKey) this.thumbnailLinkCache.delete(oldestKey);
     }
     this.thumbnailLinkCache.set(fileId, {
       url,
-      expiresAt: Date.now() + 30 * 60 * 1000,
+      expiresAt: Date.now() + 25 * 60 * 1000,
     });
   }
 
-  private getCachedThumbnailLink(fileId: string): string | null {
+  getCachedThumbnailLink(fileId: string): string | null {
     const entry = this.thumbnailLinkCache.get(fileId);
     if (!entry) return null;
     if (entry.expiresAt < Date.now()) {
@@ -110,29 +187,95 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     return { email, privateKey };
   }
 
-  private createDriveClient(): { drive: drive_v3.Drive; auth: InstanceType<typeof google.auth.JWT> } {
+  private async getAccessToken(): Promise<string> {
     const creds = this.getCredentials();
     if (!creds) {
-      throw new Error(
+      throw new DriveHttpError(
+        401,
         'Google Drive service account credentials are not configured on the server. Add GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY to your environment secrets.',
       );
     }
 
-    const clientKey = `${creds.email}:${creds.privateKey.length}`;
-    if (this.cachedDriveClient && this.cachedClientKey === clientKey) {
-      return this.cachedDriveClient;
+    const credKey = `${creds.email}:${creds.privateKey.length}`;
+    if (
+      this.cachedAccessToken &&
+      this.cachedAccessToken.key === credKey &&
+      this.cachedAccessToken.expiresAt > Date.now() + 60_000
+    ) {
+      return this.cachedAccessToken.token;
     }
 
-    const auth = new google.auth.JWT({
-      email: creds.email,
-      key: creds.privateKey,
-      scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+    if (this.inFlightTokenPromise) {
+      return this.inFlightTokenPromise;
+    }
+
+    const task = (async () => {
+      const assertion = createServiceAccountJwtAssertion(creds.email, creds.privateKey);
+      const body = new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      });
+
+      const res = await fetch(GOOGLE_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        access_token?: string;
+        expires_in?: number;
+        error_description?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !payload.access_token) {
+        throw new DriveHttpError(
+          res.status || 401,
+          payload.error_description || payload.error || 'Failed to authenticate Google Drive service account.',
+        );
+      }
+
+      const ttlSeconds = Math.max(300, Number(payload.expires_in) || 3600);
+      this.cachedAccessToken = {
+        key: credKey,
+        token: payload.access_token,
+        expiresAt: Date.now() + (ttlSeconds - 120) * 1000,
+      };
+      return payload.access_token;
+    })().finally(() => {
+      this.inFlightTokenPromise = null;
     });
 
-    const drive = google.drive({ version: 'v3', auth });
-    this.cachedClientKey = clientKey;
-    this.cachedDriveClient = { drive, auth };
-    return this.cachedDriveClient;
+    this.inFlightTokenPromise = task;
+    return task;
+  }
+
+  private async driveGetJson<T>(endpointPath: string, params: Record<string, string>): Promise<T> {
+    const token = await this.getAccessToken();
+    const url = new URL(`${DRIVE_API_BASE}${endpointPath}`);
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== '') {
+        url.searchParams.set(k, v);
+      }
+    }
+
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as {
+        error?: { message?: string; code?: number };
+      };
+      throw new DriveHttpError(
+        res.status,
+        errBody?.error?.message || `Google Drive API error (${res.status})`,
+      );
+    }
+
+    return (await res.json()) as T;
   }
 
   getStatus(): DriveProviderStatus {
@@ -156,45 +299,101 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     };
   }
 
+  /**
+   * Batch-fetches fresh Google CDN thumbnailLinks for an entire folder in 1 lightweight
+   * API call (cached 20 minutes per folder and deduplicated in-flight). Eliminates
+   * per-photo Drive API round-trips on serverless cold starts.
+   */
+  async primeFolderThumbnailLinks(folderId: string): Promise<void> {
+    if (!folderId || !this.getStatus().configured) return;
+
+    const lastPrimed = this.folderPrimedAt.get(folderId) || 0;
+    if (Date.now() - lastPrimed < 20 * 60 * 1000) {
+      return;
+    }
+
+    const existing = this.inFlightFolderPrime.get(folderId);
+    if (existing) {
+      return existing;
+    }
+
+    const task = (async () => {
+      try {
+        let pageToken: string | undefined;
+        let pageCount = 0;
+        const MAX_PAGES = 4; // up to 1,000 files (250/page)
+        const safeFolderId = folderId.replace(/'/g, '');
+
+        do {
+          const data = await this.driveGetJson<DriveApiListResponse>('/files', {
+            q: `'${safeFolderId}' in parents and trashed = false`,
+            fields: 'nextPageToken,files(id,thumbnailLink)',
+            pageSize: '250',
+            pageToken: pageToken || '',
+            supportsAllDrives: 'true',
+            includeItemsFromAllDrives: 'true',
+          });
+
+          for (const file of data.files || []) {
+            if (file.id && file.thumbnailLink) {
+              this.cacheThumbnailLink(file.id, file.thumbnailLink);
+            }
+          }
+
+          pageToken = data.nextPageToken || undefined;
+          pageCount += 1;
+        } while (pageToken && pageCount < MAX_PAGES);
+
+        this.folderPrimedAt.set(folderId, Date.now());
+      } catch {
+        // Non-fatal: individual proxy fallback will still work
+      }
+    })().finally(() => {
+      this.inFlightFolderPrime.delete(folderId);
+    });
+
+    this.inFlightFolderPrime.set(folderId, task);
+    return task;
+  }
+
   async validateAndListFolder(folderId: string): Promise<DriveFolderListResult> {
-    const { drive } = this.createDriveClient();
-
     try {
-      // 1. Validate folder metadata and accessibility
-      const folderMeta = await drive.files.get({
-        fileId: folderId,
-        fields: 'id, name, mimeType, trashed',
-        supportsAllDrives: true,
-      });
+      const folderMeta = await this.driveGetJson<DriveApiFileMetadata>(
+        `/files/${encodeURIComponent(folderId)}`,
+        {
+          fields: 'id,name,mimeType,trashed',
+          supportsAllDrives: 'true',
+        },
+      );
 
-      if (folderMeta.data.trashed) {
+      if (folderMeta.trashed) {
         throw new Error('This Google Drive folder is in the trash. Restore it before syncing.');
       }
 
-      if (folderMeta.data.mimeType !== 'application/vnd.google-apps.folder') {
+      if (folderMeta.mimeType !== 'application/vnd.google-apps.folder') {
         throw new Error('The provided Google Drive identifier does not refer to a folder.');
       }
 
-      // 2. Paginated file listing (Standard Tier friendly, read-only)
       const files: DriveRemoteFile[] = [];
       const unsupportedFiles: string[] = [];
       let pageToken: string | undefined;
       let pageCount = 0;
-      const MAX_PAGES = 10; // up to 1,000 files per manual sync
+      const MAX_PAGES = 10;
+      const safeFolderId = folderId.replace(/'/g, '');
 
       do {
-        const response = await drive.files.list({
-          q: `'${folderId.replace(/'/g, '')}' in parents and trashed = false`,
+        const response = await this.driveGetJson<DriveApiListResponse>('/files', {
+          q: `'${safeFolderId}' in parents and trashed = false`,
           fields:
-            'nextPageToken, files(id, name, mimeType, size, createdTime, imageMediaMetadata(width, height, time), thumbnailLink)',
+            'nextPageToken,files(id,name,mimeType,size,createdTime,imageMediaMetadata(width,height,time),thumbnailLink)',
           orderBy: 'name',
-          pageSize: 100,
-          pageToken,
-          supportsAllDrives: true,
-          includeItemsFromAllDrives: true,
+          pageSize: '100',
+          pageToken: pageToken || '',
+          supportsAllDrives: 'true',
+          includeItemsFromAllDrives: 'true',
         });
 
-        for (const file of response.data.files || []) {
+        for (const file of response.files || []) {
           if (!file.id || !file.name || !file.mimeType) continue;
           if (file.mimeType === 'application/vnd.google-apps.folder') continue;
 
@@ -219,14 +418,15 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
           });
         }
 
-        pageToken = response.data.nextPageToken || undefined;
+        pageToken = response.nextPageToken || undefined;
         pageCount += 1;
       } while (pageToken && pageCount < MAX_PAGES);
 
+      this.folderPrimedAt.set(folderId, Date.now());
       this.lastError = null;
       return {
         folderId,
-        folderName: folderMeta.data.name || 'Shared Drive Folder',
+        folderName: folderMeta.name || 'Shared Drive Folder',
         files,
         unsupportedFiles,
         nextPageToken: pageToken,
@@ -266,17 +466,18 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     safeDim: number,
     cacheKey: string,
   ): Promise<{ buffer: Buffer; contentType: string }> {
-    const { drive, auth } = this.createDriveClient();
     let thumbUrl = this.getCachedThumbnailLink(fileId);
 
     if (!thumbUrl) {
-      const meta = await drive.files.get({
-        fileId,
-        fields: 'thumbnailLink, mimeType',
-        supportsAllDrives: true,
-      });
-      if (meta.data.thumbnailLink) {
-        thumbUrl = meta.data.thumbnailLink;
+      const meta = await this.driveGetJson<DriveApiFileMetadata>(
+        `/files/${encodeURIComponent(fileId)}`,
+        {
+          fields: 'thumbnailLink,mimeType',
+          supportsAllDrives: 'true',
+        },
+      );
+      if (meta.thumbnailLink) {
+        thumbUrl = meta.thumbnailLink;
         this.cacheThumbnailLink(fileId, thumbUrl);
       }
     }
@@ -285,10 +486,8 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
       try {
         let headers: Record<string, string> | undefined;
         if (withAuth) {
-          const tokenResp = await auth.getAccessToken();
-          if (tokenResp.token) {
-            headers = { Authorization: `Bearer ${tokenResp.token}` };
-          }
+          const token = await this.getAccessToken();
+          headers = { Authorization: `Bearer ${token}` };
         }
         const res = await fetch(url, { headers });
         if (!res.ok) return null;
@@ -304,7 +503,7 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     };
 
     if (thumbUrl) {
-      const resizedUrl = thumbUrl.replace(/=s\d+$/, `=s${safeDim}`);
+      const resizedUrl = resizeGoogleThumbnailUrl(thumbUrl, safeDim);
       // Try pre-signed thumbnail URL directly first (avoids extra OAuth overhead)
       const attempt1 = await tryFetch(resizedUrl, false);
       if (attempt1) {
@@ -337,34 +536,40 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
   }
 
   async streamThumbnail(fileId: string, maxDim: number = 480): Promise<{ stream: Readable; contentType: string }> {
-    const { Readable: NodeReadable } = await import('node:stream');
     const { buffer, contentType } = await this.fetchThumbnailBuffer(fileId, maxDim);
-    return { stream: NodeReadable.from(buffer), contentType };
+    return { stream: Readable.from(buffer), contentType };
   }
 
   async streamOriginalFile(
     fileId: string,
   ): Promise<{ stream: Readable; contentType: string; filename: string }> {
-    const { drive } = this.createDriveClient();
-    const meta = await drive.files.get({
-      fileId,
-      fields: 'name, mimeType',
-      supportsAllDrives: true,
-    });
-
-    const mediaRes = await drive.files.get(
+    const token = await this.getAccessToken();
+    const meta = await this.driveGetJson<DriveApiFileMetadata>(
+      `/files/${encodeURIComponent(fileId)}`,
       {
-        fileId,
-        alt: 'media',
-        supportsAllDrives: true,
+        fields: 'name,mimeType',
+        supportsAllDrives: 'true',
       },
-      { responseType: 'stream' },
     );
 
+    const mediaUrl = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+    const mediaRes = await fetch(mediaUrl, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+
+    if (!mediaRes.ok || !mediaRes.body) {
+      throw new DriveHttpError(
+        mediaRes.status || 502,
+        `Unable to stream original file from Google Drive (${mediaRes.status}).`,
+      );
+    }
+
+    const nodeStream = Readable.fromWeb(mediaRes.body as unknown as NodeWebReadableStream);
     return {
-      stream: mediaRes.data as unknown as Readable,
-      contentType: meta.data.mimeType || 'image/jpeg',
-      filename: meta.data.name || 'photo.jpg',
+      stream: nodeStream,
+      contentType: meta.mimeType || mediaRes.headers.get('content-type') || 'image/jpeg',
+      filename: meta.name || 'photo.jpg',
     };
   }
 

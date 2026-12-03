@@ -18,6 +18,7 @@ import {
   normalizePublicBaseUrl,
 } from '../src/utils/galleryUtils.js';
 import { hashGalleryPassword, verifyGalleryPassword } from './security.js';
+import { resizeGoogleThumbnailUrl } from './driveProvider.js';
 
 // Generated bespoke editorial photography assets (relative to project root / Vite public resolution)
 export const DEMO_PHOTO_ASSETS = {
@@ -977,6 +978,7 @@ export class GalleryServerStore {
   private state: ServerStoreState;
   private readonly dataFilePath: string;
   private remoteHydratedAt = 0;
+  private inFlightHydration: Promise<void> | null = null;
   private pendingRemoteWrite: Promise<void> | null = null;
   private lastRemoteError: string | null = null;
 
@@ -1047,42 +1049,56 @@ export class GalleryServerStore {
 
   /**
    * Loads the latest persisted state from Upstash Redis / Vercel KV when configured.
-   * Ensures cold-started or multi-instance serverless containers always see deletions and new galleries.
+   * Deduplicates concurrent reads so bursts of image requests fire only 1 Redis call.
    */
   async ensureHydrated(force: boolean = false): Promise<void> {
     const kv = getRemoteKvConfig();
     if (!kv) return;
 
     const now = Date.now();
-    if (!force && this.remoteHydratedAt > 0 && now - this.remoteHydratedAt < 3000) {
+    if (!force && this.remoteHydratedAt > 0 && now - this.remoteHydratedAt < 15_000) {
       return;
     }
 
-    try {
-      const res = await fetch(`${kv.url}/get/${encodeURIComponent(REDIS_STATE_KEY)}`, {
-        headers: { Authorization: `Bearer ${kv.token}` },
-        cache: 'no-store',
-      });
-      if (!res.ok) {
-        this.lastRemoteError = `Remote storage read failed (${res.status})`;
-        return;
-      }
-      const body = (await res.json()) as { result?: string | null };
-      if (typeof body.result === 'string' && body.result.length > 2) {
-        const parsed = JSON.parse(body.result) as Partial<ServerStoreState>;
-        const hydrated = hydrateLoadedState(parsed, this.createSeedState());
-        if (hydrated) {
-          this.state = hydrated;
-        }
-      } else if (this.remoteHydratedAt === 0) {
-        // First boot on an empty Redis database: persist initial state once
-        await this.writeRemoteState(kv);
-      }
-      this.remoteHydratedAt = Date.now();
-      this.lastRemoteError = null;
-    } catch (err) {
-      this.lastRemoteError = err instanceof Error ? err.message : 'Unable to reach remote storage.';
+    if (this.inFlightHydration) {
+      await this.inFlightHydration;
+      if (!force) return;
     }
+
+    const task = (async () => {
+      try {
+        const res = await fetch(`${kv.url}/get/${encodeURIComponent(REDIS_STATE_KEY)}`, {
+          headers: { Authorization: `Bearer ${kv.token}` },
+          cache: 'no-store',
+        });
+        if (!res.ok) {
+          this.lastRemoteError = `Remote storage read failed (${res.status})`;
+          return;
+        }
+        const body = (await res.json()) as { result?: string | null };
+        if (typeof body.result === 'string' && body.result.length > 2) {
+          const parsed = JSON.parse(body.result) as Partial<ServerStoreState>;
+          const hydrated = hydrateLoadedState(parsed, this.createSeedState());
+          if (hydrated) {
+            this.state = hydrated;
+          }
+        } else if (this.remoteHydratedAt === 0) {
+          // First boot on an empty Redis database: persist initial state once
+          await this.writeRemoteState(kv);
+        }
+        this.remoteHydratedAt = Date.now();
+        this.lastRemoteError = null;
+      } catch (err) {
+        this.lastRemoteError = err instanceof Error ? err.message : 'Unable to reach remote storage.';
+      }
+    })().finally(() => {
+      if (this.inFlightHydration === task) {
+        this.inFlightHydration = null;
+      }
+    });
+
+    this.inFlightHydration = task;
+    await task;
   }
 
   private async writeRemoteState(kv: RemoteKvConfig): Promise<void> {
@@ -1189,6 +1205,7 @@ export class GalleryServerStore {
     maxZipFiles: number,
     maxZipMb: number,
     sessionToken?: string | null,
+    resolveDirectThumbLink?: (driveFileId: string) => string | null,
   ): PublicGalleryResponse {
     const gallery = this.findGalleryBySlug(slug);
     if (!gallery || gallery.status === 'draft' || gallery.status === 'archived' || !gallery.publishedConfig) {
@@ -1248,6 +1265,8 @@ export class GalleryServerStore {
         ? `?st=${encodeURIComponent(sessionToken)}`
         : '';
 
+    const allowDirectCdn = gallery.accessMode === 'unlisted' && Boolean(resolveDirectThumbLink);
+
     return {
       state: 'ready',
       gallery: {
@@ -1262,28 +1281,44 @@ export class GalleryServerStore {
         expiresAt: gallery.expiresAt,
         config,
         collections: galleryCollections,
-        media: galleryMedia.map((m) => ({
-          id: m.id,
-          filename: m.filename,
-          mimeType: m.mimeType,
-          width: m.width,
-          height: m.height,
-          sizeBytes: m.sizeBytes,
-          collectionId: m.collectionId,
-          sortOrder: m.sortOrder,
-          isPhotostrip: m.isPhotostrip,
-          takenAt: m.takenAt,
-          // Application-controlled media proxy for Drive-backed items; includes short-lived signed session token for password-protected galleries so browser <img> tags authenticate cleanly
-          thumbUrl: m.driveFileId
-            ? `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/thumb${mediaTokenQuery}`
-            : m.thumbUrl,
-          previewUrl: m.driveFileId
-            ? `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/preview${mediaTokenQuery}`
-            : m.previewUrl,
-          downloadUrl: `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download`,
-          stripFrames: m.stripFrames,
-          stripCaption: m.stripCaption,
-        })),
+        media: galleryMedia.map((m) => {
+          const proxyThumb = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/thumb${mediaTokenQuery}`;
+          const proxyPreview = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/preview${mediaTokenQuery}`;
+          const directLink =
+            allowDirectCdn && m.driveFileId && resolveDirectThumbLink
+              ? resolveDirectThumbLink(m.driveFileId)
+              : null;
+
+          return {
+            id: m.id,
+            filename: m.filename,
+            mimeType: m.mimeType,
+            width: m.width,
+            height: m.height,
+            sizeBytes: m.sizeBytes,
+            collectionId: m.collectionId,
+            sortOrder: m.sortOrder,
+            isPhotostrip: m.isPhotostrip,
+            takenAt: m.takenAt,
+            // Direct Google edge CDN for unlisted galleries (PicSpot speed, zero serverless hop)
+            // with automatic proxy fallback if a CDN link expires or is blocked
+            thumbUrl: m.driveFileId
+              ? directLink
+                ? resizeGoogleThumbnailUrl(directLink, 640)
+                : proxyThumb
+              : m.thumbUrl,
+            previewUrl: m.driveFileId
+              ? directLink
+                ? resizeGoogleThumbnailUrl(directLink, 1600)
+                : proxyPreview
+              : m.previewUrl,
+            fallbackThumbUrl: m.driveFileId && directLink ? proxyThumb : undefined,
+            fallbackPreviewUrl: m.driveFileId && directLink ? proxyPreview : undefined,
+            downloadUrl: `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download`,
+            stripFrames: m.stripFrames,
+            stripCaption: m.stripCaption,
+          };
+        }),
         maxZipFiles,
         maxZipMb,
       },

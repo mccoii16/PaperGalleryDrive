@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Camera } from 'lucide-react';
 
 interface SafeImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   src: string;
+  fallbackSrc?: string;
   alt: string;
   fallbackLabel?: string;
   containerClassName?: string;
@@ -10,6 +11,7 @@ interface SafeImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
 
 export function SafeImage({
   src,
+  fallbackSrc,
   alt,
   fallbackLabel,
   className = '',
@@ -18,15 +20,25 @@ export function SafeImage({
   decoding = 'async',
   ...rest
 }: SafeImageProps) {
+  const [activeSrc, setActiveSrc] = useState(src);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
+    setActiveSrc(src);
     setFailed(false);
     setLoaded(false);
   }, [src]);
 
-  if (!src || failed) {
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [activeSrc]);
+
+  if (!activeSrc || failed) {
     return (
       <div
         className={`flex flex-col items-center justify-center bg-[#EFECE6] dark:bg-[#22201E] text-[#96918E] p-4 text-center ${containerClassName} ${className}`}
@@ -43,13 +55,21 @@ export function SafeImage({
 
   return (
     <img
-      src={src}
+      ref={imgRef}
+      src={activeSrc}
       alt={alt}
       decoding={decoding}
       referrerPolicy="no-referrer"
       onLoad={() => setLoaded(true)}
-      onError={() => setFailed(true)}
-      className={`transition-opacity duration-200 ${loaded ? 'opacity-100' : 'opacity-0'} ${className}`}
+      onError={() => {
+        if (fallbackSrc && activeSrc !== fallbackSrc) {
+          setActiveSrc(fallbackSrc);
+          setLoaded(false);
+          return;
+        }
+        setFailed(true);
+      }}
+      className={`transition-opacity duration-150 ${loaded ? 'opacity-100' : 'opacity-0'} ${className}`}
       style={style}
       {...rest}
     />

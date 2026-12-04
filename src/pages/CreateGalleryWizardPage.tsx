@@ -5,15 +5,18 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Copy,
   Eye,
   EyeOff,
   FolderSync,
   HardDrive,
+  Link2,
   Lock,
   Palette,
   Plus,
   QrCode,
   RefreshCw,
+  ShieldCheck,
   Star,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -32,6 +35,7 @@ import {
   addDaysIso,
   createDefaultDesignConfig,
   extractDriveFolderId,
+  generateShareableSlug,
   isValidSlug,
   slugifyEventName,
 } from '../utils/galleryUtils';
@@ -56,7 +60,15 @@ const STEPS = [
 
 export function CreateGalleryWizardPage() {
   const navigate = useNavigate();
-  const { settings, driveStatus, syncDriveFolder, createGallery, pushToast } = useApp();
+  const {
+    settings,
+    driveStatus,
+    driveAuthorizations,
+    verifyDriveFolder,
+    syncDriveFolder,
+    createGallery,
+    pushToast,
+  } = useApp();
 
   const [step, setStep] = useState(1);
 
@@ -76,6 +88,8 @@ export function CreateGalleryWizardPage() {
   const [driveFolderName, setDriveFolderName] = useState('');
   const [isDemoImport, setIsDemoImport] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [pendingVerificationToken, setPendingVerificationToken] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<{
     tone: 'error' | 'info' | 'success';
     text: string;
@@ -119,21 +133,44 @@ export function CreateGalleryWizardPage() {
   const [showQrModal, setShowQrModal] = useState(false);
 
   const driveExtraction = useMemo(() => extractDriveFolderId(driveUrl), [driveUrl]);
+  const verifiedFolders = useMemo(
+    () => driveAuthorizations.filter((a) => a.status === 'verified'),
+    [driveAuthorizations],
+  );
 
   const handleEventNameChange = (val: string) => {
     setEventName(val);
     if (!slugTouched) {
-      setSlug(slugifyEventName(val));
+      setSlug(val.trim() ? generateShareableSlug(val) : '');
     }
   };
 
-  const handleDriveSync = async (useDemoSample: boolean) => {
+  const handleCopyText = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      pushToast(`${label} copied to clipboard.`, 'success');
+    } catch {
+      pushToast(`Copy failed — please select and copy the ${label.toLowerCase()} manually.`, 'info');
+    }
+  };
+
+  const handleDriveSync = async (useDemoSample: boolean, folderOverride?: string) => {
+    const targetUrl = folderOverride ?? driveUrl;
     setSyncing(true);
     setSyncNotice(null);
     setStepError(null);
+    setPendingVerificationToken(null);
     try {
-      const res = await syncDriveFolder(driveUrl, { useDemoSample });
+      const res = await syncDriveFolder(targetUrl, { useDemoSample });
       if (!res.ok) {
+        if (res.code === 'FOLDER_VERIFICATION_REQUIRED' && res.verificationToken) {
+          setPendingVerificationToken(res.verificationToken);
+          setSyncNotice({
+            tone: 'info',
+            text: res.message,
+          });
+          return;
+        }
         setSyncNotice({
           tone: 'error',
           text: res.message,
@@ -161,6 +198,27 @@ export function CreateGalleryWizardPage() {
       });
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleVerifyAndSync = async () => {
+    setVerifying(true);
+    setSyncNotice(null);
+    try {
+      const result = await verifyDriveFolder(driveUrl);
+      if (!result.verified) {
+        setSyncNotice({
+          tone: 'error',
+          text:
+            result.error ||
+            'Verification token not found yet. Paste the token into the Google Drive folder Description, wait a few seconds, and try again.',
+        });
+        return;
+      }
+      setPendingVerificationToken(null);
+      await handleDriveSync(false);
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -302,7 +360,7 @@ export function CreateGalleryWizardPage() {
         <div className="flex items-center justify-between gap-4">
           <div>
             <Link
-              to="/admin/galleries"
+              to="/galleries"
               className="inline-flex items-center gap-1.5 text-xs text-[#6E6A67] dark:text-[#A9A4A0] hover:text-[#191919] dark:hover:text-white mb-2"
             >
               <ArrowLeft className="w-3.5 h-3.5" /> Back to Galleries
@@ -365,7 +423,7 @@ export function CreateGalleryWizardPage() {
                 required
                 value={eventName}
                 onChange={(e) => handleEventNameChange(e.target.value)}
-                placeholder="e.g., Sofia & Miguel — Crimson Resort Wedding"
+                placeholder="e.g., Sofia & Miguel — Resort Wedding"
                 className="w-full px-3.5 py-2.5 text-sm bg-transparent border border-[#191919]/15 dark:border-white/15"
               />
             </label>
@@ -408,7 +466,9 @@ export function CreateGalleryWizardPage() {
             </label>
 
             <label className="block sm:col-span-2 space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Custom URL slug</span>
+              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
+                Custom URL slug (a short unique suffix is added automatically for privacy)
+              </span>
               <div className="flex items-stretch border border-[#191919]/15 dark:border-white/15">
                 <span className="px-3 py-2.5 text-xs font-mono bg-[#191919]/[0.04] dark:bg-white/[0.04] text-[#6E6A67] dark:text-[#A9A4A0] border-r border-[#191919]/10 dark:border-white/10">
                   /g/
@@ -420,7 +480,7 @@ export function CreateGalleryWizardPage() {
                     setSlugTouched(true);
                     setSlug(e.target.value.toLowerCase());
                   }}
-                  placeholder="sofia-miguel-wedding"
+                  placeholder="sofia-miguel-wedding-4a8b"
                   className="flex-1 px-3 py-2.5 text-sm font-mono bg-transparent focus:outline-none"
                 />
               </div>
@@ -447,14 +507,80 @@ export function CreateGalleryWizardPage() {
             <div className="space-y-1">
               <h2 className="font-editorial text-3xl">Connect Google Drive folder</h2>
               <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-                Original photographs stay private inside Google Drive — never re-uploaded or duplicated to Firebase Storage.
+                Original photographs stay in your own Google Drive — never duplicated or re-uploaded. Folder ownership is verified to your account before syncing.
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
               <HardDrive className="w-3.5 h-3.5 text-[#B98094]" />
-              {driveStatus.configured ? 'Service account connected' : 'Drive setup required'}
+              {driveStatus.configured ? 'Drive API ready' : 'Drive setup required'}
             </span>
           </div>
+
+          {/* Clear 5-Step Guided Drive Connection Instructions */}
+          <div className="p-4 sm:p-5 border border-[#191919]/10 dark:border-white/10 bg-[#F9F8F5] dark:bg-[#141413] space-y-3">
+            <p className="text-[11px] uppercase tracking-[0.18em] font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
+              How to connect your Google Drive folder
+            </p>
+            <ol className="space-y-1.5 text-xs text-[#4E4842] dark:text-[#C8C1B8] list-decimal list-inside leading-relaxed">
+              <li>Create or open the folder containing your event photographs in Google Drive.</li>
+              <li>
+                Share the folder with <strong>Viewer (read-only)</strong> access to the PaperGallery connector email
+                {driveStatus.serviceAccountShareEmail ? (
+                  <span className="inline-flex items-center gap-1.5 ml-1.5 align-middle">
+                    <code className="px-2 py-0.5 font-mono text-[11px] bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12 text-[#191919] dark:text-white">
+                      {driveStatus.serviceAccountShareEmail}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyText(
+                          driveStatus.serviceAccountShareEmail || '',
+                          'Connector email',
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] border border-[#191919]/15 dark:border-white/15 hover:border-[#191919] dark:hover:border-white cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" /> Copy
+                    </button>
+                  </span>
+                ) : (
+                  ' configured on your server'
+                )}
+                .
+              </li>
+              <li>Copy your Google Drive folder link and paste it below.</li>
+              <li>
+                Click <strong>Sync Drive Folder</strong>. If your Drive account email matches your verified PaperGallery email, ownership verifies automatically; otherwise we&apos;ll give you a quick one-time verification code for the folder description.
+              </li>
+              <li>Organize chapters, customize the presentation, and publish your client link.</li>
+            </ol>
+          </div>
+
+          {/* Previously Verified Folders */}
+          {verifiedFolders.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-[11px] uppercase tracking-[0.16em] text-[#6E6A67] dark:text-[#A9A4A0]">
+                Your verified folders
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {verifiedFolders.map((auth) => (
+                  <button
+                    key={auth.folderId}
+                    type="button"
+                    onClick={() => {
+                      const url = `https://drive.google.com/drive/folders/${auth.folderId}`;
+                      setDriveUrl(url);
+                      void handleDriveSync(false, url);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#191919]/15 dark:border-white/15 hover:border-[#B98094] cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#B98094]" />
+                    <span>{auth.folderName || auth.folderId}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2">
             <label className="block text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
@@ -464,7 +590,10 @@ export function CreateGalleryWizardPage() {
               <input
                 type="url"
                 value={driveUrl}
-                onChange={(e) => setDriveUrl(e.target.value)}
+                onChange={(e) => {
+                  setDriveUrl(e.target.value);
+                  setPendingVerificationToken(null);
+                }}
                 placeholder="https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz"
                 aria-label="Google Drive folder URL"
                 className="flex-1 px-3.5 py-2.5 text-sm font-mono bg-transparent border border-[#191919]/15 dark:border-white/15"
@@ -473,7 +602,7 @@ export function CreateGalleryWizardPage() {
                 type="button"
                 disabled={syncing}
                 onClick={() => void handleDriveSync(false)}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
                 <FolderSync className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                 {syncing ? 'Synchronizing…' : 'Sync Drive Folder'}
@@ -495,6 +624,45 @@ export function CreateGalleryWizardPage() {
               </p>
             )}
           </div>
+
+          {/* Ownership Challenge-Response Box */}
+          {pendingVerificationToken && (
+            <div className="p-5 border border-[#B98094] bg-[#F3D5DE]/20 dark:bg-[#B98094]/10 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-[#9E5E73] shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold">One-time folder ownership verification</p>
+                  <p className="text-xs text-[#4E4842] dark:text-[#C8C1B8] leading-relaxed">
+                    To protect every creator&apos;s folders from unauthorized imports, paste this
+                    verification code into your Google Drive folder&apos;s <strong>Description</strong>{' '}
+                    (Folder details &rarr; Description), then click <strong>Verify &amp; Sync</strong>.
+                    You can remove it once verified.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <code className="px-3 py-2 text-xs font-mono bg-white dark:bg-[#1E1D1B] border border-[#191919]/15 dark:border-white/15">
+                  {pendingVerificationToken}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyText(pendingVerificationToken, 'Verification token')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs border border-[#191919]/20 dark:border-white/20 hover:bg-white/60 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" /> Copy Code
+                </button>
+                <button
+                  type="button"
+                  disabled={verifying || syncing}
+                  onClick={() => void handleVerifyAndSync()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] disabled:opacity-50 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {verifying ? 'Verifying…' : 'Verify & Sync'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {syncNotice && (
             <div
@@ -519,14 +687,14 @@ export function CreateGalleryWizardPage() {
               <div className="space-y-1">
                 <p className="text-sm font-medium">Google Drive credentials not configured yet</p>
                 <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-                  You can configure a read-only service account in Settings, or load 6 sample Paper Dreams Cebu photographs in Demo Mode to continue building this gallery.
+                  You can configure a read-only service account on the server, or load 6 sample photographs in Demo Mode to test creating and publishing a gallery right now.
                 </p>
               </div>
               <button
                 type="button"
                 disabled={syncing}
                 onClick={() => void handleDriveSync(true)}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20 hover:bg-[#191919]/5 whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20 hover:bg-[#191919]/5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" /> Load Demo Sample Photos
               </button>
@@ -541,7 +709,7 @@ export function CreateGalleryWizardPage() {
               <button
                 type="button"
                 onClick={() => void handleDriveSync(isDemoImport)}
-                className="underline underline-offset-4 hover:text-[#B98094]"
+                className="underline underline-offset-4 hover:text-[#B98094] cursor-pointer"
               >
                 Refresh sync
               </button>
@@ -860,11 +1028,11 @@ export function CreateGalleryWizardPage() {
           <div className="space-y-1">
             <h2 className="font-editorial text-3xl">Privacy &amp; availability</h2>
             <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-              Enforced on every backend gallery and media request. Default expiration is 90 days.
+              Choose how your clients and event guests open this gallery. Visitors never need to create a PaperGallery account for Unlisted or Password-Protected galleries.
             </p>
           </div>
 
-          <div className="grid sm:grid-cols-2 gap-4">
+          <div className="grid sm:grid-cols-3 gap-4">
             <button
               type="button"
               onClick={() => setAccessMode('unlisted')}
@@ -874,9 +1042,11 @@ export function CreateGalleryWizardPage() {
                   : 'border-[#191919]/12 dark:border-white/12'
               }`}
             >
-              <p className="font-semibold text-sm">Unlisted link access</p>
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1">
-                Only guests with the unique link or QR code can open the gallery.
+              <p className="font-semibold text-sm flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-[#B98094]" /> Unlisted link
+              </p>
+              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1 leading-relaxed">
+                Anyone with the unique link or QR code can view without signing in. Ideal for weddings and photobooths.
               </p>
             </button>
 
@@ -892,11 +1062,36 @@ export function CreateGalleryWizardPage() {
               <p className="font-semibold text-sm flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-[#B98094]" /> Password-protected
               </p>
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1">
-                Password is hashed with scrypt on the backend with rate-limited short-lived sessions.
+              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1 leading-relaxed">
+                Guests enter a gallery password (scrypt-hashed on the server) without creating an account.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAccessMode('private')}
+              className={`p-4 text-left border ${
+                accessMode === 'private'
+                  ? 'border-[#191919] dark:border-[#F5F3EF] bg-[#F9F8F5] dark:bg-[#22201E]'
+                  : 'border-[#191919]/12 dark:border-white/12'
+              }`}
+            >
+              <p className="font-semibold text-sm flex items-center gap-1.5">
+                <EyeOff className="w-3.5 h-3.5 text-[#B98094]" /> Private (Owner only)
+              </p>
+              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1 leading-relaxed">
+                Only your signed-in account can open this gallery while you review or archive it.
               </p>
             </button>
           </div>
+
+          {accessMode === 'unlisted' && (
+            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] bg-[#F9F8F5] dark:bg-[#141413] border border-[#191919]/10 dark:border-white/10 px-4 py-3 leading-relaxed">
+              Note: Unlisted galleries are never indexed or listed publicly, but anyone who receives
+              the forwarded link or QR code can open them. Use Password-Protected mode if you want
+              an extra access check.
+            </p>
+          )}
 
           {accessMode === 'password' && (
             <label className="block max-w-sm space-y-1.5">
@@ -953,7 +1148,7 @@ export function CreateGalleryWizardPage() {
               type="button"
               disabled={creating}
               onClick={() => void handleCreateAndPublish('draft')}
-              className="px-5 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20"
+              className="px-5 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20 cursor-pointer"
             >
               Save as Draft
             </button>
@@ -961,7 +1156,7 @@ export function CreateGalleryWizardPage() {
               type="button"
               disabled={creating}
               onClick={() => void handleCreateAndPublish('published')}
-              className="px-6 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] disabled:opacity-50"
+              className="px-6 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] disabled:opacity-50 cursor-pointer"
             >
               {creating ? 'Publishing…' : 'Publish Gallery Now'}
             </button>
@@ -985,8 +1180,8 @@ export function CreateGalleryWizardPage() {
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
               type="button"
-              onClick={() => navigate(`/admin/editor/${createdGallery.id}`)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]"
+              onClick={() => navigate(`/editor/${createdGallery.id}`)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] cursor-pointer"
             >
               <Palette className="w-3.5 h-3.5" /> Open Live Visual Editor
             </button>
@@ -996,7 +1191,7 @@ export function CreateGalleryWizardPage() {
                 <button
                   type="button"
                   onClick={() => setShowQrModal(true)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20 cursor-pointer"
                 >
                   <QrCode className="w-3.5 h-3.5" /> QR Code &amp; Print Card
                 </button>
@@ -1022,7 +1217,7 @@ export function CreateGalleryWizardPage() {
               setStepError(null);
               setStep((s) => Math.max(1, s - 1));
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#191919]/15 dark:border-white/15 disabled:opacity-35"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#191919]/15 dark:border-white/15 disabled:opacity-35 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Previous
           </button>
@@ -1030,7 +1225,7 @@ export function CreateGalleryWizardPage() {
           <button
             type="button"
             onClick={validateAndNext}
-            className="inline-flex items-center gap-1.5 px-6 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]"
+            className="inline-flex items-center gap-1.5 px-6 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] cursor-pointer"
           >
             Continue <ArrowRight className="w-3.5 h-3.5" />
           </button>

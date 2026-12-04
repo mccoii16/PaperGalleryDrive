@@ -218,7 +218,7 @@ export function CollectionsPage() {
                 </div>
                 {gallery && (
                   <Link
-                    to={`/admin/editor/${gallery.id}`}
+                    to={`/editor/${gallery.id}`}
                     className="text-xs font-medium underline underline-offset-4 hover:text-[#B98094] whitespace-nowrap shrink-0"
                   >
                     Open Editor

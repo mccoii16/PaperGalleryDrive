@@ -92,6 +92,11 @@ interface DriveApiFileMetadata {
   name?: string;
   mimeType?: string;
   trashed?: boolean;
+  description?: string;
+  owners?: Array<{
+    emailAddress?: string;
+    displayName?: string;
+  }>;
   size?: string;
   createdTime?: string;
   thumbnailLink?: string;
@@ -100,6 +105,15 @@ interface DriveApiFileMetadata {
     height?: number;
     time?: string;
   };
+}
+
+export interface DriveFolderOwnershipInfo {
+  folderId: string;
+  folderName: string;
+  mimeType: string;
+  trashed: boolean;
+  description: string;
+  ownerEmails: string[];
 }
 
 interface DriveApiListResponse {
@@ -278,13 +292,14 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     return (await res.json()) as T;
   }
 
-  getStatus(): DriveProviderStatus {
+  getStatus(includeShareEmail: boolean = false): DriveProviderStatus {
     const creds = this.getCredentials();
     if (!creds) {
       return {
         configured: false,
         mode: 'unconfigured',
         serviceAccountEmailMasked: null,
+        serviceAccountShareEmail: null,
         lastError: this.lastError,
         setupSteps: SETUP_STEPS,
       };
@@ -294,9 +309,51 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
       configured: true,
       mode: 'service_account',
       serviceAccountEmailMasked: maskEmail(creds.email),
+      serviceAccountShareEmail: includeShareEmail ? creds.email : undefined,
       lastError: this.lastError,
       setupSteps: SETUP_STEPS,
     };
+  }
+
+  /**
+   * Fetches folder ownership & description metadata from Google Drive API v3 so the
+   * backend can verify folder ownership before binding a folder to a tenant account.
+   */
+  async getFolderOwnershipInfo(folderId: string): Promise<DriveFolderOwnershipInfo> {
+    try {
+      const meta = await this.driveGetJson<DriveApiFileMetadata>(
+        `/files/${encodeURIComponent(folderId)}`,
+        {
+          fields: 'id,name,mimeType,trashed,description,owners(emailAddress,displayName)',
+          supportsAllDrives: 'true',
+        },
+      );
+
+      if (meta.trashed) {
+        throw new Error('This Google Drive folder is in the trash. Restore it before connecting.');
+      }
+
+      if (meta.mimeType !== 'application/vnd.google-apps.folder') {
+        throw new Error('The provided Google Drive identifier does not refer to a folder.');
+      }
+
+      const ownerEmails = (meta.owners || [])
+        .map((o) => String(o.emailAddress || '').trim().toLowerCase())
+        .filter(Boolean);
+
+      return {
+        folderId: meta.id || folderId,
+        folderName: meta.name || 'Shared Drive Folder',
+        mimeType: meta.mimeType || 'application/vnd.google-apps.folder',
+        trashed: Boolean(meta.trashed),
+        description: String(meta.description || ''),
+        ownerEmails,
+      };
+    } catch (err: unknown) {
+      const message = this.translateDriveError(err);
+      this.lastError = message;
+      throw new Error(message);
+    }
   }
 
   /**

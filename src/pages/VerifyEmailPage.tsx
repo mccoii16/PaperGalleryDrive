@@ -23,6 +23,10 @@ export function VerifyEmailPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    document.title = 'Verify Email · PaperGallery';
+  }, []);
+
+  useEffect(() => {
     if (cooldown <= 0) return;
     const timer = window.setInterval(() => {
       setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
@@ -43,11 +47,14 @@ export function VerifyEmailPage() {
     try {
       const updatedUser = await reloadCurrentUser();
       if (updatedUser?.emailVerified) {
-        const profile = await syncUserSession(undefined, true);
-        if (safeNext && (!safeNext.startsWith('/admin') || profile?.role === 'admin')) {
+        const profile = await syncUserSession();
+        if (
+          safeNext &&
+          (!safeNext.startsWith('/super-admin') || profile?.role === 'super_admin')
+        ) {
           navigate(safeNext, { replace: true });
         } else {
-          navigate(profile?.role === 'admin' ? '/admin' : '/my-galleries', { replace: true });
+          navigate('/dashboard', { replace: true });
         }
         return;
       }
@@ -85,13 +92,13 @@ export function VerifyEmailPage() {
       title={isAlreadyVerified ? 'Your email is verified.' : 'Verify your email address.'}
       subtitle={
         isAlreadyVerified
-          ? 'Your account is confirmed and ready to access all assigned private galleries.'
-          : `We sent a verification link to ${currentUser?.email || 'your email'}. Verifying your email unlocks any private galleries assigned to your address.`
+          ? 'Your creator account is verified and ready for instant Google Drive folder matching.'
+          : `We sent a verification link to ${currentUser?.email || 'your email'}. Verifying your email strengthens account security and enables automatic Google Drive folder ownership verification.`
       }
       footer={
         <div className="flex items-center justify-between text-[13px] text-[#6A625A]">
-          <Link to="/my-galleries" className="underline underline-offset-4 hover:text-[#171717]">
-            Continue to My Galleries
+          <Link to="/dashboard" className="underline underline-offset-4 hover:text-[#171717]">
+            Continue to Dashboard
           </Link>
           <button
             type="button"
@@ -125,15 +132,14 @@ export function VerifyEmailPage() {
         <div className="border border-[#D8D3CB] bg-white p-6 rounded-[4px] space-y-4">
           <CheckCircle2 className="w-6 h-6 text-[#171717]" strokeWidth={1.6} />
           <p className="text-[14px] text-[#4E4842]">
-            Everything is set. Continue to your private workspace or finish accepting your
-            invitation.
+            Everything is confirmed. Continue to your PaperGallery studio workspace.
           </p>
           <button
             type="button"
-            onClick={() => navigate(safeNext || '/my-galleries', { replace: true })}
+            onClick={() => navigate(safeNext || '/dashboard', { replace: true })}
             className="w-full py-3 px-5 bg-[#171717] text-[#F7F6F2] text-[13px] font-medium rounded-[4px] cursor-pointer"
           >
-            Continue
+            Open Dashboard
           </button>
         </div>
       ) : (
@@ -141,8 +147,8 @@ export function VerifyEmailPage() {
           <div className="border border-[#E4E0DA] bg-white p-5 rounded-[4px] flex items-start gap-3.5">
             <MailCheck className="w-5 h-5 text-[#6A625A] shrink-0 mt-0.5" strokeWidth={1.5} />
             <p className="text-[13px] leading-relaxed text-[#4E4842]">
-              For your privacy, galleries pre-assigned to your email address are automatically
-              claimed only after your email is confirmed.
+              You can already enter your dashboard and explore PaperGallery. Confirming your email
+              automatically verifies Google Drive folders owned by this address.
             </p>
           </div>
 

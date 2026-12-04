@@ -3,60 +3,37 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const rulesContent = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
-const blueprint = JSON.parse(
-  fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8'),
-);
+const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+const rulesText = fs.readFileSync(rulesPath, 'utf8');
 
-test('firestore.rules enforces rules_version 2 and default-deny catch-all', () => {
-  assert.match(rulesContent, /rules_version\s*=\s*'2';/);
-  assert.match(rulesContent, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
+test('firestore.rules enforces strict multi-tenant ownerId isolation on galleries and sub-collections', () => {
+  assert.match(rulesText, /match \/galleries\/\{galleryId\}/);
+  assert.match(rulesText, /isOwner\(resource\.data\.ownerId\)/);
+  assert.match(rulesText, /request\.resource\.data\.ownerId == request\.auth\.uid/);
+  assert.match(rulesText, /request\.resource\.data\.ownerId == resource\.data\.ownerId/);
+  assert.match(rulesText, /match \/collections\/\{collectionId\}/);
+  assert.match(rulesText, /match \/galleryMedia\/\{mediaId\}/);
+  assert.match(rulesText, /match \/workspaceSettings\/\{uid\}/);
 });
 
-test('every collection in firebase-blueprint.json has an explicit match block', () => {
-  const paths = Object.keys(blueprint.firestore);
-  assert.equal(paths.length, 12);
-  for (const collectionPath of paths) {
-    assert.ok(
-      rulesContent.includes(`match ${collectionPath}`),
-      `Missing match block for ${collectionPath}`,
-    );
-  }
+test('firestore.rules enforces standard user self-registration and blocks role/plan self-escalation', () => {
+  assert.match(rulesText, /match \/users\/\{uid\}/);
+  assert.match(rulesText, /request\.resource\.data\.role == 'user'/);
+  assert.match(rulesText, /request\.resource\.data\.status == 'active'/);
+  assert.match(rulesText, /request\.resource\.data\.planId == 'early_access'/);
+  assert.match(rulesText, /request\.resource\.data\.role == resource\.data\.role/);
+  assert.match(rulesText, /request\.resource\.data\.planId == resource\.data\.planId/);
+  assert.match(rulesText, /request\.resource\.data\.entitlementVersion == resource\.data\.entitlementVersion/);
 });
 
-test('email spoofing protection requires email_verified == true', () => {
-  assert.match(rulesContent, /request\.auth\.token\.email_verified == true/);
-  assert.match(rulesContent, /isBootstrappedOwner\(\)/);
+test('firestore.rules restricts plans, platformSettings, and driveAuthorizations appropriately', () => {
+  assert.match(rulesText, /match \/plans\/\{planId\}[\s\S]*allow write: if isSuperAdmin\(\)/);
+  assert.match(rulesText, /match \/platformSettings\/\{docId\}[\s\S]*allow write: if isSuperAdmin\(\)/);
+  assert.match(rulesText, /match \/driveAuthorizations\/\{folderId\}[\s\S]*allow write: if false/);
 });
 
-test('gallerySessions denies all client SDK reads and writes', () => {
-  assert.match(rulesContent, /match \/gallerySessions\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
-});
-
-test('users collection blocks client role and status self-escalation', () => {
-  assert.match(rulesContent, /incoming\(\)\.role == 'client'/);
-  assert.match(rulesContent, /incoming\(\)\.role == existing\(\)\.role/);
-  assert.match(rulesContent, /incoming\(\)\.status == existing\(\)\.status/);
-  assert.match(rulesContent, /affectedKeys\(\)\.hasOnly\(\['fullName', 'updatedAt'\]\)/);
-});
-
-test('galleryMemberships restricts reads to owning user or admin and writes to admin only', () => {
-  assert.match(rulesContent, /match \/galleryMemberships\/\{membershipId\}/);
-  assert.match(rulesContent, /resource\.data\.userId == request\.auth\.uid \|\| isAdmin\(\)/);
-});
-
-test('galleryInvitations and pendingEmailAssignments are strictly admin-only', () => {
-  assert.match(rulesContent, /match \/galleryInvitations\/\{invitationId\}/);
-  assert.match(rulesContent, /match \/pendingEmailAssignments\/\{assignmentId\}/);
-  assert.match(rulesContent, /function isValidGalleryInvitation\(/);
-  assert.match(rulesContent, /function isValidPendingEmailAssignment\(/);
-});
-
-test('validation helpers enforce strict keys, string size caps, and array limits', () => {
-  assert.match(rulesContent, /function isValidId\(id\)/);
-  assert.match(rulesContent, /function isValidGallery\(/);
-  assert.match(rulesContent, /function isValidGalleryMedia\(/);
-  assert.match(rulesContent, /function isValidFavoriteSubmission\(/);
-  assert.match(rulesContent, /data\.mediaIds\.size\(\) <= 200/);
-  assert.match(rulesContent, /affectedKeys\(\)\.hasOnly\(/);
+test('firestore.rules preserves legacy invitation collections read-only for super_admin and denies unknown paths', () => {
+  assert.match(rulesText, /match \/galleryMemberships\/\{docId\}[\s\S]*allow write: if false/);
+  assert.match(rulesText, /match \/galleryInvitations\/\{docId\}[\s\S]*allow write: if false/);
+  assert.match(rulesText, /match \/\{document=\*\*\}[\s\S]*allow read, write: if false/);
 });

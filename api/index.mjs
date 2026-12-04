@@ -1,12 +1,13 @@
 // server/apiApp.ts
-import "dotenv/config";
 import express from "express";
 import fs3 from "node:fs";
 import path4 from "node:path";
+import * as archiverNs from "archiver";
 
-// server/driveProvider.ts
-import crypto from "node:crypto";
-import { Readable } from "node:stream";
+// server/store.ts
+import crypto2 from "node:crypto";
+import fs from "node:fs";
+import path2 from "node:path";
 
 // src/utils/galleryUtils.ts
 var SUPPORTED_IMAGE_MIME_TYPES = /* @__PURE__ */ new Set([
@@ -67,10 +68,6 @@ function extractDriveFolderId(rawInput) {
     error: "Could not find a folder identifier in this Google Drive URL."
   };
 }
-function slugifyEventName(name) {
-  const normalized = name.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-");
-  return normalized.slice(0, 72) || "untitled-gallery";
-}
 function isGalleryExpired(expiresAt, now = /* @__PURE__ */ new Date()) {
   const expiryMs = Date.parse(expiresAt);
   if (Number.isNaN(expiryMs)) return false;
@@ -111,8 +108,8 @@ function createDefaultDesignConfig(settings, coverMediaId = "") {
     overlayOpacity: 34,
     titleAlignment: "center",
     coverHeight: "cinema",
-    headingFont: "Cormorant Garamond",
-    bodyFont: "Manrope",
+    headingFont: settings.defaultHeadingFont || "Cormorant Garamond",
+    bodyFont: settings.defaultBodyFont || "Manrope",
     headingSize: "lg",
     bodySize: "md",
     headingWeight: 500,
@@ -120,8 +117,8 @@ function createDefaultDesignConfig(settings, coverMediaId = "") {
     headingColor: isDark ? "#F9F8F5" : "#191919",
     bodyColor: isDark ? "#B7B2AE" : "#57534E",
     theme: settings.defaultTheme,
-    backgroundColor: isDark ? "#141413" : "#F9F8F5",
-    accentColor: "#B98094",
+    backgroundColor: settings.defaultBackgroundColor || (isDark ? "#141413" : "#F9F8F5"),
+    accentColor: settings.defaultAccentColor || "#B98094",
     imageSpacing: "balanced",
     contentWidth: "standard",
     showBranding: true,
@@ -134,14 +131,2539 @@ function createDefaultDesignConfig(settings, coverMediaId = "") {
     websiteUrl: settings.websiteUrl,
     facebookUrl: settings.facebookUrl,
     messengerUrl: settings.messengerUrl,
-    bookingCtaEnabled: true,
+    bookingCtaEnabled: Boolean(settings.messengerUrl),
     bookingCtaLabel: "Inquire on Messenger",
     footerMessage: settings.footerMessage,
     welcomeMessage: "Thank you for celebrating with us. Browse, favorite, and download your keepsakes below."
   };
 }
 
+// server/security.ts
+import crypto from "node:crypto";
+import path from "node:path";
+function resolveSessionSecret() {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32) {
+    return process.env.SESSION_SECRET;
+  }
+  const driveKeyMaterial = (process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || "").trim();
+  if (driveKeyMaterial.length >= 64) {
+    return crypto.createHash("sha256").update("papergallery-session-key-v1:").update(driveKeyMaterial).digest("hex");
+  }
+  return crypto.randomBytes(32).toString("hex");
+}
+var SESSION_SIGNING_SECRET = resolveSessionSecret();
+var SCRYPT_KEYLEN = 64;
+function hashGalleryPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, SCRYPT_KEYLEN).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+function verifyGalleryPassword(password, storedHash) {
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") {
+    return false;
+  }
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
+  const expected = Buffer.from(expectedHex, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+function issueGallerySessionToken(slug, ttlMinutes = 120) {
+  const exp = Date.now() + ttlMinutes * 60 * 1e3;
+  const payload = {
+    slug,
+    exp,
+    nonce: crypto.randomBytes(12).toString("hex")
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const signature = crypto.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
+  return {
+    token: `${encoded}.${signature}`,
+    expiresAt: new Date(exp).toISOString()
+  };
+}
+function verifyGallerySessionToken(token, expectedSlug) {
+  if (!token || typeof token !== "string") return false;
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0) return false;
+  const encoded = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!encoded || !providedSig) return false;
+  const expectedSig = crypto.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return false;
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (payload.slug !== expectedSlug) return false;
+    if (typeof payload.exp !== "number" || payload.exp < Date.now()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+var MAX_ATTEMPTS = 5;
+var WINDOW_MS = 15 * 60 * 1e3;
+var LOCKOUT_MS = 15 * 60 * 1e3;
+var rateLimitStore = /* @__PURE__ */ new Map();
+function checkPasswordRateLimit(key, now = Date.now()) {
+  const entry = rateLimitStore.get(key);
+  if (!entry) {
+    return { allowed: true, retryAfterSeconds: 0, remainingAttempts: MAX_ATTEMPTS };
+  }
+  if (entry.lockedUntil > now) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.ceil((entry.lockedUntil - now) / 1e3),
+      remainingAttempts: 0
+    };
+  }
+  if (now - entry.windowStart > WINDOW_MS) {
+    rateLimitStore.delete(key);
+    return { allowed: true, retryAfterSeconds: 0, remainingAttempts: MAX_ATTEMPTS };
+  }
+  return {
+    allowed: true,
+    retryAfterSeconds: 0,
+    remainingAttempts: Math.max(0, MAX_ATTEMPTS - entry.attempts)
+  };
+}
+function recordFailedPasswordAttempt(key, now = Date.now()) {
+  const existing = rateLimitStore.get(key);
+  if (!existing || now - existing.windowStart > WINDOW_MS) {
+    rateLimitStore.set(key, { attempts: 1, windowStart: now, lockedUntil: 0 });
+    return { locked: false, remainingAttempts: MAX_ATTEMPTS - 1, retryAfterSeconds: 0 };
+  }
+  const nextAttempts = existing.attempts + 1;
+  if (nextAttempts >= MAX_ATTEMPTS) {
+    const lockedUntil = now + LOCKOUT_MS;
+    rateLimitStore.set(key, { ...existing, attempts: nextAttempts, lockedUntil });
+    return {
+      locked: true,
+      remainingAttempts: 0,
+      retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1e3)
+    };
+  }
+  rateLimitStore.set(key, { ...existing, attempts: nextAttempts });
+  return {
+    locked: false,
+    remainingAttempts: MAX_ATTEMPTS - nextAttempts,
+    retryAfterSeconds: 0
+  };
+}
+function resetPasswordRateLimit(key) {
+  rateLimitStore.delete(key);
+}
+function sanitizeDownloadFilename(filename) {
+  const base = path.basename(filename).replace(/[\r\n"\\/:*?<>|]+/g, "_").trim();
+  return base.slice(0, 180) || "photo.jpg";
+}
+function resolveContainedAssetPath(baseDir, assetRelativePath) {
+  const normalizedBase = path.resolve(baseDir);
+  const cleaned = assetRelativePath.replace(/^\/+/, "");
+  const resolved = path.resolve(process.cwd(), cleaned);
+  if (!resolved.startsWith(normalizedBase + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+function normalizeEmail(email) {
+  return String(email || "").trim().toLowerCase();
+}
+function issueMediaAccessToken(input, ttlMinutes = 30) {
+  const payload = {
+    kind: "media",
+    uid: input.uid,
+    galleryId: input.galleryId,
+    slug: input.slug,
+    exp: Date.now() + ttlMinutes * 60 * 1e3
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+function verifyMediaAccessToken(token, expected) {
+  if (!token || typeof token !== "string") return null;
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0) return null;
+  const encoded = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!encoded || !providedSig) return null;
+  const expectedSig = crypto.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (payload.kind !== "media") return null;
+    if (!payload.uid || !payload.galleryId || !payload.slug) return null;
+    if (typeof payload.exp !== "number" || payload.exp < Date.now()) return null;
+    if (expected.slug && payload.slug.toLowerCase() !== expected.slug.toLowerCase()) return null;
+    if (expected.galleryId && payload.galleryId !== expected.galleryId) return null;
+    return { uid: payload.uid, galleryId: payload.galleryId, slug: payload.slug };
+  } catch {
+    return null;
+  }
+}
+function issueAdminMediaToken(uid, ttlMinutes = 60) {
+  const payload = {
+    kind: "admin_media",
+    uid,
+    exp: Date.now() + ttlMinutes * 60 * 1e3
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+function verifyAdminMediaToken(token) {
+  if (!token || typeof token !== "string") return null;
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0) return null;
+  const encoded = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!encoded || !providedSig) return null;
+  const expectedSig = crypto.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (payload.kind !== "admin_media" || !payload.uid) return null;
+    if (typeof payload.exp !== "number" || payload.exp < Date.now()) return null;
+    return { uid: payload.uid };
+  } catch {
+    return null;
+  }
+}
+var INVITE_WINDOW_MS = 15 * 60 * 1e3;
+var INVITE_LOCKOUT_MS = 15 * 60 * 1e3;
+
+// server/store.ts
+var DEMO_PHOTO_ASSETS = {
+  weddingHero: "/src/assets/images/wedding_cebu_hero_1796299494343.jpg",
+  weddingFloral: "/src/assets/images/wedding_floral_detail_1796299494768.jpg",
+  debutTablescape: "/src/assets/images/debut_celebration_portrait_1796299495853.jpg",
+  corporateGala: "/src/assets/images/corporate_gala_editorial_1796299497060.jpg",
+  studioCouple: "/src/assets/images/studio_portrait_minimal_1796299497377.jpg",
+  photoboothToast: "/src/assets/images/photobooth_strip_moment_1796299499061.jpg"
+};
+var BOOTSTRAPPED_ADMIN_EMAIL = "martiligando@gmail.com";
+var LEGACY_SUPER_ADMIN_OWNER_ID = "super-admin-owner";
+var EARLY_ACCESS_PLAN_ID = "early_access";
+function isAdminEmail(email) {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return false;
+  if (normalized === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+  const envAdmins = (process.env.ADMIN_EMAILS || "").split(",").map((entry) => normalizeEmail(entry)).filter(Boolean);
+  return envAdmins.includes(normalized);
+}
+function resolveDefaultPublicBaseUrl() {
+  return normalizePublicBaseUrl(
+    process.env.PUBLIC_BASE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "")
+  );
+}
+function makeDefaultPlatformSettings() {
+  return {
+    appName: "PaperGallery",
+    brandingTagline: "Editorial photography galleries powered directly by your Google Drive.",
+    earlyAccessEnabled: true,
+    earlyAccessBannerText: "Free access to all features during early access.",
+    registrationOpen: true,
+    defaultExpirationDays: 90,
+    maxZipFiles: 50,
+    maxZipMb: 250,
+    supportEmail: "hello@papergallery.app",
+    publicBaseUrl: resolveDefaultPublicBaseUrl()
+  };
+}
+function makeDefaultPlans() {
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const allLayouts = ["editorial", "mosaic", "classic", "photostrip"];
+  return [
+    {
+      id: EARLY_ACCESS_PLAN_ID,
+      name: "Early Access",
+      description: "Full access to all photography gallery features during early access at no cost.",
+      active: true,
+      isDefault: true,
+      priceMonthlyUsd: 0,
+      priceAnnualUsd: 0,
+      entitlementVersion: 1,
+      entitlements: {
+        maxGalleries: null,
+        maxPhotosPerGallery: null,
+        allowedLayouts: [...allLayouts],
+        customBranding: true,
+        removePlatformAttribution: false,
+        advancedAnalytics: true,
+        customDomain: false,
+        videoSupport: true,
+        galleryExpirationControl: true,
+        bulkDownloads: true
+      },
+      updatedAt: now
+    },
+    {
+      id: "free",
+      name: "Starter (Future)",
+      description: "Planned entry tier for emerging photographers after early access.",
+      active: false,
+      isDefault: false,
+      priceMonthlyUsd: 0,
+      priceAnnualUsd: 0,
+      entitlementVersion: 1,
+      entitlements: {
+        maxGalleries: 5,
+        maxPhotosPerGallery: 300,
+        allowedLayouts: ["editorial", "classic"],
+        customBranding: false,
+        removePlatformAttribution: false,
+        advancedAnalytics: false,
+        customDomain: false,
+        videoSupport: false,
+        galleryExpirationControl: true,
+        bulkDownloads: true
+      },
+      updatedAt: now
+    },
+    {
+      id: "pro",
+      name: "Pro (Future)",
+      description: "Planned studio tier with custom branding, all layouts, and attribution removal.",
+      active: false,
+      isDefault: false,
+      priceMonthlyUsd: 19,
+      priceAnnualUsd: 180,
+      entitlementVersion: 1,
+      entitlements: {
+        maxGalleries: 100,
+        maxPhotosPerGallery: 2500,
+        allowedLayouts: [...allLayouts],
+        customBranding: true,
+        removePlatformAttribution: true,
+        advancedAnalytics: true,
+        customDomain: false,
+        videoSupport: true,
+        galleryExpirationControl: true,
+        bulkDownloads: true
+      },
+      updatedAt: now
+    },
+    {
+      id: "studio",
+      name: "Studio (Future)",
+      description: "Planned unlimited tier for high-volume wedding, event, and photobooth studios.",
+      active: false,
+      isDefault: false,
+      priceMonthlyUsd: 39,
+      priceAnnualUsd: 360,
+      entitlementVersion: 1,
+      entitlements: {
+        maxGalleries: null,
+        maxPhotosPerGallery: null,
+        allowedLayouts: [...allLayouts],
+        customBranding: true,
+        removePlatformAttribution: true,
+        advancedAnalytics: true,
+        customDomain: true,
+        videoSupport: true,
+        galleryExpirationControl: true,
+        bulkDownloads: true
+      },
+      updatedAt: now
+    }
+  ];
+}
+function makeLegacyOwnerSettings() {
+  return {
+    businessName: "Paper Dreams Cebu",
+    logoText: "PaperGallery",
+    logoUrl: "",
+    contactEmail: "hello@paperdreamscebu.com",
+    websiteUrl: "https://paperdreamscebu.com",
+    facebookUrl: "https://facebook.com/paperdreamscebu",
+    messengerUrl: "https://m.me/paperdreamscebu",
+    footerMessage: "Beautiful moments, captured by Paper Dreams Cebu.",
+    publicBaseUrl: resolveDefaultPublicBaseUrl(),
+    defaultExpirationDays: 90,
+    defaultAllowIndividualDownload: true,
+    defaultAllowBulkDownload: true,
+    defaultTheme: "light",
+    defaultBackgroundColor: "#F9F8F5",
+    defaultAccentColor: "#B98094",
+    defaultHeadingFont: "Cormorant Garamond",
+    defaultBodyFont: "Manrope",
+    hidePlatformAttribution: false,
+    maxZipFiles: 50,
+    maxZipMb: 250
+  };
+}
+function makeDefaultUserWorkspaceSettings(user, platform) {
+  const studioLabel = user.fullName?.trim() || "Photography Studio";
+  return {
+    businessName: studioLabel,
+    logoText: studioLabel,
+    logoUrl: "",
+    contactEmail: user.email || "",
+    websiteUrl: "",
+    facebookUrl: "",
+    messengerUrl: "",
+    footerMessage: `Photographs curated by ${studioLabel}.`,
+    publicBaseUrl: platform.publicBaseUrl || resolveDefaultPublicBaseUrl(),
+    defaultExpirationDays: platform.defaultExpirationDays || 90,
+    defaultAllowIndividualDownload: true,
+    defaultAllowBulkDownload: true,
+    defaultTheme: "light",
+    defaultBackgroundColor: "#F9F8F5",
+    defaultAccentColor: "#B98094",
+    defaultHeadingFont: "Cormorant Garamond",
+    defaultBodyFont: "Manrope",
+    hidePlatformAttribution: false,
+    maxZipFiles: platform.maxZipFiles || 50,
+    maxZipMb: platform.maxZipMb || 250
+  };
+}
+function buildDemoAnalytics() {
+  const days = [];
+  const today = /* @__PURE__ */ new Date();
+  const basePattern = [
+    [42, 28, 19, 3, 14],
+    [58, 36, 27, 5, 22],
+    [35, 22, 16, 2, 11],
+    [74, 49, 44, 7, 31],
+    [91, 63, 52, 9, 38],
+    [66, 44, 38, 6, 25],
+    [83, 55, 49, 8, 34],
+    [108, 72, 61, 11, 46],
+    [95, 64, 54, 8, 40],
+    [79, 51, 41, 6, 29],
+    [116, 78, 68, 12, 51],
+    [129, 85, 74, 14, 58],
+    [104, 69, 63, 10, 44],
+    [138, 92, 81, 15, 62]
+  ];
+  for (let i = 13; i >= 0; i -= 1) {
+    const d = new Date(today.getTime() - i * 864e5);
+    const key = d.toISOString().slice(0, 10);
+    const [visits, uniqueSessions, photoDownloads, bulkDownloads, favoritesCount] = basePattern[13 - i] || [40, 26, 20, 3, 12];
+    days.push({
+      dateKey: key,
+      visits,
+      uniqueSessions,
+      photoDownloads,
+      bulkDownloads,
+      favoritesCount
+    });
+  }
+  return days;
+}
+function createInitialStore() {
+  const settings = makeLegacyOwnerSettings();
+  const platformSettings = makeDefaultPlatformSettings();
+  const plans = makeDefaultPlans();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const g1Base = createDefaultDesignConfig(settings, "m-wed-1");
+  const g1Config = {
+    ...g1Base,
+    layout: "editorial",
+    coverStyle: "fullscreen",
+    coverFocalX: 52,
+    coverFocalY: 38,
+    overlayOpacity: 32,
+    titleAlignment: "center",
+    welcomeMessage: "Captured beneath golden string lights in Mactan. Browse each chapter of Isabella & Mateo\u2019s wedding day, favorite prints for the album, or download full-resolution keepsakes."
+  };
+  const g2Base = createDefaultDesignConfig(settings, "m-deb-1");
+  const g2Config = {
+    ...g2Base,
+    layout: "mosaic",
+    coverStyle: "split",
+    overlayOpacity: 22,
+    titleAlignment: "left",
+    accentColor: "#B98094",
+    welcomeMessage: "Warm candlelight, garden blooms, and every joyful toast from Chloe\u2019s 18th celebration at Montebello Pavilion."
+  };
+  const g3Base = createDefaultDesignConfig(settings, "m-corp-1");
+  const g3Config = {
+    ...g3Base,
+    theme: "dark",
+    backgroundColor: "#141413",
+    headingColor: "#F9F8F5",
+    bodyColor: "#B5B0AC",
+    accentColor: "#F3D5DE",
+    layout: "classic",
+    coverStyle: "minimal",
+    coverHeight: "standard",
+    overlayOpacity: 40,
+    welcomeMessage: "Private executive photography archive for the Ayala Land Cebu Annual Gala. Downloads are enabled for accredited guests."
+  };
+  const g4Base = createDefaultDesignConfig(settings, "m-pb-1");
+  const g4Config = {
+    ...g4Base,
+    layout: "photostrip",
+    coverStyle: "split",
+    coverHeight: "compact",
+    coverFocalX: 50,
+    coverFocalY: 74,
+    accentColor: "#B98094",
+    welcomeMessage: "Every uncut 2\xD76 photobooth strip from Maya & Paolo\u2019s reception. Tap any strip to view full height or save straight to your phone."
+  };
+  const g5Base = createDefaultDesignConfig(settings, "m-stu-1");
+  const g5Config = {
+    ...g5Base,
+    layout: "editorial",
+    coverStyle: "minimal",
+    welcomeMessage: "Intimate natural-light portrait session at Paper Dreams Cebu Studio."
+  };
+  const galleries = [
+    {
+      id: "gal-cebu-wedding",
+      ownerId: LEGACY_SUPER_ADMIN_OWNER_ID,
+      slug: "cebu-garden-wedding",
+      eventName: "Isabella & Mateo \u2014 Garden Wedding",
+      clientName: "Isabella Reyes & Mateo Tan",
+      eventDate: "2026-11-18",
+      category: "Wedding",
+      description: "Golden-hour garden ceremony and candlelit dinner at Shangri-La Mactan, Cebu.",
+      status: "published",
+      accessMode: "unlisted",
+      hasPassword: false,
+      allowIndividualDownload: true,
+      allowBulkDownload: true,
+      expiresAt: addDaysIso(74),
+      photoCount: 8,
+      driveFolderId: "",
+      driveFolderName: "Sample Demo \u2014 Isabella & Mateo Wedding",
+      driveLastSyncedAt: nowIso,
+      isSampleDemo: true,
+      draftConfig: g1Config,
+      publishedConfig: structuredClone(g1Config),
+      hasUnpublishedChanges: false,
+      visitsCount: 486,
+      downloadsCount: 214,
+      favoritesCount: 89,
+      createdAt: addDaysIso(-16),
+      updatedAt: addDaysIso(-2)
+    },
+    {
+      id: "gal-chloe-debut",
+      ownerId: LEGACY_SUPER_ADMIN_OWNER_ID,
+      slug: "chloe-18th-debut",
+      eventName: "Chloe\u2019s 18th at Montebello Pavilion",
+      clientName: "Chloe Lim & Family",
+      eventDate: "2026-11-24",
+      category: "Birthday",
+      description: "Heritage pavilion debut dinner styled in warm off-white linens and muted blush roses.",
+      status: "published",
+      accessMode: "unlisted",
+      hasPassword: false,
+      allowIndividualDownload: true,
+      allowBulkDownload: true,
+      expiresAt: addDaysIso(12),
+      photoCount: 6,
+      driveFolderId: "",
+      driveFolderName: "Sample Demo \u2014 Chloe 18th Debut",
+      driveLastSyncedAt: nowIso,
+      isSampleDemo: true,
+      draftConfig: g2Config,
+      publishedConfig: structuredClone(g2Config),
+      hasUnpublishedChanges: false,
+      visitsCount: 312,
+      downloadsCount: 148,
+      favoritesCount: 64,
+      createdAt: addDaysIso(-10),
+      updatedAt: addDaysIso(-1)
+    },
+    {
+      id: "gal-ayala-gala",
+      ownerId: LEGACY_SUPER_ADMIN_OWNER_ID,
+      slug: "ayala-corporate-gala",
+      eventName: "Ayala Land Cebu Annual Gala",
+      clientName: "Ayala Land VisMin Events",
+      eventDate: "2026-11-28",
+      category: "Corporate event",
+      description: "Black-tie recognition banquet and executive portraits.",
+      status: "published",
+      accessMode: "password",
+      hasPassword: true,
+      passwordHash: hashGalleryPassword("cebu2026"),
+      allowIndividualDownload: true,
+      allowBulkDownload: true,
+      expiresAt: addDaysIso(86),
+      photoCount: 6,
+      driveFolderId: "",
+      driveFolderName: "Sample Demo \u2014 Ayala Gala 2026",
+      driveLastSyncedAt: nowIso,
+      isSampleDemo: true,
+      draftConfig: g3Config,
+      publishedConfig: structuredClone(g3Config),
+      hasUnpublishedChanges: false,
+      visitsCount: 194,
+      downloadsCount: 92,
+      favoritesCount: 27,
+      createdAt: addDaysIso(-6),
+      updatedAt: addDaysIso(-1)
+    },
+    {
+      id: "gal-maya-photobooth",
+      ownerId: LEGACY_SUPER_ADMIN_OWNER_ID,
+      slug: "maya-paolo-photobooth",
+      eventName: "Maya & Paolo \u2014 2\xD76 Photobooth Strips",
+      clientName: "Maya Soriano & Paolo Villanueva",
+      eventDate: "2026-12-01",
+      category: "Photobooth",
+      description: "Studio-flash vertical 2\xD76 photobooth keepsake strips captured live during the cocktail reception.",
+      status: "published",
+      accessMode: "unlisted",
+      hasPassword: false,
+      allowIndividualDownload: true,
+      allowBulkDownload: true,
+      expiresAt: addDaysIso(89),
+      photoCount: 6,
+      driveFolderId: "",
+      driveFolderName: "Sample Demo \u2014 Maya & Paolo Photobooth",
+      driveLastSyncedAt: nowIso,
+      isSampleDemo: true,
+      draftConfig: g4Config,
+      publishedConfig: structuredClone(g4Config),
+      hasUnpublishedChanges: false,
+      visitsCount: 268,
+      downloadsCount: 189,
+      favoritesCount: 53,
+      createdAt: addDaysIso(-3),
+      updatedAt: nowIso
+    },
+    {
+      id: "gal-camille-studio",
+      ownerId: LEGACY_SUPER_ADMIN_OWNER_ID,
+      slug: "camille-ken-studio",
+      eventName: "Camille & Ken \u2014 Pre-Nup Studio",
+      clientName: "Camille Go & Kenji Sato",
+      eventDate: "2026-12-02",
+      category: "Studio session",
+      description: "Minimalist plaster-backdrop editorial portraits currently awaiting final color curation.",
+      status: "draft",
+      accessMode: "private",
+      hasPassword: false,
+      allowIndividualDownload: true,
+      allowBulkDownload: false,
+      expiresAt: addDaysIso(90),
+      photoCount: 4,
+      driveFolderId: "",
+      driveFolderName: "Sample Demo \u2014 Studio Session",
+      driveLastSyncedAt: nowIso,
+      isSampleDemo: true,
+      draftConfig: g5Config,
+      publishedConfig: null,
+      hasUnpublishedChanges: true,
+      visitsCount: 0,
+      downloadsCount: 0,
+      favoritesCount: 0,
+      createdAt: addDaysIso(-2),
+      updatedAt: nowIso
+    }
+  ];
+  const collections = [
+    { id: "col-wed-1", galleryId: "gal-cebu-wedding", name: "Ceremony & Vows", sortOrder: 0, createdAt: nowIso },
+    { id: "col-wed-2", galleryId: "gal-cebu-wedding", name: "Bridal Portraits", sortOrder: 1, createdAt: nowIso },
+    { id: "col-wed-3", galleryId: "gal-cebu-wedding", name: "Garden Reception", sortOrder: 2, createdAt: nowIso },
+    { id: "col-deb-1", galleryId: "gal-chloe-debut", name: "Tablescape & Styling", sortOrder: 0, createdAt: nowIso },
+    { id: "col-deb-2", galleryId: "gal-chloe-debut", name: "Portraits & Toasts", sortOrder: 1, createdAt: nowIso },
+    { id: "col-corp-1", galleryId: "gal-ayala-gala", name: "Ballroom & Ambience", sortOrder: 0, createdAt: nowIso },
+    { id: "col-corp-2", galleryId: "gal-ayala-gala", name: "Evening Highlights", sortOrder: 1, createdAt: nowIso },
+    { id: "col-pb-1", galleryId: "gal-maya-photobooth", name: "Cocktail Hour Strips", sortOrder: 0, createdAt: nowIso },
+    { id: "col-pb-2", galleryId: "gal-maya-photobooth", name: "Late Night Strips", sortOrder: 1, createdAt: nowIso },
+    { id: "col-stu-1", galleryId: "gal-camille-studio", name: "Selects", sortOrder: 0, createdAt: nowIso }
+  ];
+  const media = [
+    {
+      id: "m-wed-1",
+      galleryId: "gal-cebu-wedding",
+      filename: "PDC_Wedding_001_GoldenWalk.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 342e4,
+      collectionId: "col-wed-1",
+      sortOrder: 0,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-18T17:12:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
+    },
+    {
+      id: "m-wed-2",
+      galleryId: "gal-cebu-wedding",
+      filename: "PDC_Wedding_014_LimestoneArch.jpg",
+      mimeType: "image/jpeg",
+      width: 1200,
+      height: 1600,
+      sizeBytes: 289e4,
+      collectionId: "col-wed-2",
+      sortOrder: 1,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-18T16:25:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
+    },
+    {
+      id: "m-wed-3",
+      galleryId: "gal-cebu-wedding",
+      filename: "PDC_Wedding_029_Tablescape.jpg",
+      mimeType: "image/jpeg",
+      width: 1600,
+      height: 1200,
+      sizeBytes: 265e4,
+      collectionId: "col-wed-3",
+      sortOrder: 2,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-18T18:05:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
+      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
+    },
+    {
+      id: "m-wed-4",
+      galleryId: "gal-cebu-wedding",
+      filename: "PDC_Wedding_042_StudioBench.jpg",
+      mimeType: "image/jpeg",
+      width: 1200,
+      height: 1600,
+      sizeBytes: 274e4,
+      collectionId: "col-wed-2",
+      sortOrder: 3,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-18T15:40:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
+      previewUrl: DEMO_PHOTO_ASSETS.studioCouple
+    },
+    {
+      id: "m-wed-5",
+      galleryId: "gal-cebu-wedding",
+      filename: "PDC_Wedding_063_ChampagneToast.jpg",
+      mimeType: "image/jpeg",
+      width: 1080,
+      height: 1920,
+      sizeBytes: 241e4,
+      collectionId: "col-wed-3",
+      sortOrder: 4,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-18T19:15:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
+      previewUrl: DEMO_PHOTO_ASSETS.photoboothToast
+    },
+    {
+      id: "m-wed-6",
+      galleryId: "gal-cebu-wedding",
+      filename: "PDC_Wedding_078_EveningDinner.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 318e4,
+      collectionId: "col-wed-3",
+      sortOrder: 5,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-18T19:45:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
+      previewUrl: DEMO_PHOTO_ASSETS.corporateGala
+    },
+    {
+      id: "m-wed-7",
+      galleryId: "gal-cebu-wedding",
+      filename: "PDC_Wedding_091_VeilLight.jpg",
+      mimeType: "image/jpeg",
+      width: 1200,
+      height: 1600,
+      sizeBytes: 295e4,
+      collectionId: "col-wed-1",
+      sortOrder: 6,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-18T16:48:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
+    },
+    {
+      id: "m-wed-8",
+      galleryId: "gal-cebu-wedding",
+      filename: "PDC_Wedding_104_PalmCanopy.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 339e4,
+      collectionId: "col-wed-1",
+      sortOrder: 7,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-18T17:32:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
+    },
+    {
+      id: "m-deb-1",
+      galleryId: "gal-chloe-debut",
+      filename: "PDC_Debut_001_PavilionTable.jpg",
+      mimeType: "image/jpeg",
+      width: 1600,
+      height: 1200,
+      sizeBytes: 279e4,
+      collectionId: "col-deb-1",
+      sortOrder: 0,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-24T17:10:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
+      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
+    },
+    {
+      id: "m-deb-2",
+      galleryId: "gal-chloe-debut",
+      filename: "PDC_Debut_012_ArchPortrait.jpg",
+      mimeType: "image/jpeg",
+      width: 1200,
+      height: 1600,
+      sizeBytes: 264e4,
+      collectionId: "col-deb-2",
+      sortOrder: 1,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-24T17:45:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
+    },
+    {
+      id: "m-deb-3",
+      galleryId: "gal-chloe-debut",
+      filename: "PDC_Debut_024_ToastFriends.jpg",
+      mimeType: "image/jpeg",
+      width: 1080,
+      height: 1920,
+      sizeBytes: 235e4,
+      collectionId: "col-deb-2",
+      sortOrder: 2,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-24T18:30:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
+      previewUrl: DEMO_PHOTO_ASSETS.photoboothToast
+    },
+    {
+      id: "m-deb-4",
+      galleryId: "gal-chloe-debut",
+      filename: "PDC_Debut_031_GardenStroll.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 312e4,
+      collectionId: "col-deb-2",
+      sortOrder: 3,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-24T18:55:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
+    },
+    {
+      id: "m-deb-5",
+      galleryId: "gal-chloe-debut",
+      filename: "PDC_Debut_047_LinenStudio.jpg",
+      mimeType: "image/jpeg",
+      width: 1200,
+      height: 1600,
+      sizeBytes: 251e4,
+      collectionId: "col-deb-1",
+      sortOrder: 4,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-24T19:20:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
+      previewUrl: DEMO_PHOTO_ASSETS.studioCouple
+    },
+    {
+      id: "m-deb-6",
+      galleryId: "gal-chloe-debut",
+      filename: "PDC_Debut_058_Candlelight.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 298e4,
+      collectionId: "col-deb-1",
+      sortOrder: 5,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-24T20:10:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
+      previewUrl: DEMO_PHOTO_ASSETS.corporateGala
+    },
+    {
+      id: "m-corp-1",
+      galleryId: "gal-ayala-gala",
+      filename: "PDC_Gala_001_GrandBallroom.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 356e4,
+      collectionId: "col-corp-1",
+      sortOrder: 0,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-28T19:05:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
+      previewUrl: DEMO_PHOTO_ASSETS.corporateGala
+    },
+    {
+      id: "m-corp-2",
+      galleryId: "gal-ayala-gala",
+      filename: "PDC_Gala_018_ExecutiveToast.jpg",
+      mimeType: "image/jpeg",
+      width: 1080,
+      height: 1920,
+      sizeBytes: 249e4,
+      collectionId: "col-corp-2",
+      sortOrder: 1,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-28T19:40:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
+      previewUrl: DEMO_PHOTO_ASSETS.photoboothToast
+    },
+    {
+      id: "m-corp-3",
+      galleryId: "gal-ayala-gala",
+      filename: "PDC_Gala_027_TableSetting.jpg",
+      mimeType: "image/jpeg",
+      width: 1600,
+      height: 1200,
+      sizeBytes: 281e4,
+      collectionId: "col-corp-1",
+      sortOrder: 2,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-28T18:50:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
+      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
+    },
+    {
+      id: "m-corp-4",
+      galleryId: "gal-ayala-gala",
+      filename: "PDC_Gala_039_LeadershipPortrait.jpg",
+      mimeType: "image/jpeg",
+      width: 1200,
+      height: 1600,
+      sizeBytes: 263e4,
+      collectionId: "col-corp-2",
+      sortOrder: 3,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-28T20:15:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
+      previewUrl: DEMO_PHOTO_ASSETS.studioCouple
+    },
+    {
+      id: "m-corp-5",
+      galleryId: "gal-ayala-gala",
+      filename: "PDC_Gala_051_CourtyardWalk.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 311e4,
+      collectionId: "col-corp-2",
+      sortOrder: 4,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-28T20:42:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
+    },
+    {
+      id: "m-corp-6",
+      galleryId: "gal-ayala-gala",
+      filename: "PDC_Gala_064_BallroomLights.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 329e4,
+      collectionId: "col-corp-1",
+      sortOrder: 5,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-11-28T21:10:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
+      previewUrl: DEMO_PHOTO_ASSETS.corporateGala
+    },
+    {
+      id: "m-pb-1",
+      galleryId: "gal-maya-photobooth",
+      filename: "Strip_001_2x6_MayaPaolo.jpg",
+      mimeType: "image/jpeg",
+      width: 600,
+      height: 1800,
+      sizeBytes: 184e4,
+      collectionId: "col-pb-1",
+      sortOrder: 0,
+      hidden: false,
+      isPhotostrip: true,
+      takenAt: "2026-12-01T18:15:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
+      previewUrl: DEMO_PHOTO_ASSETS.photoboothToast,
+      stripFrames: [DEMO_PHOTO_ASSETS.photoboothToast, DEMO_PHOTO_ASSETS.studioCouple, DEMO_PHOTO_ASSETS.weddingHero],
+      stripCaption: "Maya & Paolo \xB7 12.01.26"
+    },
+    {
+      id: "m-pb-2",
+      galleryId: "gal-maya-photobooth",
+      filename: "Strip_002_2x6_MayaPaolo.jpg",
+      mimeType: "image/jpeg",
+      width: 600,
+      height: 1800,
+      sizeBytes: 179e4,
+      collectionId: "col-pb-1",
+      sortOrder: 1,
+      hidden: false,
+      isPhotostrip: true,
+      takenAt: "2026-12-01T18:22:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
+      previewUrl: DEMO_PHOTO_ASSETS.studioCouple,
+      stripFrames: [DEMO_PHOTO_ASSETS.studioCouple, DEMO_PHOTO_ASSETS.weddingFloral, DEMO_PHOTO_ASSETS.photoboothToast],
+      stripCaption: "Maya & Paolo \xB7 12.01.26"
+    },
+    {
+      id: "m-pb-3",
+      galleryId: "gal-maya-photobooth",
+      filename: "Strip_003_2x6_MayaPaolo.jpg",
+      mimeType: "image/jpeg",
+      width: 600,
+      height: 1800,
+      sizeBytes: 182e4,
+      collectionId: "col-pb-1",
+      sortOrder: 2,
+      hidden: false,
+      isPhotostrip: true,
+      takenAt: "2026-12-01T18:36:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral,
+      stripFrames: [DEMO_PHOTO_ASSETS.weddingFloral, DEMO_PHOTO_ASSETS.debutTablescape, DEMO_PHOTO_ASSETS.photoboothToast],
+      stripCaption: "Maya & Paolo \xB7 12.01.26"
+    },
+    {
+      id: "m-pb-4",
+      galleryId: "gal-maya-photobooth",
+      filename: "Strip_004_2x6_MayaPaolo.jpg",
+      mimeType: "image/jpeg",
+      width: 600,
+      height: 1800,
+      sizeBytes: 191e4,
+      collectionId: "col-pb-2",
+      sortOrder: 3,
+      hidden: false,
+      isPhotostrip: true,
+      takenAt: "2026-12-01T19:44:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
+      previewUrl: DEMO_PHOTO_ASSETS.corporateGala,
+      stripFrames: [DEMO_PHOTO_ASSETS.photoboothToast, DEMO_PHOTO_ASSETS.corporateGala, DEMO_PHOTO_ASSETS.studioCouple],
+      stripCaption: "Maya & Paolo \xB7 12.01.26"
+    },
+    {
+      id: "m-pb-5",
+      galleryId: "gal-maya-photobooth",
+      filename: "Strip_005_2x6_MayaPaolo.jpg",
+      mimeType: "image/jpeg",
+      width: 600,
+      height: 1800,
+      sizeBytes: 187e4,
+      collectionId: "col-pb-2",
+      sortOrder: 4,
+      hidden: false,
+      isPhotostrip: true,
+      takenAt: "2026-12-01T20:10:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
+      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape,
+      stripFrames: [DEMO_PHOTO_ASSETS.debutTablescape, DEMO_PHOTO_ASSETS.photoboothToast, DEMO_PHOTO_ASSETS.weddingFloral],
+      stripCaption: "Maya & Paolo \xB7 12.01.26"
+    },
+    {
+      id: "m-pb-6",
+      galleryId: "gal-maya-photobooth",
+      filename: "Strip_006_2x6_MayaPaolo.jpg",
+      mimeType: "image/jpeg",
+      width: 600,
+      height: 1800,
+      sizeBytes: 185e4,
+      collectionId: "col-pb-2",
+      sortOrder: 5,
+      hidden: false,
+      isPhotostrip: true,
+      takenAt: "2026-12-01T20:38:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingHero,
+      stripFrames: [DEMO_PHOTO_ASSETS.weddingHero, DEMO_PHOTO_ASSETS.photoboothToast, DEMO_PHOTO_ASSETS.studioCouple],
+      stripCaption: "Maya & Paolo \xB7 12.01.26"
+    },
+    {
+      id: "m-stu-1",
+      galleryId: "gal-camille-studio",
+      filename: "PDC_Studio_001_PlasterBench.jpg",
+      mimeType: "image/jpeg",
+      width: 1200,
+      height: 1600,
+      sizeBytes: 278e4,
+      collectionId: "col-stu-1",
+      sortOrder: 0,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-12-02T10:15:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
+      previewUrl: DEMO_PHOTO_ASSETS.studioCouple
+    },
+    {
+      id: "m-stu-2",
+      galleryId: "gal-camille-studio",
+      filename: "PDC_Studio_009_Archway.jpg",
+      mimeType: "image/jpeg",
+      width: 1200,
+      height: 1600,
+      sizeBytes: 262e4,
+      collectionId: "col-stu-1",
+      sortOrder: 1,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-12-02T10:32:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
+    },
+    {
+      id: "m-stu-3",
+      galleryId: "gal-camille-studio",
+      filename: "PDC_Studio_017_GardenWalk.jpg",
+      mimeType: "image/jpeg",
+      width: 1920,
+      height: 1080,
+      sizeBytes: 315e4,
+      collectionId: "col-stu-1",
+      sortOrder: 2,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-12-02T11:04:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
+      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
+    },
+    {
+      id: "m-stu-4",
+      galleryId: "gal-camille-studio",
+      filename: "PDC_Studio_025_Details.jpg",
+      mimeType: "image/jpeg",
+      width: 1600,
+      height: 1200,
+      sizeBytes: 248e4,
+      collectionId: "col-stu-1",
+      sortOrder: 3,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: "2026-12-02T11:28:00Z",
+      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
+      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
+    }
+  ];
+  const favorites = [
+    {
+      id: "fav-demo-1",
+      galleryId: "gal-cebu-wedding",
+      galleryName: "Isabella & Mateo \u2014 Garden Wedding",
+      sessionKey: "guest-isabella-01",
+      guestName: "Isabella Reyes",
+      guestEmail: "isabella.reyes@example.ph",
+      note: "Would love 8x10 fine art matte prints of these three for our parents!",
+      mediaIds: ["m-wed-1", "m-wed-2", "m-wed-4"],
+      filenames: [
+        "PDC_Wedding_001_GoldenWalk.jpg",
+        "PDC_Wedding_014_LimestoneArch.jpg",
+        "PDC_Wedding_042_StudioBench.jpg"
+      ],
+      isPrintInquiry: true,
+      createdAt: addDaysIso(-3)
+    },
+    {
+      id: "fav-demo-2",
+      galleryId: "gal-chloe-debut",
+      galleryName: "Chloe\u2019s 18th at Montebello Pavilion",
+      sessionKey: "guest-chloe-02",
+      guestName: "Tita Marisol Lim",
+      guestEmail: "",
+      note: "Album shortlist for linen coffee-table book.",
+      mediaIds: ["m-deb-1", "m-deb-2"],
+      filenames: ["PDC_Debut_001_PavilionTable.jpg", "PDC_Debut_012_ArchPortrait.jpg"],
+      isPrintInquiry: true,
+      createdAt: addDaysIso(-1)
+    }
+  ];
+  const demoAnalytics = buildDemoAnalytics();
+  return {
+    settings,
+    platformSettings,
+    plans,
+    workspaceSettingsByUser: {
+      [LEGACY_SUPER_ADMIN_OWNER_ID]: structuredClone(settings)
+    },
+    driveAuthorizations: [],
+    galleries,
+    collections,
+    media,
+    favorites,
+    analytics: demoAnalytics,
+    analyticsByGallery: {
+      "gal-cebu-wedding": demoAnalytics.map((p) => ({ ...p, galleryId: "gal-cebu-wedding" }))
+    },
+    users: [],
+    memberships: [],
+    invitations: [],
+    pendingEmailAssignments: []
+  };
+}
+var STORE_DATA_FILE = process.env.VERCEL ? path2.join("/tmp", "papergallery-data.json") : path2.resolve(process.cwd(), ".papergallery-data.json");
+var REDIS_STATE_KEY = "papergallery:studio_state:v1";
+function getRemoteKvConfig() {
+  const upstashUrl = (process.env.UPSTASH_REDIS_REST_URL || "").trim().replace(/\/+$/, "");
+  const upstashToken = (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim();
+  if (upstashUrl && upstashToken) {
+    return { url: upstashUrl, token: upstashToken, provider: "Upstash Redis" };
+  }
+  const kvUrl = (process.env.KV_REST_API_URL || "").trim().replace(/\/+$/, "");
+  const kvToken = (process.env.KV_REST_API_TOKEN || "").trim();
+  if (kvUrl && kvToken) {
+    return { url: kvUrl, token: kvToken, provider: "Vercel KV / Upstash" };
+  }
+  for (const [key, rawVal] of Object.entries(process.env)) {
+    const val = (rawVal || "").trim().replace(/\/+$/, "");
+    if (!val || !val.startsWith("https://")) continue;
+    if (key.endsWith("_REST_API_URL")) {
+      const tokenKey = key.replace(/_REST_API_URL$/, "_REST_API_TOKEN");
+      const token = (process.env[tokenKey] || "").trim();
+      if (token) return { url: val, token, provider: "Vercel Upstash Redis" };
+    }
+    if (key.endsWith("_REDIS_REST_URL")) {
+      const tokenKey = key.replace(/_REDIS_REST_URL$/, "_REDIS_REST_TOKEN");
+      const token = (process.env[tokenKey] || "").trim();
+      if (token) return { url: val, token, provider: "Upstash Redis" };
+    }
+  }
+  return null;
+}
+function normalizeLegacyRole(raw, email) {
+  if (isAdminEmail(email)) return "super_admin";
+  if (raw === "super_admin" || raw === "admin") return "super_admin";
+  return "user";
+}
+function normalizeLegacyStatus(raw) {
+  if (raw === "suspended" || raw === "disabled") return "suspended";
+  return "active";
+}
+function hydrateMediaUrls(item) {
+  if (!item.driveFileId) return item;
+  const encodedId = encodeURIComponent(item.driveFileId);
+  return {
+    ...item,
+    thumbUrl: item.thumbUrl || `/api/workspace/drive-media/${encodedId}/thumb`,
+    previewUrl: item.previewUrl || `/api/workspace/drive-media/${encodedId}/preview`
+  };
+}
+function hydrateLoadedState(parsed, fallback) {
+  if (!Array.isArray(parsed.galleries) || !Array.isArray(parsed.media)) {
+    return null;
+  }
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const platformSettings = {
+    ...fallback.platformSettings,
+    ...parsed.platformSettings || {},
+    publicBaseUrl: normalizePublicBaseUrl(
+      parsed.platformSettings?.publicBaseUrl || parsed.settings?.publicBaseUrl || resolveDefaultPublicBaseUrl()
+    )
+  };
+  const plans = Array.isArray(parsed.plans) && parsed.plans.length > 0 ? parsed.plans : fallback.plans;
+  if (!plans.some((p) => p.id === EARLY_ACCESS_PLAN_ID)) {
+    plans.unshift(fallback.plans[0]);
+  }
+  const hydratedUsers = (Array.isArray(parsed.users) ? parsed.users : []).map((raw) => {
+    const u = raw;
+    const email = String(u.email || "");
+    const normalizedEmail = normalizeEmail(String(u.normalizedEmail || email));
+    const role = normalizeLegacyRole(u.role, email);
+    const status = normalizeLegacyStatus(u.status);
+    const createdAt = String(u.createdAt || now);
+    return {
+      uid: String(u.uid || ""),
+      fullName: String(u.fullName || normalizedEmail.split("@")[0] || "Creator"),
+      email,
+      normalizedEmail,
+      role,
+      status,
+      emailVerified: Boolean(u.emailVerified),
+      createdAt,
+      updatedAt: String(u.updatedAt || now),
+      lastLoginAt: String(u.lastLoginAt || now),
+      planId: typeof u.planId === "string" && u.planId ? u.planId : EARLY_ACCESS_PLAN_ID,
+      subscriptionStatus: u.subscriptionStatus || "active",
+      billingInterval: u.billingInterval || "none",
+      subscriptionStartDate: String(u.subscriptionStartDate || createdAt),
+      subscriptionEndDate: typeof u.subscriptionEndDate === "string" ? u.subscriptionEndDate : null,
+      entitlementVersion: typeof u.entitlementVersion === "number" ? u.entitlementVersion : 1
+    };
+  });
+  const existingSuperAdmin = hydratedUsers.find((u) => u.role === "super_admin");
+  const legacyOwnerId = existingSuperAdmin?.uid || LEGACY_SUPER_ADMIN_OWNER_ID;
+  const demoCorporate = fallback.galleries.find((g) => g.id === "gal-ayala-gala");
+  const hydratedGalleries = parsed.galleries.map((g) => {
+    const copy = { ...g };
+    if (!copy.ownerId) {
+      copy.ownerId = legacyOwnerId;
+    }
+    if (copy.id === "gal-ayala-gala" && !copy.passwordHash && demoCorporate?.passwordHash) {
+      copy.passwordHash = demoCorporate.passwordHash;
+    }
+    return copy;
+  });
+  const mergedLegacySettings = {
+    ...fallback.settings,
+    ...parsed.settings || {},
+    publicBaseUrl: platformSettings.publicBaseUrl
+  };
+  const workspaceSettingsByUser = {
+    ...parsed.workspaceSettingsByUser || {}
+  };
+  if (!workspaceSettingsByUser[legacyOwnerId]) {
+    workspaceSettingsByUser[legacyOwnerId] = structuredClone(mergedLegacySettings);
+  }
+  const driveAuthorizations = Array.isArray(parsed.driveAuthorizations) ? parsed.driveAuthorizations.map((a) => ({ ...a })) : [];
+  for (const gal of hydratedGalleries) {
+    if (!gal.driveFolderId || gal.isSampleDemo) continue;
+    const exists = driveAuthorizations.some(
+      (a) => a.folderId === gal.driveFolderId && a.status === "verified"
+    );
+    if (!exists) {
+      driveAuthorizations.push({
+        folderId: gal.driveFolderId,
+        ownerId: gal.ownerId,
+        folderName: gal.driveFolderName || gal.eventName,
+        status: "verified",
+        verificationToken: `PG-LEGACY-${gal.id.slice(0, 8).toUpperCase()}`,
+        verifiedVia: "legacy_migration",
+        createdAt: gal.createdAt || now,
+        verifiedAt: gal.createdAt || now
+      });
+    }
+  }
+  const analytics = Array.isArray(parsed.analytics) ? parsed.analytics : fallback.analytics;
+  const analyticsByGallery = parsed.analyticsByGallery && typeof parsed.analyticsByGallery === "object" ? parsed.analyticsByGallery : {};
+  if (Object.keys(analyticsByGallery).length === 0 && analytics.length > 0 && hydratedGalleries[0]) {
+    const primaryGalId = hydratedGalleries[0].id;
+    analyticsByGallery[primaryGalId] = analytics.map((p) => ({ ...p, galleryId: primaryGalId }));
+  }
+  return {
+    settings: mergedLegacySettings,
+    platformSettings,
+    plans,
+    workspaceSettingsByUser,
+    driveAuthorizations,
+    galleries: hydratedGalleries,
+    collections: Array.isArray(parsed.collections) ? parsed.collections : [],
+    media: parsed.media.map(hydrateMediaUrls),
+    favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
+    analytics,
+    analyticsByGallery,
+    users: hydratedUsers,
+    // Non-destructively preserved legacy records
+    memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
+    invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
+    pendingEmailAssignments: Array.isArray(parsed.pendingEmailAssignments) ? parsed.pendingEmailAssignments : []
+  };
+}
+var GalleryServerStore = class {
+  constructor(dataFilePath = STORE_DATA_FILE) {
+    this.remoteHydratedAt = 0;
+    this.inFlightHydration = null;
+    this.pendingRemoteWrite = null;
+    this.lastRemoteError = null;
+    this.dataFilePath = dataFilePath;
+    this.state = this.loadLocalFileOrInitial();
+  }
+  createSeedState() {
+    if (process.env.START_EMPTY === "true") {
+      const platformSettings = makeDefaultPlatformSettings();
+      const legacySettings = makeLegacyOwnerSettings();
+      return {
+        settings: legacySettings,
+        platformSettings,
+        plans: makeDefaultPlans(),
+        workspaceSettingsByUser: {
+          [LEGACY_SUPER_ADMIN_OWNER_ID]: structuredClone(legacySettings)
+        },
+        driveAuthorizations: [],
+        galleries: [],
+        collections: [],
+        media: [],
+        favorites: [],
+        analytics: [],
+        analyticsByGallery: {},
+        users: [],
+        memberships: [],
+        invitations: [],
+        pendingEmailAssignments: []
+      };
+    }
+    return createInitialStore();
+  }
+  loadLocalFileOrInitial() {
+    const fallback = this.createSeedState();
+    try {
+      if (fs.existsSync(this.dataFilePath)) {
+        const raw = fs.readFileSync(this.dataFilePath, "utf8");
+        const parsed = JSON.parse(raw);
+        const hydrated = hydrateLoadedState(parsed, fallback);
+        if (hydrated) return hydrated;
+      }
+    } catch {
+    }
+    return fallback;
+  }
+  getPersistenceStatus() {
+    const kv = getRemoteKvConfig();
+    if (kv) {
+      return {
+        mode: "redis",
+        persistent: true,
+        provider: kv.provider,
+        lastError: this.lastRemoteError
+      };
+    }
+    if (process.env.VERCEL) {
+      return {
+        mode: "ephemeral_tmp",
+        persistent: false,
+        provider: "Vercel temporary memory (connect Upstash Redis for permanent storage)",
+        lastError: null
+      };
+    }
+    return {
+      mode: "local_file",
+      persistent: true,
+      provider: "Local disk storage",
+      lastError: null
+    };
+  }
+  async ensureHydrated(force = false) {
+    const kv = getRemoteKvConfig();
+    if (!kv) return;
+    const now = Date.now();
+    if (!force && this.remoteHydratedAt > 0 && now - this.remoteHydratedAt < 15e3) {
+      return;
+    }
+    if (this.inFlightHydration) {
+      await this.inFlightHydration;
+      if (!force) return;
+    }
+    const task = (async () => {
+      try {
+        const res = await fetch(`${kv.url}/get/${encodeURIComponent(REDIS_STATE_KEY)}`, {
+          headers: { Authorization: `Bearer ${kv.token}` },
+          cache: "no-store"
+        });
+        if (!res.ok) {
+          this.lastRemoteError = `Remote storage read failed (${res.status})`;
+          return;
+        }
+        const body = await res.json();
+        if (typeof body.result === "string" && body.result.length > 2) {
+          const parsed = JSON.parse(body.result);
+          const hydrated = hydrateLoadedState(parsed, this.createSeedState());
+          if (hydrated) {
+            this.state = hydrated;
+          }
+        } else if (this.remoteHydratedAt === 0) {
+          await this.writeRemoteState(kv);
+        }
+        this.remoteHydratedAt = Date.now();
+        this.lastRemoteError = null;
+      } catch (err) {
+        this.lastRemoteError = err instanceof Error ? err.message : "Unable to reach remote storage.";
+      }
+    })().finally(() => {
+      if (this.inFlightHydration === task) {
+        this.inFlightHydration = null;
+      }
+    });
+    this.inFlightHydration = task;
+    await task;
+  }
+  async writeRemoteState(kv) {
+    try {
+      const res = await fetch(kv.url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(["SET", REDIS_STATE_KEY, JSON.stringify(this.state)])
+      });
+      if (!res.ok) {
+        this.lastRemoteError = `Remote storage write failed (${res.status})`;
+      } else {
+        this.remoteHydratedAt = Date.now();
+        this.lastRemoteError = null;
+      }
+    } catch (err) {
+      this.lastRemoteError = err instanceof Error ? err.message : "Unable to save to remote storage.";
+    }
+  }
+  persistState() {
+    try {
+      const tmpPath = `${this.dataFilePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
+      fs.renameSync(tmpPath, this.dataFilePath);
+    } catch {
+    }
+    const kv = getRemoteKvConfig();
+    if (kv) {
+      const prev = this.pendingRemoteWrite || Promise.resolve();
+      const next = prev.catch(() => void 0).then(() => this.writeRemoteState(kv));
+      this.pendingRemoteWrite = next;
+    }
+  }
+  async flushPersistence() {
+    const current = this.pendingRemoteWrite;
+    if (current) {
+      try {
+        await current;
+      } finally {
+        if (this.pendingRemoteWrite === current) {
+          this.pendingRemoteWrite = null;
+        }
+      }
+    }
+  }
+  // ---------------------------------------------------------------------------
+  // Public Site Info & Platform Settings
+  // ---------------------------------------------------------------------------
+  getPlatformSettings() {
+    return { ...this.state.platformSettings };
+  }
+  updatePlatformSettings(patch) {
+    const cleanPatch = {};
+    if (typeof patch.appName === "string" && patch.appName.trim()) {
+      cleanPatch.appName = patch.appName.trim().slice(0, 60);
+    }
+    if (typeof patch.brandingTagline === "string") {
+      cleanPatch.brandingTagline = patch.brandingTagline.trim().slice(0, 180);
+    }
+    if (typeof patch.earlyAccessEnabled === "boolean") {
+      cleanPatch.earlyAccessEnabled = patch.earlyAccessEnabled;
+    }
+    if (typeof patch.earlyAccessBannerText === "string") {
+      cleanPatch.earlyAccessBannerText = patch.earlyAccessBannerText.trim().slice(0, 160);
+    }
+    if (typeof patch.registrationOpen === "boolean") {
+      cleanPatch.registrationOpen = patch.registrationOpen;
+    }
+    if (typeof patch.defaultExpirationDays === "number" && Number.isFinite(patch.defaultExpirationDays)) {
+      cleanPatch.defaultExpirationDays = Math.max(7, Math.min(3650, Math.round(patch.defaultExpirationDays)));
+    }
+    if (typeof patch.maxZipFiles === "number" && Number.isFinite(patch.maxZipFiles)) {
+      cleanPatch.maxZipFiles = Math.max(5, Math.min(250, Math.round(patch.maxZipFiles)));
+    }
+    if (typeof patch.maxZipMb === "number" && Number.isFinite(patch.maxZipMb)) {
+      cleanPatch.maxZipMb = Math.max(25, Math.min(2048, Math.round(patch.maxZipMb)));
+    }
+    if (typeof patch.supportEmail === "string") {
+      cleanPatch.supportEmail = patch.supportEmail.trim().slice(0, 160);
+    }
+    if (typeof patch.publicBaseUrl === "string") {
+      cleanPatch.publicBaseUrl = normalizePublicBaseUrl(patch.publicBaseUrl);
+    }
+    this.state.platformSettings = {
+      ...this.state.platformSettings,
+      ...cleanPatch
+    };
+    this.persistState();
+    return { ...this.state.platformSettings };
+  }
+  getPublicSiteInfo() {
+    const p = this.state.platformSettings;
+    return {
+      appName: p.appName || "PaperGallery",
+      brandingTagline: p.brandingTagline,
+      earlyAccessEnabled: p.earlyAccessEnabled,
+      earlyAccessBannerText: p.earlyAccessBannerText,
+      registrationOpen: p.registrationOpen,
+      supportEmail: p.supportEmail,
+      businessName: p.appName || "PaperGallery",
+      logoText: p.appName || "PaperGallery",
+      contactEmail: p.supportEmail,
+      websiteUrl: p.publicBaseUrl,
+      facebookUrl: "",
+      messengerUrl: "",
+      footerMessage: `${p.appName || "PaperGallery"} \u2014 Editorial photography galleries powered by Google Drive.`
+    };
+  }
+  // ---------------------------------------------------------------------------
+  // Plans & Centralized Server-Side Entitlement Resolution
+  // ---------------------------------------------------------------------------
+  listPlans() {
+    return this.state.plans.map((p) => structuredClone(p));
+  }
+  getPlanById(planId) {
+    return this.state.plans.find((p) => p.id === planId) || this.state.plans.find((p) => p.id === EARLY_ACCESS_PLAN_ID) || this.state.plans[0] || makeDefaultPlans()[0];
+  }
+  getUserPlanAndEntitlements(user) {
+    const plan = this.getPlanById(user.planId || EARLY_ACCESS_PLAN_ID);
+    return {
+      plan: structuredClone(plan),
+      entitlements: structuredClone(plan.entitlements)
+    };
+  }
+  upsertPlan(planId, patch) {
+    const idx = this.state.plans.findIndex((p) => p.id === planId);
+    if (idx < 0) return null;
+    const existing = this.state.plans[idx];
+    const nextEntitlements = {
+      ...existing.entitlements,
+      ...patch.entitlements || {}
+    };
+    const updated = {
+      ...existing,
+      name: typeof patch.name === "string" && patch.name.trim() ? patch.name.trim().slice(0, 60) : existing.name,
+      description: typeof patch.description === "string" ? patch.description.trim().slice(0, 240) : existing.description,
+      active: typeof patch.active === "boolean" ? patch.active : existing.active,
+      priceMonthlyUsd: typeof patch.priceMonthlyUsd === "number" && patch.priceMonthlyUsd >= 0 ? patch.priceMonthlyUsd : existing.priceMonthlyUsd,
+      priceAnnualUsd: typeof patch.priceAnnualUsd === "number" && patch.priceAnnualUsd >= 0 ? patch.priceAnnualUsd : existing.priceAnnualUsd,
+      entitlementVersion: existing.entitlementVersion + 1,
+      entitlements: nextEntitlements,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.plans[idx] = updated;
+    this.persistState();
+    return structuredClone(updated);
+  }
+  // ---------------------------------------------------------------------------
+  // User Accounts, Role Resolution, & Idempotent Legacy Ownership Migration
+  // ---------------------------------------------------------------------------
+  getUserByUid(uid) {
+    return this.state.users.find((u) => u.uid === uid);
+  }
+  getUserByNormalizedEmail(email) {
+    const normalized = normalizeEmail(email);
+    if (!normalized) return void 0;
+    return this.state.users.find((u) => u.normalizedEmail === normalized);
+  }
+  syncAuthenticatedUser(claims, fullNameOverride) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const normalized = normalizeEmail(claims.email);
+    const existing = this.getUserByUid(claims.uid);
+    const resolvedRole = isAdminEmail(claims.email) ? "super_admin" : existing?.role === "super_admin" ? "super_admin" : "user";
+    if (!existing && !this.state.platformSettings.registrationOpen && resolvedRole !== "super_admin") {
+      return {
+        ok: false,
+        status: 403,
+        error: "New account registration is currently paused by the platform administrator."
+      };
+    }
+    const cleanOverride = typeof fullNameOverride === "string" && fullNameOverride.trim().length > 0 ? fullNameOverride.trim().slice(0, 120) : "";
+    let profile;
+    let isNewUser = false;
+    if (existing) {
+      existing.email = claims.email || existing.email;
+      existing.normalizedEmail = normalized || existing.normalizedEmail;
+      existing.emailVerified = Boolean(claims.emailVerified);
+      existing.role = resolvedRole;
+      if (cleanOverride) {
+        existing.fullName = cleanOverride;
+      } else if (!existing.fullName && claims.fullName) {
+        existing.fullName = claims.fullName.slice(0, 120);
+      }
+      if (!existing.planId) existing.planId = EARLY_ACCESS_PLAN_ID;
+      if (!existing.subscriptionStatus) existing.subscriptionStatus = "active";
+      if (!existing.billingInterval) existing.billingInterval = "none";
+      if (!existing.subscriptionStartDate) existing.subscriptionStartDate = existing.createdAt || now;
+      if (typeof existing.entitlementVersion !== "number") existing.entitlementVersion = 1;
+      existing.lastLoginAt = now;
+      existing.updatedAt = now;
+      profile = existing;
+    } else {
+      isNewUser = true;
+      const defaultPlan = this.state.plans.find((p) => p.isDefault && p.active) || this.getPlanById(EARLY_ACCESS_PLAN_ID);
+      profile = {
+        uid: claims.uid,
+        fullName: cleanOverride || claims.fullName || normalized.split("@")[0] || "Creator",
+        email: claims.email,
+        normalizedEmail: normalized,
+        role: resolvedRole,
+        status: "active",
+        emailVerified: Boolean(claims.emailVerified),
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+        planId: defaultPlan.id,
+        subscriptionStatus: "active",
+        billingInterval: "none",
+        subscriptionStartDate: now,
+        subscriptionEndDate: null,
+        entitlementVersion: defaultPlan.entitlementVersion || 1
+      };
+      this.state.users.unshift(profile);
+    }
+    if (profile.role === "super_admin") {
+      this.claimLegacySuperAdminResources(profile.uid);
+    }
+    if (!this.state.workspaceSettingsByUser[profile.uid]) {
+      this.state.workspaceSettingsByUser[profile.uid] = makeDefaultUserWorkspaceSettings(
+        profile,
+        this.state.platformSettings
+      );
+    }
+    this.persistState();
+    return { ok: true, profile: { ...profile }, isNewUser };
+  }
+  claimLegacySuperAdminResources(superAdminUid) {
+    let migrated = false;
+    for (const g of this.state.galleries) {
+      if (!g.ownerId || g.ownerId === LEGACY_SUPER_ADMIN_OWNER_ID) {
+        g.ownerId = superAdminUid;
+        migrated = true;
+      }
+    }
+    for (const auth of this.state.driveAuthorizations) {
+      if (!auth.ownerId || auth.ownerId === LEGACY_SUPER_ADMIN_OWNER_ID) {
+        auth.ownerId = superAdminUid;
+        migrated = true;
+      }
+    }
+    if (this.state.workspaceSettingsByUser[LEGACY_SUPER_ADMIN_OWNER_ID] && !this.state.workspaceSettingsByUser[superAdminUid]) {
+      this.state.workspaceSettingsByUser[superAdminUid] = structuredClone(
+        this.state.workspaceSettingsByUser[LEGACY_SUPER_ADMIN_OWNER_ID]
+      );
+      delete this.state.workspaceSettingsByUser[LEGACY_SUPER_ADMIN_OWNER_ID];
+      migrated = true;
+    }
+    if (migrated) {
+      this.persistState();
+    }
+  }
+  updateUserFullName(uid, fullName) {
+    const user = this.getUserByUid(uid);
+    if (!user) return null;
+    const cleaned = fullName.trim().slice(0, 120);
+    if (!cleaned) return null;
+    user.fullName = cleaned;
+    user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    this.persistState();
+    return { ...user };
+  }
+  // ---------------------------------------------------------------------------
+  // Per-User Isolated Workspace Settings & Scoped Bootstrap
+  // ---------------------------------------------------------------------------
+  getWorkspaceSettings(uid) {
+    const existing = this.state.workspaceSettingsByUser[uid];
+    if (existing) {
+      return {
+        ...existing,
+        publicBaseUrl: existing.publicBaseUrl || this.state.platformSettings.publicBaseUrl,
+        maxZipFiles: this.state.platformSettings.maxZipFiles,
+        maxZipMb: this.state.platformSettings.maxZipMb
+      };
+    }
+    const user = this.getUserByUid(uid);
+    const created = makeDefaultUserWorkspaceSettings(
+      user || { fullName: "Photography Studio", email: "" },
+      this.state.platformSettings
+    );
+    this.state.workspaceSettingsByUser[uid] = created;
+    return { ...created };
+  }
+  updateWorkspaceSettings(uid, patch) {
+    const current = this.getWorkspaceSettings(uid);
+    const sanitized = {};
+    if (typeof patch.businessName === "string") sanitized.businessName = patch.businessName.trim().slice(0, 120);
+    if (typeof patch.logoText === "string") sanitized.logoText = patch.logoText.trim().slice(0, 80);
+    if (typeof patch.logoUrl === "string") sanitized.logoUrl = patch.logoUrl.trim().slice(0, 400);
+    if (typeof patch.contactEmail === "string") sanitized.contactEmail = patch.contactEmail.trim().slice(0, 160);
+    if (typeof patch.websiteUrl === "string") sanitized.websiteUrl = patch.websiteUrl.trim().slice(0, 300);
+    if (typeof patch.facebookUrl === "string") sanitized.facebookUrl = patch.facebookUrl.trim().slice(0, 300);
+    if (typeof patch.messengerUrl === "string") sanitized.messengerUrl = patch.messengerUrl.trim().slice(0, 300);
+    if (typeof patch.footerMessage === "string") sanitized.footerMessage = patch.footerMessage.trim().slice(0, 200);
+    if (typeof patch.defaultExpirationDays === "number" && Number.isFinite(patch.defaultExpirationDays)) {
+      sanitized.defaultExpirationDays = Math.max(7, Math.min(3650, Math.round(patch.defaultExpirationDays)));
+    }
+    if (typeof patch.defaultAllowIndividualDownload === "boolean") {
+      sanitized.defaultAllowIndividualDownload = patch.defaultAllowIndividualDownload;
+    }
+    if (typeof patch.defaultAllowBulkDownload === "boolean") {
+      sanitized.defaultAllowBulkDownload = patch.defaultAllowBulkDownload;
+    }
+    if (patch.defaultTheme === "light" || patch.defaultTheme === "dark") {
+      sanitized.defaultTheme = patch.defaultTheme;
+    }
+    if (typeof patch.defaultBackgroundColor === "string" && /^#[0-9a-fA-F]{6}$/.test(patch.defaultBackgroundColor)) {
+      sanitized.defaultBackgroundColor = patch.defaultBackgroundColor;
+    }
+    if (typeof patch.defaultAccentColor === "string" && /^#[0-9a-fA-F]{6}$/.test(patch.defaultAccentColor)) {
+      sanitized.defaultAccentColor = patch.defaultAccentColor;
+    }
+    if (patch.defaultHeadingFont === "Cormorant Garamond" || patch.defaultHeadingFont === "Manrope") {
+      sanitized.defaultHeadingFont = patch.defaultHeadingFont;
+    }
+    if (patch.defaultBodyFont === "Manrope" || patch.defaultBodyFont === "Cormorant Garamond") {
+      sanitized.defaultBodyFont = patch.defaultBodyFont;
+    }
+    if (typeof patch.hidePlatformAttribution === "boolean") {
+      const user = this.getUserByUid(uid);
+      const canRemove = user ? this.getUserPlanAndEntitlements(user).entitlements.removePlatformAttribution : false;
+      sanitized.hidePlatformAttribution = canRemove ? patch.hidePlatformAttribution : false;
+    }
+    if (typeof patch.publicBaseUrl === "string") {
+      sanitized.publicBaseUrl = normalizePublicBaseUrl(patch.publicBaseUrl);
+    }
+    const updated = {
+      ...current,
+      ...sanitized,
+      maxZipFiles: this.state.platformSettings.maxZipFiles,
+      maxZipMb: this.state.platformSettings.maxZipMb
+    };
+    this.state.workspaceSettingsByUser[uid] = updated;
+    this.persistState();
+    return { ...updated };
+  }
+  appendOwnerMediaToken(url, ownerMediaToken) {
+    if (!ownerMediaToken) return url;
+    if (!url.startsWith("/api/workspace/drive-media/") && !url.startsWith("/api/admin/drive-media/")) {
+      return url;
+    }
+    const normalizedPath = url.replace("/api/admin/drive-media/", "/api/workspace/drive-media/");
+    const sep = normalizedPath.includes("?") ? "&" : "?";
+    return `${normalizedPath}${sep}at=${encodeURIComponent(ownerMediaToken)}`;
+  }
+  aggregateAnalyticsForGalleryIds(galleryIds) {
+    const byDate = /* @__PURE__ */ new Map();
+    for (const galId of galleryIds) {
+      const points = this.state.analyticsByGallery[galId] || [];
+      for (const p of points) {
+        const existing = byDate.get(p.dateKey);
+        if (existing) {
+          existing.visits += p.visits;
+          existing.uniqueSessions += p.uniqueSessions;
+          existing.photoDownloads += p.photoDownloads;
+          existing.bulkDownloads += p.bulkDownloads;
+          existing.favoritesCount += p.favoritesCount;
+        } else {
+          byDate.set(p.dateKey, {
+            dateKey: p.dateKey,
+            visits: p.visits,
+            uniqueSessions: p.uniqueSessions,
+            photoDownloads: p.photoDownloads,
+            bulkDownloads: p.bulkDownloads,
+            favoritesCount: p.favoritesCount
+          });
+        }
+      }
+    }
+    return Array.from(byDate.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+  }
+  getWorkspaceBootstrapForUser(user, ownerMediaToken) {
+    const ownedGalleries = this.state.galleries.filter((g) => g.ownerId === user.uid);
+    const ownedGalleryIds = new Set(ownedGalleries.map((g) => g.id));
+    const { plan, entitlements } = this.getUserPlanAndEntitlements(user);
+    return {
+      userProfile: { ...user },
+      plan,
+      entitlements,
+      platformSettings: this.getPlatformSettings(),
+      settings: this.getWorkspaceSettings(user.uid),
+      galleries: ownedGalleries.map((g) => this.stripInternalGallery(g)),
+      collections: this.state.collections.filter((c) => ownedGalleryIds.has(c.galleryId)),
+      media: this.state.media.filter((m) => ownedGalleryIds.has(m.galleryId)).map((raw) => {
+        const hydrated = hydrateMediaUrls(raw);
+        if (!ownerMediaToken || !hydrated.driveFileId) return hydrated;
+        return {
+          ...hydrated,
+          thumbUrl: this.appendOwnerMediaToken(hydrated.thumbUrl, ownerMediaToken),
+          previewUrl: this.appendOwnerMediaToken(hydrated.previewUrl, ownerMediaToken)
+        };
+      }),
+      favorites: this.state.favorites.filter((f) => ownedGalleryIds.has(f.galleryId)),
+      analytics: this.aggregateAnalyticsForGalleryIds(ownedGalleryIds),
+      driveAuthorizations: this.state.driveAuthorizations.filter((a) => a.ownerId === user.uid).map((a) => ({ ...a })),
+      persistence: this.getPersistenceStatus()
+    };
+  }
+  // ---------------------------------------------------------------------------
+  // Google Drive Folder Authorization (Tenant Isolation for Shared Service Account)
+  // ---------------------------------------------------------------------------
+  getDriveAuthorization(folderId) {
+    return this.state.driveAuthorizations.find((a) => a.folderId === folderId && a.status === "verified");
+  }
+  getDriveAuthorizationForUser(uid, folderId) {
+    return this.state.driveAuthorizations.find((a) => a.folderId === folderId && a.ownerId === uid);
+  }
+  requestDriveFolderVerification(uid, folderId, folderName = "Google Drive Folder") {
+    const verifiedByOther = this.state.driveAuthorizations.find(
+      (a) => a.folderId === folderId && a.status === "verified" && a.ownerId !== uid
+    );
+    if (verifiedByOther) {
+      return {
+        ok: false,
+        status: 403,
+        error: "This Google Drive folder is already authorized to another PaperGallery account and cannot be imported into your workspace."
+      };
+    }
+    const existing = this.getDriveAuthorizationForUser(uid, folderId);
+    if (existing) {
+      return { ok: true, authorization: { ...existing } };
+    }
+    const created = {
+      folderId,
+      ownerId: uid,
+      folderName,
+      status: "pending",
+      verificationToken: `PG-VERIFY-${crypto2.randomBytes(6).toString("hex").toUpperCase()}`,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      verifiedAt: null
+    };
+    this.state.driveAuthorizations.unshift(created);
+    this.persistState();
+    return { ok: true, authorization: { ...created } };
+  }
+  verifyDriveFolderOwnership(user, folderInfo) {
+    const verifiedByOther = this.state.driveAuthorizations.find(
+      (a) => a.folderId === folderInfo.folderId && a.status === "verified" && a.ownerId !== user.uid
+    );
+    if (verifiedByOther) {
+      return {
+        ok: false,
+        status: 403,
+        error: "This Google Drive folder is already authorized to another PaperGallery account and cannot be connected here."
+      };
+    }
+    const reqResult = this.requestDriveFolderVerification(user.uid, folderInfo.folderId, folderInfo.folderName);
+    if (!reqResult.ok) return reqResult;
+    const record = this.state.driveAuthorizations.find(
+      (a) => a.folderId === folderInfo.folderId && a.ownerId === user.uid
+    );
+    record.folderName = folderInfo.folderName || record.folderName;
+    if (record.status === "verified") {
+      this.persistState();
+      return { ok: true, verified: true, authorization: { ...record } };
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const normalizedUserEmail = normalizeEmail(user.email);
+    if (user.emailVerified && normalizedUserEmail && folderInfo.ownerEmails.includes(normalizedUserEmail)) {
+      record.status = "verified";
+      record.verifiedVia = "drive_owner_email";
+      record.verifiedAt = now;
+      this.persistState();
+      return { ok: true, verified: true, authorization: { ...record } };
+    }
+    if (folderInfo.description && folderInfo.description.includes(record.verificationToken)) {
+      record.status = "verified";
+      record.verifiedVia = "folder_token";
+      record.verifiedAt = now;
+      this.persistState();
+      return { ok: true, verified: true, authorization: { ...record } };
+    }
+    this.persistState();
+    return {
+      ok: true,
+      verified: false,
+      authorization: { ...record },
+      reason: "To confirm you own this Google Drive folder, either sign in with the verified email that owns the folder or paste your unique verification code into the folder\u2019s Description field in Google Drive, then click Verify & Sync again."
+    };
+  }
+  /**
+   * Ensures a user can only read Drive proxy media belonging to their own galleries or verified Drive folders.
+   */
+  isDriveFileAuthorizedForUser(uid, driveFileId) {
+    if (!uid || !driveFileId) return false;
+    const ownedGalleryIds = new Set(
+      this.state.galleries.filter((g) => g.ownerId === uid).map((g) => g.id)
+    );
+    return this.state.media.some(
+      (m) => m.driveFileId === driveFileId && ownedGalleryIds.has(m.galleryId)
+    );
+  }
+  // ---------------------------------------------------------------------------
+  // Gallery CRUD — Strictly Owner-Scoped
+  // ---------------------------------------------------------------------------
+  stripInternalGallery(g) {
+    const { passwordHash: _ignored, ...publicRecord } = g;
+    return publicRecord;
+  }
+  findGalleryById(id) {
+    return this.state.galleries.find((g) => g.id === id);
+  }
+  findGalleryBySlug(slug) {
+    return this.state.galleries.find((g) => g.slug.toLowerCase() === slug.toLowerCase());
+  }
+  isGalleryOwner(gallery, uid) {
+    return Boolean(uid && gallery.ownerId === uid);
+  }
+  createGallery(owner, input) {
+    const { entitlements } = this.getUserPlanAndEntitlements(owner);
+    const ownerActiveGalleries = this.state.galleries.filter(
+      (g) => g.ownerId === owner.uid && g.status !== "archived"
+    ).length;
+    if (entitlements.maxGalleries !== null && ownerActiveGalleries >= entitlements.maxGalleries) {
+      return {
+        ok: false,
+        status: 403,
+        error: `Your current plan allows up to ${entitlements.maxGalleries} active galleries.`
+      };
+    }
+    if (entitlements.maxPhotosPerGallery !== null && input.media.length > entitlements.maxPhotosPerGallery) {
+      return {
+        ok: false,
+        status: 403,
+        error: `Your current plan allows up to ${entitlements.maxPhotosPerGallery} photos per gallery.`
+      };
+    }
+    if (input.gallery.driveFolderId && !input.gallery.isSampleDemo) {
+      const auth = this.getDriveAuthorization(input.gallery.driveFolderId);
+      if (!auth || auth.ownerId !== owner.uid) {
+        return {
+          ok: false,
+          status: 403,
+          error: "This Google Drive folder is not verified for your account. Verify folder ownership first."
+        };
+      }
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const id = `gal-${crypto2.randomBytes(6).toString("hex")}`;
+    let slug = input.gallery.slug.trim().toLowerCase();
+    if (!slug) slug = `gallery-${crypto2.randomBytes(4).toString("hex")}`;
+    if (this.findGalleryBySlug(slug)) {
+      slug = `${slug.slice(0, 62)}-${crypto2.randomBytes(3).toString("hex")}`;
+    }
+    const accessMode = input.gallery.accessMode || "unlisted";
+    const hasPassword = accessMode === "password" && Boolean(input.password?.trim());
+    const passwordHash = hasPassword && input.password ? hashGalleryPassword(input.password.trim()) : void 0;
+    const ownerSettings = this.getWorkspaceSettings(owner.uid);
+    const defaultDesign = createDefaultDesignConfig(ownerSettings, input.media[0]?.id || "");
+    const draftConfig = {
+      ...defaultDesign,
+      ...input.gallery.draftConfig || {}
+    };
+    const newGallery = {
+      ...input.gallery,
+      id,
+      ownerId: owner.uid,
+      // Always assigned server-side; browser cannot forge ownerId
+      slug,
+      accessMode,
+      hasPassword,
+      passwordHash,
+      draftConfig,
+      publishedConfig: input.gallery.status === "published" ? structuredClone(draftConfig) : null,
+      hasUnpublishedChanges: input.gallery.status !== "published",
+      photoCount: input.media.filter((m) => !m.hidden).length,
+      visitsCount: 0,
+      downloadsCount: 0,
+      favoritesCount: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const collectionIdMap = /* @__PURE__ */ new Map();
+    const newCollections = input.collections.map((c, idx) => {
+      const mappedId = `col-${crypto2.randomBytes(5).toString("hex")}`;
+      collectionIdMap.set(c.id, mappedId);
+      return {
+        id: mappedId,
+        galleryId: id,
+        name: c.name.trim() || "Highlights",
+        sortOrder: idx,
+        createdAt: now
+      };
+    });
+    if (newCollections.length === 0) {
+      const fallbackColId = `col-${crypto2.randomBytes(5).toString("hex")}`;
+      newCollections.push({
+        id: fallbackColId,
+        galleryId: id,
+        name: "Highlights",
+        sortOrder: 0,
+        createdAt: now
+      });
+    }
+    const defaultColId = newCollections[0].id;
+    const mediaIdMap = /* @__PURE__ */ new Map();
+    const newMedia = input.media.map((m, idx) => {
+      const mappedMediaId = `m-${crypto2.randomBytes(5).toString("hex")}`;
+      mediaIdMap.set(m.id, mappedMediaId);
+      const rawThumb = m.driveFileId ? `/api/workspace/drive-media/${encodeURIComponent(m.driveFileId)}/thumb` : m.thumbUrl;
+      const rawPreview = m.driveFileId ? `/api/workspace/drive-media/${encodeURIComponent(m.driveFileId)}/preview` : m.previewUrl;
+      return {
+        ...m,
+        id: mappedMediaId,
+        galleryId: id,
+        collectionId: collectionIdMap.get(m.collectionId) || defaultColId,
+        sortOrder: idx,
+        thumbUrl: rawThumb,
+        previewUrl: rawPreview
+      };
+    });
+    if (draftConfig.coverMediaId && mediaIdMap.has(draftConfig.coverMediaId)) {
+      const mappedCover = mediaIdMap.get(draftConfig.coverMediaId);
+      newGallery.draftConfig.coverMediaId = mappedCover;
+      if (newGallery.publishedConfig) {
+        newGallery.publishedConfig.coverMediaId = mappedCover;
+      }
+    } else if (newMedia[0]) {
+      newGallery.draftConfig.coverMediaId = newMedia[0].id;
+      if (newGallery.publishedConfig) {
+        newGallery.publishedConfig.coverMediaId = newMedia[0].id;
+      }
+    }
+    this.state.galleries.unshift(newGallery);
+    this.state.collections.push(...newCollections);
+    this.state.media.push(...newMedia);
+    this.persistState();
+    return {
+      ok: true,
+      gallery: this.stripInternalGallery(newGallery),
+      collections: newCollections,
+      media: newMedia
+    };
+  }
+  updateGallery(id, ownerUid, patch) {
+    const gallery = this.findGalleryById(id);
+    if (!gallery) return { ok: false, status: 404, error: "Gallery not found." };
+    if (gallery.ownerId !== ownerUid) {
+      return { ok: false, status: 403, error: "You do not have permission to modify this gallery." };
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (typeof patch.eventName === "string") gallery.eventName = patch.eventName.trim() || gallery.eventName;
+    if (typeof patch.clientName === "string") gallery.clientName = patch.clientName.trim() || gallery.clientName;
+    if (typeof patch.eventDate === "string") gallery.eventDate = patch.eventDate;
+    if (patch.category) gallery.category = patch.category;
+    if (typeof patch.description === "string") gallery.description = patch.description;
+    if (patch.status) gallery.status = patch.status;
+    if (typeof patch.allowIndividualDownload === "boolean") {
+      gallery.allowIndividualDownload = patch.allowIndividualDownload;
+    }
+    if (typeof patch.allowBulkDownload === "boolean") {
+      gallery.allowBulkDownload = patch.allowBulkDownload;
+    }
+    if (typeof patch.expiresAt === "string") gallery.expiresAt = patch.expiresAt;
+    if (patch.accessMode) {
+      gallery.accessMode = patch.accessMode;
+      if (patch.accessMode !== "password") {
+        gallery.hasPassword = false;
+        gallery.passwordHash = void 0;
+      }
+    }
+    if (typeof patch.newPassword === "string" && patch.newPassword.trim().length > 0) {
+      gallery.accessMode = "password";
+      gallery.hasPassword = true;
+      gallery.passwordHash = hashGalleryPassword(patch.newPassword.trim());
+    }
+    if (patch.draftConfig) {
+      gallery.draftConfig = { ...gallery.draftConfig, ...patch.draftConfig };
+      if (gallery.status === "published") {
+        gallery.hasUnpublishedChanges = true;
+      }
+    }
+    if (Array.isArray(patch.collections)) {
+      this.state.collections = this.state.collections.filter((c) => c.galleryId !== id);
+      this.state.collections.push(
+        ...patch.collections.map((c, idx) => ({ ...c, galleryId: id, sortOrder: idx }))
+      );
+    }
+    if (Array.isArray(patch.media)) {
+      this.state.media = this.state.media.filter((m) => m.galleryId !== id);
+      const normalizedMedia = patch.media.map((m, idx) => ({
+        ...m,
+        galleryId: id,
+        sortOrder: idx,
+        thumbUrl: m.driveFileId ? `/api/workspace/drive-media/${encodeURIComponent(m.driveFileId)}/thumb` : m.thumbUrl,
+        previewUrl: m.driveFileId ? `/api/workspace/drive-media/${encodeURIComponent(m.driveFileId)}/preview` : m.previewUrl
+      }));
+      this.state.media.push(...normalizedMedia);
+      gallery.photoCount = normalizedMedia.filter((m) => !m.hidden).length;
+    }
+    gallery.updatedAt = now;
+    this.persistState();
+    return { ok: true, gallery: this.stripInternalGallery(gallery) };
+  }
+  publishGallery(id, ownerUid) {
+    const gallery = this.findGalleryById(id);
+    if (!gallery) return { ok: false, status: 404, error: "Gallery not found." };
+    if (gallery.ownerId !== ownerUid) {
+      return { ok: false, status: 403, error: "You do not have permission to publish this gallery." };
+    }
+    gallery.status = "published";
+    gallery.publishedConfig = structuredClone(gallery.draftConfig);
+    gallery.hasUnpublishedChanges = false;
+    gallery.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    this.persistState();
+    return { ok: true, gallery: this.stripInternalGallery(gallery) };
+  }
+  duplicateGallery(id, owner) {
+    const original = this.findGalleryById(id);
+    if (!original) return { ok: false, status: 404, error: "Gallery not found." };
+    if (original.ownerId !== owner.uid) {
+      return { ok: false, status: 403, error: "You do not have permission to duplicate this gallery." };
+    }
+    const originalCollections = this.state.collections.filter((c) => c.galleryId === id);
+    const originalMedia = this.state.media.filter((m) => m.galleryId === id);
+    const created = this.createGallery(owner, {
+      gallery: {
+        slug: `${original.slug.slice(0, 56)}-copy-${crypto2.randomBytes(3).toString("hex")}`,
+        eventName: `${original.eventName} (Copy)`,
+        clientName: original.clientName,
+        eventDate: original.eventDate,
+        category: original.category,
+        description: original.description,
+        status: "draft",
+        accessMode: original.accessMode === "password" ? "unlisted" : original.accessMode,
+        hasPassword: false,
+        allowIndividualDownload: original.allowIndividualDownload,
+        allowBulkDownload: original.allowBulkDownload,
+        expiresAt: addDaysIso(this.getWorkspaceSettings(owner.uid).defaultExpirationDays || 90),
+        photoCount: original.photoCount,
+        driveFolderId: original.driveFolderId,
+        driveFolderName: original.driveFolderName,
+        driveLastSyncedAt: original.driveLastSyncedAt,
+        isSampleDemo: original.isSampleDemo,
+        draftConfig: structuredClone(original.draftConfig),
+        publishedConfig: null,
+        hasUnpublishedChanges: true
+      },
+      collections: structuredClone(originalCollections),
+      media: structuredClone(originalMedia)
+    });
+    if (!created.ok) return created;
+    return { ok: true, gallery: created.gallery };
+  }
+  deleteGallery(id, ownerUid) {
+    const gallery = this.findGalleryById(id);
+    if (!gallery) return { ok: false, status: 404, error: "Gallery not found." };
+    if (gallery.ownerId !== ownerUid) {
+      return { ok: false, status: 403, error: "You do not have permission to delete this gallery." };
+    }
+    this.state.galleries = this.state.galleries.filter((g) => g.id !== id);
+    this.state.collections = this.state.collections.filter((c) => c.galleryId !== id);
+    this.state.media = this.state.media.filter((m) => m.galleryId !== id);
+    this.state.favorites = this.state.favorites.filter((f) => f.galleryId !== id);
+    delete this.state.analyticsByGallery[id];
+    this.persistState();
+    return { ok: true };
+  }
+  // ---------------------------------------------------------------------------
+  // Public Gallery Delivery (Visitors + Private Owner Enforcement)
+  // ---------------------------------------------------------------------------
+  verifyGalleryUnlock(slug, password) {
+    const gallery = this.findGalleryBySlug(slug);
+    if (!gallery || gallery.accessMode !== "password" || !gallery.passwordHash) {
+      return false;
+    }
+    return verifyGalleryPassword(password, gallery.passwordHash);
+  }
+  getMediaItem(slug, mediaId) {
+    const gallery = this.findGalleryBySlug(slug);
+    if (!gallery) return null;
+    const item = this.state.media.find((m) => m.galleryId === gallery.id && m.id === mediaId);
+    if (!item || item.hidden) return null;
+    return { gallery, item };
+  }
+  buildPublicGalleryResponse(slug, options = {}) {
+    const gallery = this.findGalleryBySlug(slug);
+    if (!gallery || gallery.status === "draft" || gallery.status === "archived" || !gallery.publishedConfig) {
+      return {
+        status: "unavailable",
+        message: "This gallery is not published or is no longer available."
+      };
+    }
+    const expired = gallery.status === "expired" || isGalleryExpired(gallery.expiresAt);
+    if (expired) {
+      return {
+        status: "expired",
+        message: `This gallery expired on ${gallery.expiresAt.slice(0, 10)}. Please contact the photographer if you need the archive reopened.`
+      };
+    }
+    const config = gallery.publishedConfig;
+    if (gallery.accessMode === "private") {
+      const user = options.authenticatedUser;
+      if (!user) {
+        return {
+          status: "auth_required",
+          message: "This gallery is private. Sign in with the owner account to view it."
+        };
+      }
+      if (user.status !== "active" || user.uid !== gallery.ownerId && user.role !== "super_admin") {
+        return {
+          status: "forbidden",
+          message: "This gallery is private and can only be viewed by its owner."
+        };
+      }
+    }
+    if (gallery.accessMode === "password" && !options.hasValidPasswordSession) {
+      return {
+        status: "locked",
+        message: "This gallery is password-protected.",
+        lockedPreview: {
+          eventName: gallery.eventName,
+          eventDate: gallery.eventDate,
+          businessName: config.businessName || "PaperGallery",
+          coverPreviewUrl: `/api/public/galleries/${encodeURIComponent(gallery.slug)}/cover`,
+          theme: config.theme,
+          accentColor: config.accentColor
+        }
+      };
+    }
+    const galleryCollections = this.state.collections.filter((c) => c.galleryId === gallery.id).sort((a, b) => a.sortOrder - b.sortOrder).map((c) => ({ id: c.id, name: c.name, sortOrder: c.sortOrder }));
+    const authSuffixParts = [];
+    if (gallery.accessMode === "private" && options.privateMediaToken) {
+      authSuffixParts.push(`mt=${encodeURIComponent(options.privateMediaToken)}`);
+    }
+    if (gallery.accessMode === "password" && options.passwordSessionToken) {
+      authSuffixParts.push(`st=${encodeURIComponent(options.passwordSessionToken)}`);
+    }
+    const authSuffix = authSuffixParts.length > 0 ? `?${authSuffixParts.join("&")}` : "";
+    const allowDirectCdn = gallery.accessMode === "unlisted";
+    const visibleMedia = this.state.media.filter((m) => m.galleryId === gallery.id && !m.hidden).sort((a, b) => a.sortOrder - b.sortOrder).map((m) => {
+      const proxyThumb = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/thumb${authSuffix}`;
+      const proxyPreview = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/preview${authSuffix}`;
+      const directThumb = allowDirectCdn && m.driveFileId && options.resolveDirectThumbUrl ? options.resolveDirectThumbUrl(m.driveFileId) : null;
+      const directPreview = allowDirectCdn && m.driveFileId && options.resolveDirectPreviewUrl ? options.resolveDirectPreviewUrl(m.driveFileId) : null;
+      return {
+        id: m.id,
+        filename: m.filename,
+        mimeType: m.mimeType,
+        width: m.width,
+        height: m.height,
+        sizeBytes: m.sizeBytes,
+        collectionId: m.collectionId,
+        sortOrder: m.sortOrder,
+        isPhotostrip: m.isPhotostrip,
+        takenAt: m.takenAt,
+        thumbUrl: directThumb || proxyThumb,
+        previewUrl: directPreview || proxyPreview,
+        fallbackThumbUrl: directThumb ? proxyThumb : void 0,
+        fallbackPreviewUrl: directPreview ? proxyPreview : void 0,
+        downloadUrl: `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download${authSuffix}`,
+        stripFrames: m.stripFrames,
+        stripCaption: m.stripCaption
+      };
+    });
+    const coverItem = visibleMedia.find((m) => m.id === config.coverMediaId) || visibleMedia[0];
+    const ownerProfile = this.getUserByUid(gallery.ownerId);
+    const ownerSettings = this.getWorkspaceSettings(gallery.ownerId);
+    const ownerCanRemoveAttribution = ownerProfile ? this.getUserPlanAndEntitlements(ownerProfile).entitlements.removePlatformAttribution : false;
+    const showPlatformAttribution = !(ownerCanRemoveAttribution && ownerSettings.hidePlatformAttribution);
+    return {
+      status: "ready",
+      gallery: {
+        id: gallery.id,
+        slug: gallery.slug,
+        eventName: gallery.eventName,
+        eventDate: gallery.eventDate,
+        category: gallery.category,
+        description: gallery.description,
+        accessMode: gallery.accessMode,
+        allowIndividualDownload: gallery.allowIndividualDownload,
+        allowBulkDownload: gallery.allowBulkDownload,
+        expiresAt: gallery.expiresAt,
+        photoCount: visibleMedia.length,
+        config,
+        collections: galleryCollections,
+        coverPreviewUrl: coverItem?.previewUrl || "",
+        maxZipFiles: this.state.platformSettings.maxZipFiles || 50,
+        maxZipMb: this.state.platformSettings.maxZipMb || 250,
+        showPlatformAttribution
+      },
+      media: visibleMedia
+    };
+  }
+  // ---------------------------------------------------------------------------
+  // Scoped Analytics & Favorites Recording
+  // ---------------------------------------------------------------------------
+  getOrCreateGalleryTodayPoint(galleryId) {
+    const todayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    if (!this.state.analyticsByGallery[galleryId]) {
+      this.state.analyticsByGallery[galleryId] = [];
+    }
+    const list = this.state.analyticsByGallery[galleryId];
+    let point = list.find((d) => d.dateKey === todayKey);
+    if (!point) {
+      point = {
+        dateKey: todayKey,
+        galleryId,
+        visits: 0,
+        uniqueSessions: 0,
+        photoDownloads: 0,
+        bulkDownloads: 0,
+        favoritesCount: 0
+      };
+      list.push(point);
+      if (list.length > 90) {
+        list.splice(0, list.length - 90);
+      }
+    }
+    return point;
+  }
+  recordGalleryVisit(slug, isNewSession) {
+    const gallery = this.findGalleryBySlug(slug);
+    if (!gallery) return;
+    gallery.visitsCount += 1;
+    const pt = this.getOrCreateGalleryTodayPoint(gallery.id);
+    pt.visits += 1;
+    if (isNewSession) pt.uniqueSessions += 1;
+    this.persistState();
+  }
+  recordDownload(slug, kind, count = 1) {
+    const gallery = this.findGalleryBySlug(slug);
+    if (!gallery) return;
+    gallery.downloadsCount += Math.max(1, count);
+    const pt = this.getOrCreateGalleryTodayPoint(gallery.id);
+    if (kind === "bulk") {
+      pt.bulkDownloads += 1;
+    } else {
+      pt.photoDownloads += Math.max(1, count);
+    }
+    this.persistState();
+  }
+  submitFavorites(slug, payload) {
+    const gallery = this.findGalleryBySlug(slug);
+    if (!gallery) return null;
+    const validItems = this.state.media.filter(
+      (m) => m.galleryId === gallery.id && !m.hidden && payload.mediaIds.includes(m.id)
+    );
+    if (validItems.length === 0) return null;
+    const submission = {
+      id: `fav-${crypto2.randomBytes(5).toString("hex")}`,
+      galleryId: gallery.id,
+      galleryName: gallery.eventName,
+      sessionKey: (payload.sessionKey || "guest").slice(0, 64),
+      guestName: (payload.guestName || "").trim().slice(0, 120),
+      guestEmail: (payload.guestEmail || "").trim().slice(0, 160),
+      note: (payload.note || "").trim().slice(0, 600),
+      mediaIds: validItems.map((i) => i.id),
+      filenames: validItems.map((i) => i.filename),
+      isPrintInquiry: Boolean(payload.isPrintInquiry),
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.favorites.unshift(submission);
+    gallery.favoritesCount += validItems.length;
+    const pt = this.getOrCreateGalleryTodayPoint(gallery.id);
+    pt.favoritesCount += validItems.length;
+    this.persistState();
+    return submission;
+  }
+  buildDemoSampleMedia(collectionId) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const assets = [
+      { file: "Sample_001_GardenCeremony.jpg", url: DEMO_PHOTO_ASSETS.weddingHero, w: 1920, h: 1080, size: 324e4 },
+      { file: "Sample_002_FloralArch.jpg", url: DEMO_PHOTO_ASSETS.weddingFloral, w: 1200, h: 1600, size: 281e4 },
+      { file: "Sample_003_ReceptionTable.jpg", url: DEMO_PHOTO_ASSETS.debutTablescape, w: 1600, h: 1200, size: 267e4 },
+      { file: "Sample_004_EditorialPortrait.jpg", url: DEMO_PHOTO_ASSETS.studioCouple, w: 1200, h: 1600, size: 259e4 },
+      { file: "Sample_005_EveningToast.jpg", url: DEMO_PHOTO_ASSETS.photoboothToast, w: 1080, h: 1920, size: 239e4 },
+      { file: "Sample_006_GrandBallroom.jpg", url: DEMO_PHOTO_ASSETS.corporateGala, w: 1920, h: 1080, size: 341e4 }
+    ];
+    return assets.map((a, idx) => ({
+      id: `demo-${crypto2.randomBytes(4).toString("hex")}`,
+      galleryId: "pending",
+      filename: a.file,
+      mimeType: "image/jpeg",
+      width: a.w,
+      height: a.h,
+      sizeBytes: a.size,
+      collectionId,
+      sortOrder: idx,
+      hidden: false,
+      isPhotostrip: false,
+      takenAt: now,
+      thumbUrl: a.url,
+      previewUrl: a.url
+    }));
+  }
+  // ---------------------------------------------------------------------------
+  // Super Administrator Platform Management Methods
+  // ---------------------------------------------------------------------------
+  getSuperAdminOverview() {
+    const totalUsers = this.state.users.length;
+    const activeUsers = this.state.users.filter((u) => u.status === "active").length;
+    const suspendedUsers = this.state.users.filter((u) => u.status === "suspended").length;
+    const totalGalleries = this.state.galleries.length;
+    const publishedGalleries = this.state.galleries.filter((g) => g.status === "published").length;
+    const draftGalleries = this.state.galleries.filter((g) => g.status === "draft").length;
+    const totalPhotos = this.state.galleries.reduce((sum, g) => sum + g.photoCount, 0);
+    const totalVisits = this.state.galleries.reduce((sum, g) => sum + g.visitsCount, 0);
+    const totalDownloads = this.state.galleries.reduce((sum, g) => sum + g.downloadsCount, 0);
+    const totalFavorites = this.state.galleries.reduce((sum, g) => sum + g.favoritesCount, 0);
+    const verifiedDriveFolders = this.state.driveAuthorizations.filter((a) => a.status === "verified").length;
+    return {
+      totalUsers,
+      activeUsers,
+      suspendedUsers,
+      totalGalleries,
+      publishedGalleries,
+      draftGalleries,
+      totalPhotos,
+      totalVisits,
+      totalDownloads,
+      totalFavorites,
+      verifiedDriveFolders,
+      earlyAccessEnabled: this.state.platformSettings.earlyAccessEnabled,
+      registrationOpen: this.state.platformSettings.registrationOpen
+    };
+  }
+  listUsersForSuperAdmin() {
+    return this.state.users.map((user) => {
+      const userGalleries = this.state.galleries.filter((g) => g.ownerId === user.uid);
+      return {
+        profile: { ...user },
+        galleryCount: userGalleries.length,
+        publishedGalleryCount: userGalleries.filter((g) => g.status === "published").length,
+        photoCount: userGalleries.reduce((sum, g) => sum + g.photoCount, 0),
+        totalVisits: userGalleries.reduce((sum, g) => sum + g.visitsCount, 0),
+        totalDownloads: userGalleries.reduce((sum, g) => sum + g.downloadsCount, 0)
+      };
+    });
+  }
+  updateUserBySuperAdmin(actorUid, targetUid, patch) {
+    const user = this.getUserByUid(targetUid);
+    if (!user) return { ok: false, status: 404, error: "User account not found." };
+    if (patch.status) {
+      if (patch.status === "suspended" && (targetUid === actorUid || user.role === "super_admin" && isAdminEmail(user.email))) {
+        return {
+          ok: false,
+          status: 400,
+          error: "The primary Super Administrator account cannot be suspended."
+        };
+      }
+      user.status = patch.status;
+    }
+    if (patch.planId) {
+      const plan = this.state.plans.find((p) => p.id === patch.planId);
+      if (!plan) {
+        return { ok: false, status: 400, error: "Selected plan definition does not exist." };
+      }
+      user.planId = plan.id;
+      user.entitlementVersion = plan.entitlementVersion;
+    }
+    user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    this.persistState();
+    return { ok: true, user: { ...user } };
+  }
+};
+var galleryStore = new GalleryServerStore();
+
 // server/driveProvider.ts
+import crypto3 from "node:crypto";
+import { Readable } from "node:stream";
 var DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 var DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
@@ -172,7 +2694,7 @@ function createServiceAccountJwtAssertion(email, privateKey, nowSeconds = Math.f
     })
   );
   const signingInput = `${header}.${claimSet}`;
-  const signer = crypto.createSign("RSA-SHA256");
+  const signer = crypto3.createSign("RSA-SHA256");
   signer.update(signingInput);
   signer.end();
   const signature = base64UrlEncode(signer.sign(privateKey));
@@ -319,13 +2841,14 @@ var GoogleDriveServiceAccountProvider = class {
     }
     return await res.json();
   }
-  getStatus() {
+  getStatus(includeShareEmail = false) {
     const creds = this.getCredentials();
     if (!creds) {
       return {
         configured: false,
         mode: "unconfigured",
         serviceAccountEmailMasked: null,
+        serviceAccountShareEmail: null,
         lastError: this.lastError,
         setupSteps: SETUP_STEPS
       };
@@ -334,9 +2857,44 @@ var GoogleDriveServiceAccountProvider = class {
       configured: true,
       mode: "service_account",
       serviceAccountEmailMasked: maskEmail(creds.email),
+      serviceAccountShareEmail: includeShareEmail ? creds.email : void 0,
       lastError: this.lastError,
       setupSteps: SETUP_STEPS
     };
+  }
+  /**
+   * Fetches folder ownership & description metadata from Google Drive API v3 so the
+   * backend can verify folder ownership before binding a folder to a tenant account.
+   */
+  async getFolderOwnershipInfo(folderId) {
+    try {
+      const meta = await this.driveGetJson(
+        `/files/${encodeURIComponent(folderId)}`,
+        {
+          fields: "id,name,mimeType,trashed,description,owners(emailAddress,displayName)",
+          supportsAllDrives: "true"
+        }
+      );
+      if (meta.trashed) {
+        throw new Error("This Google Drive folder is in the trash. Restore it before connecting.");
+      }
+      if (meta.mimeType !== "application/vnd.google-apps.folder") {
+        throw new Error("The provided Google Drive identifier does not refer to a folder.");
+      }
+      const ownerEmails = (meta.owners || []).map((o) => String(o.emailAddress || "").trim().toLowerCase()).filter(Boolean);
+      return {
+        folderId: meta.id || folderId,
+        folderName: meta.name || "Shared Drive Folder",
+        mimeType: meta.mimeType || "application/vnd.google-apps.folder",
+        trashed: Boolean(meta.trashed),
+        description: String(meta.description || ""),
+        ownerEmails
+      };
+    } catch (err) {
+      const message = this.translateDriveError(err);
+      this.lastError = message;
+      throw new Error(message);
+    }
   }
   /**
    * Batch-fetches fresh Google CDN thumbnailLinks for an entire folder in 1 lightweight
@@ -589,2222 +3147,6 @@ var GoogleDriveServiceAccountProvider = class {
 };
 var driveProvider = new GoogleDriveServiceAccountProvider();
 
-// server/store.ts
-import crypto3 from "node:crypto";
-import fs from "node:fs";
-import path2 from "node:path";
-
-// server/security.ts
-import crypto2 from "node:crypto";
-import path from "node:path";
-function resolveSessionSecret() {
-  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32) {
-    return process.env.SESSION_SECRET;
-  }
-  const driveKeyMaterial = (process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || "").trim();
-  if (driveKeyMaterial.length >= 64) {
-    return crypto2.createHash("sha256").update("papergallery-session-key-v1:").update(driveKeyMaterial).digest("hex");
-  }
-  return crypto2.randomBytes(32).toString("hex");
-}
-var SESSION_SIGNING_SECRET = resolveSessionSecret();
-var SCRYPT_KEYLEN = 64;
-function hashGalleryPassword(password) {
-  const salt = crypto2.randomBytes(16).toString("hex");
-  const derived = crypto2.scryptSync(password, salt, SCRYPT_KEYLEN).toString("hex");
-  return `scrypt$${salt}$${derived}`;
-}
-function verifyGalleryPassword(password, storedHash) {
-  const parts = storedHash.split("$");
-  if (parts.length !== 3 || parts[0] !== "scrypt") {
-    return false;
-  }
-  const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
-  const derived = crypto2.scryptSync(password, salt, SCRYPT_KEYLEN);
-  const expected = Buffer.from(expectedHex, "hex");
-  if (derived.length !== expected.length) return false;
-  return crypto2.timingSafeEqual(derived, expected);
-}
-function issueGallerySessionToken(slug, ttlMinutes = 120) {
-  const exp = Date.now() + ttlMinutes * 60 * 1e3;
-  const payload = {
-    slug,
-    exp,
-    nonce: crypto2.randomBytes(12).toString("hex")
-  };
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const signature = crypto2.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
-  return {
-    token: `${encoded}.${signature}`,
-    expiresAt: new Date(exp).toISOString()
-  };
-}
-function verifyGallerySessionToken(token, expectedSlug) {
-  if (!token || typeof token !== "string") return false;
-  const dotIdx = token.indexOf(".");
-  if (dotIdx <= 0) return false;
-  const encoded = token.slice(0, dotIdx);
-  const providedSig = token.slice(dotIdx + 1);
-  if (!encoded || !providedSig) return false;
-  const expectedSig = crypto2.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
-  const providedBuf = Buffer.from(providedSig, "utf8");
-  const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (providedBuf.length !== expectedBuf.length) return false;
-  if (!crypto2.timingSafeEqual(providedBuf, expectedBuf)) return false;
-  try {
-    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-    if (payload.slug !== expectedSlug) return false;
-    if (typeof payload.exp !== "number" || payload.exp < Date.now()) return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-var MAX_ATTEMPTS = 5;
-var WINDOW_MS = 15 * 60 * 1e3;
-var LOCKOUT_MS = 15 * 60 * 1e3;
-var rateLimitStore = /* @__PURE__ */ new Map();
-function checkPasswordRateLimit(key, now = Date.now()) {
-  const entry = rateLimitStore.get(key);
-  if (!entry) {
-    return { allowed: true, retryAfterSeconds: 0, remainingAttempts: MAX_ATTEMPTS };
-  }
-  if (entry.lockedUntil > now) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.ceil((entry.lockedUntil - now) / 1e3),
-      remainingAttempts: 0
-    };
-  }
-  if (now - entry.windowStart > WINDOW_MS) {
-    rateLimitStore.delete(key);
-    return { allowed: true, retryAfterSeconds: 0, remainingAttempts: MAX_ATTEMPTS };
-  }
-  return {
-    allowed: true,
-    retryAfterSeconds: 0,
-    remainingAttempts: Math.max(0, MAX_ATTEMPTS - entry.attempts)
-  };
-}
-function recordFailedPasswordAttempt(key, now = Date.now()) {
-  const existing = rateLimitStore.get(key);
-  if (!existing || now - existing.windowStart > WINDOW_MS) {
-    rateLimitStore.set(key, { attempts: 1, windowStart: now, lockedUntil: 0 });
-    return { locked: false, remainingAttempts: MAX_ATTEMPTS - 1, retryAfterSeconds: 0 };
-  }
-  const nextAttempts = existing.attempts + 1;
-  if (nextAttempts >= MAX_ATTEMPTS) {
-    const lockedUntil = now + LOCKOUT_MS;
-    rateLimitStore.set(key, { ...existing, attempts: nextAttempts, lockedUntil });
-    return {
-      locked: true,
-      remainingAttempts: 0,
-      retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1e3)
-    };
-  }
-  rateLimitStore.set(key, { ...existing, attempts: nextAttempts });
-  return {
-    locked: false,
-    remainingAttempts: MAX_ATTEMPTS - nextAttempts,
-    retryAfterSeconds: 0
-  };
-}
-function resetPasswordRateLimit(key) {
-  rateLimitStore.delete(key);
-}
-function sanitizeDownloadFilename(filename) {
-  const base = path.basename(filename).replace(/[\r\n"\\/:*?<>|]+/g, "_").trim();
-  return base.slice(0, 180) || "photo.jpg";
-}
-function resolveContainedAssetPath(baseDir, assetRelativePath) {
-  const normalizedBase = path.resolve(baseDir);
-  const cleaned = assetRelativePath.replace(/^\/+/, "");
-  const resolved = path.resolve(process.cwd(), cleaned);
-  if (!resolved.startsWith(normalizedBase + path.sep)) {
-    return null;
-  }
-  return resolved;
-}
-function normalizeEmail(email) {
-  return String(email || "").trim().toLowerCase();
-}
-function sha256Hex(value) {
-  return crypto2.createHash("sha256").update(value, "utf8").digest("hex");
-}
-function generateInvitationToken() {
-  return crypto2.randomBytes(24).toString("base64url");
-}
-var ACCESS_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-function generateAccessCode() {
-  const bytes = crypto2.randomBytes(12);
-  let raw = "";
-  for (let i = 0; i < 12; i += 1) {
-    raw += ACCESS_CODE_ALPHABET[bytes[i] % ACCESS_CODE_ALPHABET.length];
-  }
-  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
-}
-function normalizeAccessCode(input) {
-  return String(input || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-}
-function issueMediaAccessToken(input, ttlMinutes = 30) {
-  const payload = {
-    kind: "media",
-    uid: input.uid,
-    galleryId: input.galleryId,
-    slug: input.slug,
-    exp: Date.now() + ttlMinutes * 60 * 1e3
-  };
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto2.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
-  return `${encoded}.${sig}`;
-}
-function verifyMediaAccessToken(token, expected) {
-  if (!token || typeof token !== "string") return null;
-  const dotIdx = token.indexOf(".");
-  if (dotIdx <= 0) return null;
-  const encoded = token.slice(0, dotIdx);
-  const providedSig = token.slice(dotIdx + 1);
-  if (!encoded || !providedSig) return null;
-  const expectedSig = crypto2.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
-  const providedBuf = Buffer.from(providedSig, "utf8");
-  const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (providedBuf.length !== expectedBuf.length) return null;
-  if (!crypto2.timingSafeEqual(providedBuf, expectedBuf)) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-    if (payload.kind !== "media") return null;
-    if (!payload.uid || !payload.galleryId || !payload.slug) return null;
-    if (typeof payload.exp !== "number" || payload.exp < Date.now()) return null;
-    if (expected.slug && payload.slug.toLowerCase() !== expected.slug.toLowerCase()) return null;
-    if (expected.galleryId && payload.galleryId !== expected.galleryId) return null;
-    return { uid: payload.uid, galleryId: payload.galleryId, slug: payload.slug };
-  } catch {
-    return null;
-  }
-}
-function issueAdminMediaToken(uid, ttlMinutes = 60) {
-  const payload = {
-    kind: "admin_media",
-    uid,
-    exp: Date.now() + ttlMinutes * 60 * 1e3
-  };
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto2.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
-  return `${encoded}.${sig}`;
-}
-function verifyAdminMediaToken(token) {
-  if (!token || typeof token !== "string") return null;
-  const dotIdx = token.indexOf(".");
-  if (dotIdx <= 0) return null;
-  const encoded = token.slice(0, dotIdx);
-  const providedSig = token.slice(dotIdx + 1);
-  if (!encoded || !providedSig) return null;
-  const expectedSig = crypto2.createHmac("sha256", SESSION_SIGNING_SECRET).update(encoded).digest("base64url");
-  const providedBuf = Buffer.from(providedSig, "utf8");
-  const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (providedBuf.length !== expectedBuf.length) return null;
-  if (!crypto2.timingSafeEqual(providedBuf, expectedBuf)) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-    if (payload.kind !== "admin_media" || !payload.uid) return null;
-    if (typeof payload.exp !== "number" || payload.exp < Date.now()) return null;
-    return { uid: payload.uid };
-  } catch {
-    return null;
-  }
-}
-var INVITE_MAX_ATTEMPTS = 10;
-var INVITE_WINDOW_MS = 15 * 60 * 1e3;
-var INVITE_LOCKOUT_MS = 15 * 60 * 1e3;
-var inviteRateLimitStore = /* @__PURE__ */ new Map();
-function checkInviteRateLimit(key, now = Date.now()) {
-  const entry = inviteRateLimitStore.get(key);
-  if (!entry) return { allowed: true, retryAfterSeconds: 0 };
-  if (entry.lockedUntil > now) {
-    return { allowed: false, retryAfterSeconds: Math.ceil((entry.lockedUntil - now) / 1e3) };
-  }
-  if (now - entry.windowStart > INVITE_WINDOW_MS) {
-    inviteRateLimitStore.delete(key);
-    return { allowed: true, retryAfterSeconds: 0 };
-  }
-  return { allowed: true, retryAfterSeconds: 0 };
-}
-function recordFailedInviteAttempt(key, now = Date.now()) {
-  const existing = inviteRateLimitStore.get(key);
-  if (!existing || now - existing.windowStart > INVITE_WINDOW_MS) {
-    inviteRateLimitStore.set(key, { attempts: 1, windowStart: now, lockedUntil: 0 });
-    return { locked: false, retryAfterSeconds: 0 };
-  }
-  const nextAttempts = existing.attempts + 1;
-  if (nextAttempts >= INVITE_MAX_ATTEMPTS) {
-    const lockedUntil = now + INVITE_LOCKOUT_MS;
-    inviteRateLimitStore.set(key, { ...existing, attempts: nextAttempts, lockedUntil });
-    return { locked: true, retryAfterSeconds: Math.ceil(INVITE_LOCKOUT_MS / 1e3) };
-  }
-  inviteRateLimitStore.set(key, { ...existing, attempts: nextAttempts });
-  return { locked: false, retryAfterSeconds: 0 };
-}
-function resetInviteRateLimit(key) {
-  inviteRateLimitStore.delete(key);
-}
-
-// server/store.ts
-var DEMO_PHOTO_ASSETS = {
-  weddingHero: "/src/assets/images/wedding_cebu_hero_1796299494343.jpg",
-  weddingFloral: "/src/assets/images/wedding_floral_detail_1796299494768.jpg",
-  debutTablescape: "/src/assets/images/debut_celebration_portrait_1796299495853.jpg",
-  corporateGala: "/src/assets/images/corporate_gala_editorial_1796299497060.jpg",
-  studioCouple: "/src/assets/images/studio_portrait_minimal_1796299497377.jpg",
-  photoboothToast: "/src/assets/images/photobooth_strip_moment_1796299499061.jpg"
-};
-var BOOTSTRAPPED_ADMIN_EMAIL = "martiligando@gmail.com";
-function isAdminEmail(email) {
-  const normalized = normalizeEmail(email);
-  if (!normalized) return false;
-  if (normalized === BOOTSTRAPPED_ADMIN_EMAIL) return true;
-  const envAdmins = (process.env.ADMIN_EMAILS || "").split(",").map((entry) => normalizeEmail(entry)).filter(Boolean);
-  return envAdmins.includes(normalized);
-}
-function makeInitialSettings() {
-  return {
-    businessName: "Paper Dreams Cebu",
-    logoText: "PaperGallery",
-    logoUrl: "",
-    contactEmail: "hello@paperdreamscebu.com",
-    websiteUrl: "https://paperdreamscebu.com",
-    facebookUrl: "https://facebook.com/paperdreamscebu",
-    messengerUrl: "https://m.me/paperdreamscebu",
-    footerMessage: "Beautiful moments, captured by Paper Dreams Cebu.",
-    defaultTheme: "light",
-    defaultExpirationDays: 90,
-    defaultAllowIndividualDownload: true,
-    defaultAllowBulkDownload: true,
-    publicBaseUrl: normalizePublicBaseUrl(
-      process.env.PUBLIC_BASE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "")
-    ),
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-}
-function buildDemoAnalytics() {
-  const days = [];
-  const today = /* @__PURE__ */ new Date();
-  const basePattern = [
-    [42, 28, 19, 3, 14],
-    [58, 36, 27, 5, 22],
-    [35, 22, 16, 2, 11],
-    [74, 49, 44, 7, 31],
-    [91, 63, 52, 9, 38],
-    [66, 44, 38, 6, 25],
-    [83, 55, 49, 8, 34],
-    [108, 72, 61, 11, 46],
-    [95, 64, 54, 8, 40],
-    [79, 51, 41, 6, 29],
-    [116, 78, 68, 12, 51],
-    [129, 85, 74, 14, 58],
-    [104, 69, 63, 10, 44],
-    [138, 92, 81, 15, 62]
-  ];
-  for (let i = 13; i >= 0; i -= 1) {
-    const d = new Date(today.getTime() - i * 864e5);
-    const key = d.toISOString().slice(0, 10);
-    const [visits, uniqueSessions, photoDownloads, bulkDownloads, favoritesCount] = basePattern[13 - i] || [40, 26, 20, 3, 12];
-    days.push({
-      dateKey: key,
-      visits,
-      uniqueSessions,
-      photoDownloads,
-      bulkDownloads,
-      favoritesCount
-    });
-  }
-  return days;
-}
-function createInitialStore() {
-  const settings = makeInitialSettings();
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const g1Base = createDefaultDesignConfig(settings, "m-wed-1");
-  const g1Config = {
-    ...g1Base,
-    layout: "editorial",
-    coverStyle: "fullscreen",
-    coverFocalX: 52,
-    coverFocalY: 38,
-    overlayOpacity: 32,
-    titleAlignment: "center",
-    welcomeMessage: "Captured beneath golden string lights in Mactan. Browse each chapter of Isabella & Mateo\u2019s wedding day, favorite prints for the album, or download full-resolution keepsakes."
-  };
-  const g2Base = createDefaultDesignConfig(settings, "m-deb-1");
-  const g2Config = {
-    ...g2Base,
-    layout: "mosaic",
-    coverStyle: "split",
-    overlayOpacity: 22,
-    titleAlignment: "left",
-    accentColor: "#B98094",
-    welcomeMessage: "Warm candlelight, garden blooms, and every joyful toast from Chloe\u2019s 18th celebration at Montebello Pavilion."
-  };
-  const g3Base = createDefaultDesignConfig(settings, "m-corp-1");
-  const g3Config = {
-    ...g3Base,
-    theme: "dark",
-    backgroundColor: "#141413",
-    headingColor: "#F9F8F5",
-    bodyColor: "#B5B0AC",
-    accentColor: "#F3D5DE",
-    layout: "classic",
-    coverStyle: "minimal",
-    coverHeight: "standard",
-    overlayOpacity: 40,
-    welcomeMessage: "Private executive photography archive for the Ayala Land Cebu Annual Gala. Downloads are enabled for accredited guests."
-  };
-  const g4Base = createDefaultDesignConfig(settings, "m-pb-1");
-  const g4Config = {
-    ...g4Base,
-    layout: "photostrip",
-    coverStyle: "split",
-    coverHeight: "compact",
-    coverFocalX: 50,
-    coverFocalY: 74,
-    accentColor: "#B98094",
-    welcomeMessage: "Every uncut 2\xD76 photobooth strip from Maya & Paolo\u2019s reception. Tap any strip to view full height or save straight to your phone."
-  };
-  const g5Base = createDefaultDesignConfig(settings, "m-stu-1");
-  const g5Config = {
-    ...g5Base,
-    layout: "editorial",
-    coverStyle: "minimal",
-    welcomeMessage: "Intimate natural-light portrait session at Paper Dreams Cebu Studio."
-  };
-  const galleries = [
-    {
-      id: "gal-cebu-wedding",
-      slug: "cebu-garden-wedding",
-      eventName: "Isabella & Mateo \u2014 Garden Wedding",
-      clientName: "Isabella Reyes & Mateo Tan",
-      eventDate: "2026-11-18",
-      category: "Wedding",
-      description: "Golden-hour garden ceremony and candlelit dinner at Shangri-La Mactan, Cebu.",
-      status: "published",
-      accessMode: "unlisted",
-      hasPassword: false,
-      allowIndividualDownload: true,
-      allowBulkDownload: true,
-      expiresAt: addDaysIso(74),
-      photoCount: 8,
-      driveFolderId: "",
-      driveFolderName: "Sample Demo \u2014 Isabella & Mateo Wedding",
-      driveLastSyncedAt: nowIso,
-      isSampleDemo: true,
-      draftConfig: g1Config,
-      publishedConfig: structuredClone(g1Config),
-      hasUnpublishedChanges: false,
-      visitsCount: 486,
-      downloadsCount: 214,
-      favoritesCount: 89,
-      createdAt: addDaysIso(-16),
-      updatedAt: addDaysIso(-2)
-    },
-    {
-      id: "gal-chloe-debut",
-      slug: "chloe-18th-debut",
-      eventName: "Chloe\u2019s 18th at Montebello Pavilion",
-      clientName: "Chloe Lim & Family",
-      eventDate: "2026-11-24",
-      category: "Birthday",
-      description: "Heritage pavilion debut dinner styled in warm off-white linens and muted blush roses.",
-      status: "published",
-      accessMode: "unlisted",
-      hasPassword: false,
-      allowIndividualDownload: true,
-      allowBulkDownload: true,
-      expiresAt: addDaysIso(12),
-      // Upcoming expiration within 14 days!
-      photoCount: 6,
-      driveFolderId: "",
-      driveFolderName: "Sample Demo \u2014 Chloe 18th Debut",
-      driveLastSyncedAt: nowIso,
-      isSampleDemo: true,
-      draftConfig: g2Config,
-      publishedConfig: structuredClone(g2Config),
-      hasUnpublishedChanges: false,
-      visitsCount: 312,
-      downloadsCount: 148,
-      favoritesCount: 64,
-      createdAt: addDaysIso(-10),
-      updatedAt: addDaysIso(-1)
-    },
-    {
-      id: "gal-ayala-gala",
-      slug: "ayala-corporate-gala",
-      eventName: "Ayala Land Cebu Annual Gala",
-      clientName: "Ayala Land VisMin Events",
-      eventDate: "2026-11-28",
-      category: "Corporate event",
-      description: "Black-tie recognition banquet and executive portraits.",
-      status: "published",
-      accessMode: "password",
-      hasPassword: true,
-      passwordHash: hashGalleryPassword("cebu2026"),
-      allowIndividualDownload: true,
-      allowBulkDownload: true,
-      expiresAt: addDaysIso(86),
-      photoCount: 6,
-      driveFolderId: "",
-      driveFolderName: "Sample Demo \u2014 Ayala Gala 2026",
-      driveLastSyncedAt: nowIso,
-      isSampleDemo: true,
-      draftConfig: g3Config,
-      publishedConfig: structuredClone(g3Config),
-      hasUnpublishedChanges: false,
-      visitsCount: 194,
-      downloadsCount: 92,
-      favoritesCount: 27,
-      createdAt: addDaysIso(-6),
-      updatedAt: addDaysIso(-1)
-    },
-    {
-      id: "gal-maya-photobooth",
-      slug: "maya-paolo-photobooth",
-      eventName: "Maya & Paolo \u2014 2\xD76 Photobooth Strips",
-      clientName: "Maya Soriano & Paolo Villanueva",
-      eventDate: "2026-12-01",
-      category: "Photobooth",
-      description: "Studio-flash vertical 2\xD76 photobooth keepsake strips captured live during the cocktail reception.",
-      status: "published",
-      accessMode: "unlisted",
-      hasPassword: false,
-      allowIndividualDownload: true,
-      allowBulkDownload: true,
-      expiresAt: addDaysIso(89),
-      photoCount: 6,
-      driveFolderId: "",
-      driveFolderName: "Sample Demo \u2014 Maya & Paolo Photobooth",
-      driveLastSyncedAt: nowIso,
-      isSampleDemo: true,
-      draftConfig: g4Config,
-      publishedConfig: structuredClone(g4Config),
-      hasUnpublishedChanges: false,
-      visitsCount: 268,
-      downloadsCount: 189,
-      favoritesCount: 53,
-      createdAt: addDaysIso(-3),
-      updatedAt: nowIso
-    },
-    {
-      id: "gal-camille-studio",
-      slug: "camille-ken-studio",
-      eventName: "Camille & Ken \u2014 Pre-Nup Studio",
-      clientName: "Camille Go & Kenji Sato",
-      eventDate: "2026-12-02",
-      category: "Studio session",
-      description: "Minimalist plaster-backdrop editorial portraits currently awaiting final color curation.",
-      status: "draft",
-      accessMode: "unlisted",
-      hasPassword: false,
-      allowIndividualDownload: true,
-      allowBulkDownload: false,
-      expiresAt: addDaysIso(90),
-      photoCount: 4,
-      driveFolderId: "",
-      driveFolderName: "Sample Demo \u2014 Studio Session",
-      driveLastSyncedAt: nowIso,
-      isSampleDemo: true,
-      draftConfig: g5Config,
-      publishedConfig: null,
-      hasUnpublishedChanges: true,
-      visitsCount: 0,
-      downloadsCount: 0,
-      favoritesCount: 0,
-      createdAt: addDaysIso(-2),
-      updatedAt: nowIso
-    }
-  ];
-  const collections = [
-    { id: "col-wed-1", galleryId: "gal-cebu-wedding", name: "Ceremony & Vows", sortOrder: 0, createdAt: nowIso },
-    { id: "col-wed-2", galleryId: "gal-cebu-wedding", name: "Bridal Portraits", sortOrder: 1, createdAt: nowIso },
-    { id: "col-wed-3", galleryId: "gal-cebu-wedding", name: "Garden Reception", sortOrder: 2, createdAt: nowIso },
-    { id: "col-deb-1", galleryId: "gal-chloe-debut", name: "Tablescape & Styling", sortOrder: 0, createdAt: nowIso },
-    { id: "col-deb-2", galleryId: "gal-chloe-debut", name: "Portraits & Toasts", sortOrder: 1, createdAt: nowIso },
-    { id: "col-corp-1", galleryId: "gal-ayala-gala", name: "Ballroom & Ambience", sortOrder: 0, createdAt: nowIso },
-    { id: "col-corp-2", galleryId: "gal-ayala-gala", name: "Evening Highlights", sortOrder: 1, createdAt: nowIso },
-    { id: "col-pb-1", galleryId: "gal-maya-photobooth", name: "Cocktail Hour Strips", sortOrder: 0, createdAt: nowIso },
-    { id: "col-pb-2", galleryId: "gal-maya-photobooth", name: "Late Night Strips", sortOrder: 1, createdAt: nowIso },
-    { id: "col-stu-1", galleryId: "gal-camille-studio", name: "Selects", sortOrder: 0, createdAt: nowIso }
-  ];
-  const media = [
-    // Wedding (8 photos, varied aspect ratios)
-    {
-      id: "m-wed-1",
-      galleryId: "gal-cebu-wedding",
-      filename: "PDC_Wedding_001_GoldenWalk.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 342e4,
-      collectionId: "col-wed-1",
-      sortOrder: 0,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-18T17:12:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
-    },
-    {
-      id: "m-wed-2",
-      galleryId: "gal-cebu-wedding",
-      filename: "PDC_Wedding_014_LimestoneArch.jpg",
-      mimeType: "image/jpeg",
-      width: 1200,
-      height: 1600,
-      sizeBytes: 289e4,
-      collectionId: "col-wed-2",
-      sortOrder: 1,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-18T16:25:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
-    },
-    {
-      id: "m-wed-3",
-      galleryId: "gal-cebu-wedding",
-      filename: "PDC_Wedding_029_Tablescape.jpg",
-      mimeType: "image/jpeg",
-      width: 1600,
-      height: 1200,
-      sizeBytes: 265e4,
-      collectionId: "col-wed-3",
-      sortOrder: 2,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-18T18:05:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
-      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
-    },
-    {
-      id: "m-wed-4",
-      galleryId: "gal-cebu-wedding",
-      filename: "PDC_Wedding_042_StudioBench.jpg",
-      mimeType: "image/jpeg",
-      width: 1200,
-      height: 1600,
-      sizeBytes: 274e4,
-      collectionId: "col-wed-2",
-      sortOrder: 3,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-18T15:40:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
-      previewUrl: DEMO_PHOTO_ASSETS.studioCouple
-    },
-    {
-      id: "m-wed-5",
-      galleryId: "gal-cebu-wedding",
-      filename: "PDC_Wedding_063_ChampagneToast.jpg",
-      mimeType: "image/jpeg",
-      width: 1080,
-      height: 1920,
-      sizeBytes: 241e4,
-      collectionId: "col-wed-3",
-      sortOrder: 4,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-18T19:15:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
-      previewUrl: DEMO_PHOTO_ASSETS.photoboothToast
-    },
-    {
-      id: "m-wed-6",
-      galleryId: "gal-cebu-wedding",
-      filename: "PDC_Wedding_078_EveningDinner.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 318e4,
-      collectionId: "col-wed-3",
-      sortOrder: 5,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-18T19:45:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
-      previewUrl: DEMO_PHOTO_ASSETS.corporateGala
-    },
-    {
-      id: "m-wed-7",
-      galleryId: "gal-cebu-wedding",
-      filename: "PDC_Wedding_091_VeilLight.jpg",
-      mimeType: "image/jpeg",
-      width: 1200,
-      height: 1600,
-      sizeBytes: 295e4,
-      collectionId: "col-wed-1",
-      sortOrder: 6,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-18T16:48:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
-    },
-    {
-      id: "m-wed-8",
-      galleryId: "gal-cebu-wedding",
-      filename: "PDC_Wedding_104_PalmCanopy.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 339e4,
-      collectionId: "col-wed-1",
-      sortOrder: 7,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-18T17:32:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
-    },
-    // Debut (6 photos)
-    {
-      id: "m-deb-1",
-      galleryId: "gal-chloe-debut",
-      filename: "PDC_Debut_001_PavilionTable.jpg",
-      mimeType: "image/jpeg",
-      width: 1600,
-      height: 1200,
-      sizeBytes: 279e4,
-      collectionId: "col-deb-1",
-      sortOrder: 0,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-24T17:10:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
-      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
-    },
-    {
-      id: "m-deb-2",
-      galleryId: "gal-chloe-debut",
-      filename: "PDC_Debut_012_ArchPortrait.jpg",
-      mimeType: "image/jpeg",
-      width: 1200,
-      height: 1600,
-      sizeBytes: 264e4,
-      collectionId: "col-deb-2",
-      sortOrder: 1,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-24T17:45:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
-    },
-    {
-      id: "m-deb-3",
-      galleryId: "gal-chloe-debut",
-      filename: "PDC_Debut_024_ToastFriends.jpg",
-      mimeType: "image/jpeg",
-      width: 1080,
-      height: 1920,
-      sizeBytes: 235e4,
-      collectionId: "col-deb-2",
-      sortOrder: 2,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-24T18:30:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
-      previewUrl: DEMO_PHOTO_ASSETS.photoboothToast
-    },
-    {
-      id: "m-deb-4",
-      galleryId: "gal-chloe-debut",
-      filename: "PDC_Debut_031_GardenStroll.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 312e4,
-      collectionId: "col-deb-2",
-      sortOrder: 3,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-24T18:55:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
-    },
-    {
-      id: "m-deb-5",
-      galleryId: "gal-chloe-debut",
-      filename: "PDC_Debut_047_LinenStudio.jpg",
-      mimeType: "image/jpeg",
-      width: 1200,
-      height: 1600,
-      sizeBytes: 251e4,
-      collectionId: "col-deb-1",
-      sortOrder: 4,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-24T19:20:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
-      previewUrl: DEMO_PHOTO_ASSETS.studioCouple
-    },
-    {
-      id: "m-deb-6",
-      galleryId: "gal-chloe-debut",
-      filename: "PDC_Debut_058_Candlelight.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 298e4,
-      collectionId: "col-deb-1",
-      sortOrder: 5,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-24T20:10:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
-      previewUrl: DEMO_PHOTO_ASSETS.corporateGala
-    },
-    // Corporate Gala (6 photos)
-    {
-      id: "m-corp-1",
-      galleryId: "gal-ayala-gala",
-      filename: "PDC_Gala_001_GrandBallroom.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 356e4,
-      collectionId: "col-corp-1",
-      sortOrder: 0,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-28T19:05:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
-      previewUrl: DEMO_PHOTO_ASSETS.corporateGala
-    },
-    {
-      id: "m-corp-2",
-      galleryId: "gal-ayala-gala",
-      filename: "PDC_Gala_018_ExecutiveToast.jpg",
-      mimeType: "image/jpeg",
-      width: 1080,
-      height: 1920,
-      sizeBytes: 249e4,
-      collectionId: "col-corp-2",
-      sortOrder: 1,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-28T19:40:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
-      previewUrl: DEMO_PHOTO_ASSETS.photoboothToast
-    },
-    {
-      id: "m-corp-3",
-      galleryId: "gal-ayala-gala",
-      filename: "PDC_Gala_027_TableSetting.jpg",
-      mimeType: "image/jpeg",
-      width: 1600,
-      height: 1200,
-      sizeBytes: 281e4,
-      collectionId: "col-corp-1",
-      sortOrder: 2,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-28T18:50:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
-      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
-    },
-    {
-      id: "m-corp-4",
-      galleryId: "gal-ayala-gala",
-      filename: "PDC_Gala_039_LeadershipPortrait.jpg",
-      mimeType: "image/jpeg",
-      width: 1200,
-      height: 1600,
-      sizeBytes: 263e4,
-      collectionId: "col-corp-2",
-      sortOrder: 3,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-28T20:15:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
-      previewUrl: DEMO_PHOTO_ASSETS.studioCouple
-    },
-    {
-      id: "m-corp-5",
-      galleryId: "gal-ayala-gala",
-      filename: "PDC_Gala_051_CourtyardWalk.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 311e4,
-      collectionId: "col-corp-2",
-      sortOrder: 4,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-28T20:42:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
-    },
-    {
-      id: "m-corp-6",
-      galleryId: "gal-ayala-gala",
-      filename: "PDC_Gala_064_BallroomLights.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 329e4,
-      collectionId: "col-corp-1",
-      sortOrder: 5,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-11-28T21:10:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
-      previewUrl: DEMO_PHOTO_ASSETS.corporateGala
-    },
-    // Photobooth 2x6 vertical strips (6 strips, 1:3 aspect ratio, zero cropping)
-    {
-      id: "m-pb-1",
-      galleryId: "gal-maya-photobooth",
-      filename: "Strip_001_2x6_MayaPaolo.jpg",
-      mimeType: "image/jpeg",
-      width: 600,
-      height: 1800,
-      sizeBytes: 184e4,
-      collectionId: "col-pb-1",
-      sortOrder: 0,
-      hidden: false,
-      isPhotostrip: true,
-      takenAt: "2026-12-01T18:15:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
-      previewUrl: DEMO_PHOTO_ASSETS.photoboothToast,
-      stripFrames: [DEMO_PHOTO_ASSETS.photoboothToast, DEMO_PHOTO_ASSETS.studioCouple, DEMO_PHOTO_ASSETS.weddingHero],
-      stripCaption: "Maya & Paolo \xB7 12.01.26"
-    },
-    {
-      id: "m-pb-2",
-      galleryId: "gal-maya-photobooth",
-      filename: "Strip_002_2x6_MayaPaolo.jpg",
-      mimeType: "image/jpeg",
-      width: 600,
-      height: 1800,
-      sizeBytes: 179e4,
-      collectionId: "col-pb-1",
-      sortOrder: 1,
-      hidden: false,
-      isPhotostrip: true,
-      takenAt: "2026-12-01T18:22:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
-      previewUrl: DEMO_PHOTO_ASSETS.studioCouple,
-      stripFrames: [DEMO_PHOTO_ASSETS.studioCouple, DEMO_PHOTO_ASSETS.weddingFloral, DEMO_PHOTO_ASSETS.photoboothToast],
-      stripCaption: "Maya & Paolo \xB7 12.01.26"
-    },
-    {
-      id: "m-pb-3",
-      galleryId: "gal-maya-photobooth",
-      filename: "Strip_003_2x6_MayaPaolo.jpg",
-      mimeType: "image/jpeg",
-      width: 600,
-      height: 1800,
-      sizeBytes: 182e4,
-      collectionId: "col-pb-1",
-      sortOrder: 2,
-      hidden: false,
-      isPhotostrip: true,
-      takenAt: "2026-12-01T18:36:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral,
-      stripFrames: [DEMO_PHOTO_ASSETS.weddingFloral, DEMO_PHOTO_ASSETS.debutTablescape, DEMO_PHOTO_ASSETS.photoboothToast],
-      stripCaption: "Maya & Paolo \xB7 12.01.26"
-    },
-    {
-      id: "m-pb-4",
-      galleryId: "gal-maya-photobooth",
-      filename: "Strip_004_2x6_MayaPaolo.jpg",
-      mimeType: "image/jpeg",
-      width: 600,
-      height: 1800,
-      sizeBytes: 191e4,
-      collectionId: "col-pb-2",
-      sortOrder: 3,
-      hidden: false,
-      isPhotostrip: true,
-      takenAt: "2026-12-01T19:44:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
-      previewUrl: DEMO_PHOTO_ASSETS.corporateGala,
-      stripFrames: [DEMO_PHOTO_ASSETS.photoboothToast, DEMO_PHOTO_ASSETS.corporateGala, DEMO_PHOTO_ASSETS.studioCouple],
-      stripCaption: "Maya & Paolo \xB7 12.01.26"
-    },
-    {
-      id: "m-pb-5",
-      galleryId: "gal-maya-photobooth",
-      filename: "Strip_005_2x6_MayaPaolo.jpg",
-      mimeType: "image/jpeg",
-      width: 600,
-      height: 1800,
-      sizeBytes: 187e4,
-      collectionId: "col-pb-2",
-      sortOrder: 4,
-      hidden: false,
-      isPhotostrip: true,
-      takenAt: "2026-12-01T20:10:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
-      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape,
-      stripFrames: [DEMO_PHOTO_ASSETS.debutTablescape, DEMO_PHOTO_ASSETS.photoboothToast, DEMO_PHOTO_ASSETS.weddingFloral],
-      stripCaption: "Maya & Paolo \xB7 12.01.26"
-    },
-    {
-      id: "m-pb-6",
-      galleryId: "gal-maya-photobooth",
-      filename: "Strip_006_2x6_MayaPaolo.jpg",
-      mimeType: "image/jpeg",
-      width: 600,
-      height: 1800,
-      sizeBytes: 185e4,
-      collectionId: "col-pb-2",
-      sortOrder: 5,
-      hidden: false,
-      isPhotostrip: true,
-      takenAt: "2026-12-01T20:38:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingHero,
-      stripFrames: [DEMO_PHOTO_ASSETS.weddingHero, DEMO_PHOTO_ASSETS.photoboothToast, DEMO_PHOTO_ASSETS.studioCouple],
-      stripCaption: "Maya & Paolo \xB7 12.01.26"
-    },
-    // Draft Studio Session (4 photos)
-    {
-      id: "m-stu-1",
-      galleryId: "gal-camille-studio",
-      filename: "PDC_Studio_001_PlasterBench.jpg",
-      mimeType: "image/jpeg",
-      width: 1200,
-      height: 1600,
-      sizeBytes: 278e4,
-      collectionId: "col-stu-1",
-      sortOrder: 0,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-12-02T10:15:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
-      previewUrl: DEMO_PHOTO_ASSETS.studioCouple
-    },
-    {
-      id: "m-stu-2",
-      galleryId: "gal-camille-studio",
-      filename: "PDC_Studio_009_Archway.jpg",
-      mimeType: "image/jpeg",
-      width: 1200,
-      height: 1600,
-      sizeBytes: 262e4,
-      collectionId: "col-stu-1",
-      sortOrder: 1,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-12-02T10:32:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
-    },
-    {
-      id: "m-stu-3",
-      galleryId: "gal-camille-studio",
-      filename: "PDC_Studio_017_GardenWalk.jpg",
-      mimeType: "image/jpeg",
-      width: 1920,
-      height: 1080,
-      sizeBytes: 315e4,
-      collectionId: "col-stu-1",
-      sortOrder: 2,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-12-02T11:04:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
-      previewUrl: DEMO_PHOTO_ASSETS.weddingHero
-    },
-    {
-      id: "m-stu-4",
-      galleryId: "gal-camille-studio",
-      filename: "PDC_Studio_025_Details.jpg",
-      mimeType: "image/jpeg",
-      width: 1600,
-      height: 1200,
-      sizeBytes: 248e4,
-      collectionId: "col-stu-1",
-      sortOrder: 3,
-      hidden: false,
-      isPhotostrip: false,
-      takenAt: "2026-12-02T11:28:00Z",
-      thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
-      previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
-    }
-  ];
-  const favorites = [
-    {
-      id: "fav-demo-1",
-      galleryId: "gal-cebu-wedding",
-      galleryName: "Isabella & Mateo \u2014 Garden Wedding",
-      sessionKey: "guest-isabella-01",
-      guestName: "Isabella Reyes",
-      guestEmail: "isabella.reyes@example.ph",
-      note: "Would love 8x10 fine art matte prints of these three for our parents!",
-      mediaIds: ["m-wed-1", "m-wed-2", "m-wed-4"],
-      filenames: [
-        "PDC_Wedding_001_GoldenWalk.jpg",
-        "PDC_Wedding_014_LimestoneArch.jpg",
-        "PDC_Wedding_042_StudioBench.jpg"
-      ],
-      isPrintInquiry: true,
-      createdAt: addDaysIso(-3)
-    },
-    {
-      id: "fav-demo-2",
-      galleryId: "gal-chloe-debut",
-      galleryName: "Chloe\u2019s 18th at Montebello Pavilion",
-      sessionKey: "guest-chloe-02",
-      guestName: "Tita Marisol Lim",
-      guestEmail: "",
-      note: "Album shortlist for linen coffee-table book.",
-      mediaIds: ["m-deb-1", "m-deb-2"],
-      filenames: ["PDC_Debut_001_PavilionTable.jpg", "PDC_Debut_012_ArchPortrait.jpg"],
-      isPrintInquiry: true,
-      createdAt: addDaysIso(-1)
-    }
-  ];
-  return {
-    settings,
-    galleries,
-    collections,
-    media,
-    favorites,
-    analytics: buildDemoAnalytics(),
-    users: [],
-    memberships: [],
-    invitations: [],
-    pendingEmailAssignments: []
-  };
-}
-var STORE_DATA_FILE = process.env.VERCEL ? path2.join("/tmp", "papergallery-data.json") : path2.resolve(process.cwd(), ".papergallery-data.json");
-var REDIS_STATE_KEY = "papergallery:studio_state:v1";
-function getRemoteKvConfig() {
-  const upstashUrl = (process.env.UPSTASH_REDIS_REST_URL || "").trim().replace(/\/+$/, "");
-  const upstashToken = (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim();
-  if (upstashUrl && upstashToken) {
-    return { url: upstashUrl, token: upstashToken, provider: "Upstash Redis" };
-  }
-  const kvUrl = (process.env.KV_REST_API_URL || "").trim().replace(/\/+$/, "");
-  const kvToken = (process.env.KV_REST_API_TOKEN || "").trim();
-  if (kvUrl && kvToken) {
-    return { url: kvUrl, token: kvToken, provider: "Vercel KV / Upstash" };
-  }
-  for (const [key, rawVal] of Object.entries(process.env)) {
-    const val = (rawVal || "").trim().replace(/\/+$/, "");
-    if (!val || !val.startsWith("https://")) continue;
-    if (key.endsWith("_REST_API_URL")) {
-      const tokenKey = key.replace(/_REST_API_URL$/, "_REST_API_TOKEN");
-      const token = (process.env[tokenKey] || "").trim();
-      if (token) {
-        return { url: val, token, provider: "Vercel Upstash Redis" };
-      }
-    }
-    if (key.endsWith("_REDIS_REST_URL")) {
-      const tokenKey = key.replace(/_REDIS_REST_URL$/, "_REDIS_REST_TOKEN");
-      const token = (process.env[tokenKey] || "").trim();
-      if (token) {
-        return { url: val, token, provider: "Upstash Redis" };
-      }
-    }
-  }
-  return null;
-}
-function hydrateMediaUrls(item) {
-  if (!item.driveFileId) return item;
-  const encodedId = encodeURIComponent(item.driveFileId);
-  return {
-    ...item,
-    thumbUrl: item.thumbUrl || `/api/admin/drive-media/${encodedId}/thumb`,
-    previewUrl: item.previewUrl || `/api/admin/drive-media/${encodedId}/preview`
-  };
-}
-function hydrateLoadedState(parsed, fallback) {
-  if (!Array.isArray(parsed.galleries) || !Array.isArray(parsed.media)) {
-    return null;
-  }
-  const demoCorporate = fallback.galleries.find((g) => g.id === "gal-ayala-gala");
-  const hydratedGalleries = parsed.galleries.map((g) => {
-    const copy = { ...g };
-    if (copy.id === "gal-ayala-gala" && !copy.passwordHash && demoCorporate?.passwordHash) {
-      copy.passwordHash = demoCorporate.passwordHash;
-    }
-    return copy;
-  });
-  const mergedSettings = {
-    ...fallback.settings,
-    ...parsed.settings || {},
-    publicBaseUrl: normalizePublicBaseUrl(
-      parsed.settings?.publicBaseUrl || process.env.PUBLIC_BASE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "")
-    )
-  };
-  return {
-    settings: mergedSettings,
-    galleries: hydratedGalleries,
-    collections: Array.isArray(parsed.collections) ? parsed.collections : [],
-    media: parsed.media.map(hydrateMediaUrls),
-    favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
-    analytics: Array.isArray(parsed.analytics) ? parsed.analytics : fallback.analytics,
-    users: Array.isArray(parsed.users) ? parsed.users : [],
-    memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
-    invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
-    pendingEmailAssignments: Array.isArray(parsed.pendingEmailAssignments) ? parsed.pendingEmailAssignments : []
-  };
-}
-var GalleryServerStore = class {
-  constructor(dataFilePath = STORE_DATA_FILE) {
-    this.remoteHydratedAt = 0;
-    this.inFlightHydration = null;
-    this.pendingRemoteWrite = null;
-    this.lastRemoteError = null;
-    this.dataFilePath = dataFilePath;
-    this.state = this.loadLocalFileOrInitial();
-  }
-  createSeedState() {
-    if (process.env.START_EMPTY === "true") {
-      return {
-        settings: makeInitialSettings(),
-        galleries: [],
-        collections: [],
-        media: [],
-        favorites: [],
-        analytics: [],
-        users: [],
-        memberships: [],
-        invitations: [],
-        pendingEmailAssignments: []
-      };
-    }
-    return createInitialStore();
-  }
-  loadLocalFileOrInitial() {
-    const fallback = this.createSeedState();
-    try {
-      if (fs.existsSync(this.dataFilePath)) {
-        const raw = fs.readFileSync(this.dataFilePath, "utf8");
-        const parsed = JSON.parse(raw);
-        const hydrated = hydrateLoadedState(parsed, fallback);
-        if (hydrated) return hydrated;
-      }
-    } catch {
-    }
-    return fallback;
-  }
-  getPersistenceStatus() {
-    const kv = getRemoteKvConfig();
-    if (kv) {
-      return {
-        mode: "redis",
-        persistent: true,
-        provider: kv.provider,
-        lastError: this.lastRemoteError
-      };
-    }
-    if (process.env.VERCEL) {
-      return {
-        mode: "ephemeral_tmp",
-        persistent: false,
-        provider: "Vercel temporary memory (connect Upstash Redis for permanent storage)",
-        lastError: null
-      };
-    }
-    return {
-      mode: "local_file",
-      persistent: true,
-      provider: "Local disk storage",
-      lastError: null
-    };
-  }
-  /**
-   * Loads the latest persisted state from Upstash Redis / Vercel KV when configured.
-   * Deduplicates concurrent reads so bursts of image requests fire only 1 Redis call.
-   */
-  async ensureHydrated(force = false) {
-    const kv = getRemoteKvConfig();
-    if (!kv) return;
-    const now = Date.now();
-    if (!force && this.remoteHydratedAt > 0 && now - this.remoteHydratedAt < 15e3) {
-      return;
-    }
-    if (this.inFlightHydration) {
-      await this.inFlightHydration;
-      if (!force) return;
-    }
-    const task = (async () => {
-      try {
-        const res = await fetch(`${kv.url}/get/${encodeURIComponent(REDIS_STATE_KEY)}`, {
-          headers: { Authorization: `Bearer ${kv.token}` },
-          cache: "no-store"
-        });
-        if (!res.ok) {
-          this.lastRemoteError = `Remote storage read failed (${res.status})`;
-          return;
-        }
-        const body = await res.json();
-        if (typeof body.result === "string" && body.result.length > 2) {
-          const parsed = JSON.parse(body.result);
-          const hydrated = hydrateLoadedState(parsed, this.createSeedState());
-          if (hydrated) {
-            this.state = hydrated;
-          }
-        } else if (this.remoteHydratedAt === 0) {
-          await this.writeRemoteState(kv);
-        }
-        this.remoteHydratedAt = Date.now();
-        this.lastRemoteError = null;
-      } catch (err) {
-        this.lastRemoteError = err instanceof Error ? err.message : "Unable to reach remote storage.";
-      }
-    })().finally(() => {
-      if (this.inFlightHydration === task) {
-        this.inFlightHydration = null;
-      }
-    });
-    this.inFlightHydration = task;
-    await task;
-  }
-  async writeRemoteState(kv) {
-    try {
-      const res = await fetch(kv.url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${kv.token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(["SET", REDIS_STATE_KEY, JSON.stringify(this.state)])
-      });
-      if (!res.ok) {
-        this.lastRemoteError = `Remote storage write failed (${res.status})`;
-      } else {
-        this.remoteHydratedAt = Date.now();
-        this.lastRemoteError = null;
-      }
-    } catch (err) {
-      this.lastRemoteError = err instanceof Error ? err.message : "Unable to save to remote storage.";
-    }
-  }
-  persistState() {
-    try {
-      const tmpPath = `${this.dataFilePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
-      fs.renameSync(tmpPath, this.dataFilePath);
-    } catch {
-    }
-    const kv = getRemoteKvConfig();
-    if (kv) {
-      const prev = this.pendingRemoteWrite || Promise.resolve();
-      const next = prev.catch(() => void 0).then(() => this.writeRemoteState(kv));
-      this.pendingRemoteWrite = next;
-    }
-  }
-  /**
-   * Awaits any in-flight remote persistence write so Vercel Serverless functions
-   * never terminate before gallery creations/deletions are durably stored.
-   */
-  async flushPersistence() {
-    const current = this.pendingRemoteWrite;
-    if (current) {
-      try {
-        await current;
-      } finally {
-        if (this.pendingRemoteWrite === current) {
-          this.pendingRemoteWrite = null;
-        }
-      }
-    }
-  }
-  getPublicSiteInfo() {
-    const s = this.state.settings;
-    return {
-      businessName: s.businessName || "Paper Dreams Cebu",
-      logoText: s.logoText || "PaperGallery",
-      contactEmail: s.contactEmail || "hello@paperdreamscebu.com",
-      websiteUrl: s.websiteUrl || "",
-      facebookUrl: s.facebookUrl || "",
-      messengerUrl: s.messengerUrl || "",
-      footerMessage: s.footerMessage || "Beautiful moments, captured by Paper Dreams Cebu."
-    };
-  }
-  appendAdminToken(url, adminMediaToken) {
-    if (!adminMediaToken || !url.startsWith("/api/admin/drive-media/")) return url;
-    const sep = url.includes("?") ? "&" : "?";
-    return `${url}${sep}at=${encodeURIComponent(adminMediaToken)}`;
-  }
-  getAdminBootstrap(adminMediaToken) {
-    return {
-      settings: this.state.settings,
-      galleries: this.state.galleries.map((g) => this.stripInternalGallery(g)),
-      collections: this.state.collections,
-      media: this.state.media.map((raw) => {
-        const hydrated = hydrateMediaUrls(raw);
-        if (!adminMediaToken || !hydrated.driveFileId) return hydrated;
-        return {
-          ...hydrated,
-          thumbUrl: this.appendAdminToken(hydrated.thumbUrl, adminMediaToken),
-          previewUrl: this.appendAdminToken(hydrated.previewUrl, adminMediaToken)
-        };
-      }),
-      favorites: this.state.favorites,
-      analytics: this.state.analytics,
-      persistence: this.getPersistenceStatus()
-    };
-  }
-  // ---------------------------------------------------------------------------
-  // User Profiles, Role Resolution, Memberships, Email Assignments & Invitations
-  // ---------------------------------------------------------------------------
-  getUserByUid(uid) {
-    return this.state.users.find((u) => u.uid === uid);
-  }
-  getUserByNormalizedEmail(email) {
-    const normalized = normalizeEmail(email);
-    if (!normalized) return void 0;
-    return this.state.users.find((u) => u.normalizedEmail === normalized);
-  }
-  syncAuthenticatedUser(claims, fullNameOverride) {
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const normalized = normalizeEmail(claims.email);
-    const existing = this.getUserByUid(claims.uid);
-    const resolvedRole = isAdminEmail(claims.email) ? "admin" : existing?.role === "admin" ? "admin" : "client";
-    const cleanOverride = typeof fullNameOverride === "string" && fullNameOverride.trim().length > 0 ? fullNameOverride.trim().slice(0, 120) : "";
-    let profile;
-    if (existing) {
-      existing.email = claims.email || existing.email;
-      existing.normalizedEmail = normalized || existing.normalizedEmail;
-      existing.emailVerified = Boolean(claims.emailVerified);
-      existing.role = resolvedRole;
-      if (cleanOverride) {
-        existing.fullName = cleanOverride;
-      } else if (!existing.fullName && claims.fullName) {
-        existing.fullName = claims.fullName.slice(0, 120);
-      }
-      existing.lastLoginAt = now;
-      existing.updatedAt = now;
-      profile = existing;
-    } else {
-      profile = {
-        uid: claims.uid,
-        fullName: cleanOverride || claims.fullName || normalized.split("@")[0] || "Client",
-        email: claims.email,
-        normalizedEmail: normalized,
-        role: resolvedRole,
-        status: "active",
-        emailVerified: Boolean(claims.emailVerified),
-        createdAt: now,
-        updatedAt: now,
-        lastLoginAt: now
-      };
-      this.state.users.unshift(profile);
-    }
-    let claimedCount = 0;
-    if (profile.status === "active" && profile.emailVerified && profile.normalizedEmail) {
-      claimedCount = this.claimPendingEmailAssignmentsForUser(profile);
-    }
-    this.persistState();
-    return { profile: { ...profile }, claimedCount };
-  }
-  claimPendingEmailAssignmentsForUser(user) {
-    if (!user.emailVerified || user.status !== "active" || !user.normalizedEmail) return 0;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    let claimed = 0;
-    for (const assignment of this.state.pendingEmailAssignments) {
-      if (assignment.status !== "pending") continue;
-      if (assignment.normalizedEmail !== user.normalizedEmail) continue;
-      if (assignment.expiresAt && isGalleryExpired(assignment.expiresAt)) {
-        assignment.status = "expired";
-        continue;
-      }
-      const gallery = this.findGalleryById(assignment.galleryId);
-      if (!gallery) {
-        assignment.status = "revoked";
-        continue;
-      }
-      this.upsertActiveMembership({
-        galleryId: assignment.galleryId,
-        userId: user.uid,
-        accessSource: "email_invite",
-        grantedBy: assignment.createdBy,
-        expiresAt: assignment.expiresAt
-      });
-      assignment.status = "claimed";
-      assignment.claimedAt = now;
-      assignment.claimedByUid = user.uid;
-      claimed += 1;
-    }
-    return claimed;
-  }
-  upsertActiveMembership(input) {
-    const id = `${input.galleryId}__${input.userId}`;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const existing = this.state.memberships.find(
-      (m) => m.id === id || m.galleryId === input.galleryId && m.userId === input.userId
-    );
-    if (existing) {
-      existing.id = id;
-      existing.status = "active";
-      existing.accessSource = input.accessSource;
-      existing.invitationId = input.invitationId ?? existing.invitationId;
-      existing.grantedBy = input.grantedBy;
-      existing.grantedAt = now;
-      existing.revokedAt = void 0;
-      existing.expiresAt = input.expiresAt;
-      return existing;
-    }
-    const created = {
-      id,
-      galleryId: input.galleryId,
-      userId: input.userId,
-      status: "active",
-      accessSource: input.accessSource,
-      invitationId: input.invitationId,
-      grantedBy: input.grantedBy,
-      grantedAt: now,
-      expiresAt: input.expiresAt
-    };
-    this.state.memberships.unshift(created);
-    return created;
-  }
-  updateUserFullName(uid, fullName) {
-    const user = this.getUserByUid(uid);
-    if (!user) return null;
-    const cleaned = fullName.trim().slice(0, 120);
-    if (!cleaned) return null;
-    user.fullName = cleaned;
-    user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    this.persistState();
-    return { ...user };
-  }
-  setUserAccountStatus(uid, status) {
-    const user = this.getUserByUid(uid);
-    if (!user) return null;
-    if (user.role === "admin" && isAdminEmail(user.email) && status === "disabled") {
-      return null;
-    }
-    user.status = status;
-    user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    this.persistState();
-    return { ...user };
-  }
-  isMembershipActive(membership) {
-    if (membership.status !== "active") return false;
-    if (membership.expiresAt && isGalleryExpired(membership.expiresAt)) return false;
-    return true;
-  }
-  canUserAccessGallery(user, gallery) {
-    if (!user || user.status !== "active") return false;
-    if (user.role === "admin") return true;
-    const membership = this.state.memberships.find(
-      (m) => m.galleryId === gallery.id && m.userId === user.uid
-    );
-    return Boolean(membership && this.isMembershipActive(membership));
-  }
-  listAuthorizedGalleriesForUser(user, buildCoverToken) {
-    if (user.status !== "active") return [];
-    const activeMemberships = this.state.memberships.filter(
-      (m) => m.userId === user.uid && this.isMembershipActive(m)
-    );
-    const summaries = [];
-    for (const membership of activeMemberships) {
-      const gallery = this.findGalleryById(membership.galleryId);
-      if (!gallery) continue;
-      if (gallery.status === "draft" || gallery.status === "archived") continue;
-      const expired = gallery.status === "expired" || isGalleryExpired(gallery.expiresAt);
-      const availabilityStatus = !gallery.publishedConfig ? "unavailable" : expired ? "expired" : "available";
-      const coverToken = buildCoverToken(gallery);
-      summaries.push({
-        id: gallery.id,
-        slug: gallery.slug,
-        eventName: gallery.eventName,
-        eventDate: gallery.eventDate,
-        category: gallery.category,
-        photoCount: gallery.photoCount,
-        expiresAt: gallery.expiresAt,
-        availabilityStatus,
-        accessMode: gallery.accessMode,
-        coverUrl: `/api/client/galleries/${encodeURIComponent(gallery.id)}/cover?mt=${encodeURIComponent(coverToken)}`,
-        membershipGrantedAt: membership.grantedAt,
-        membershipExpiresAt: membership.expiresAt
-      });
-    }
-    return summaries.sort((a, b) => b.membershipGrantedAt.localeCompare(a.membershipGrantedAt));
-  }
-  grantGalleryAccess(input) {
-    const gallery = this.findGalleryById(input.galleryId);
-    if (!gallery) {
-      return { ok: false, error: "Gallery not found." };
-    }
-    if (input.userId) {
-      const user = this.getUserByUid(input.userId);
-      if (!user) return { ok: false, error: "Client account not found." };
-      const membership = this.upsertActiveMembership({
-        galleryId: gallery.id,
-        userId: user.uid,
-        accessSource: "admin_grant",
-        grantedBy: input.grantedBy,
-        expiresAt: input.expiresAt || void 0
-      });
-      this.persistState();
-      return { ok: true, kind: "membership", membership: { ...membership }, user: { ...user } };
-    }
-    const normalized = normalizeEmail(input.email || "");
-    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
-      return { ok: false, error: "Please enter a valid client email address." };
-    }
-    const existingUser = this.getUserByNormalizedEmail(normalized);
-    if (existingUser && existingUser.emailVerified) {
-      const membership = this.upsertActiveMembership({
-        galleryId: gallery.id,
-        userId: existingUser.uid,
-        accessSource: "admin_grant",
-        grantedBy: input.grantedBy,
-        expiresAt: input.expiresAt || void 0
-      });
-      this.persistState();
-      return {
-        ok: true,
-        kind: "membership",
-        membership: { ...membership },
-        user: { ...existingUser }
-      };
-    }
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const existingPending = this.state.pendingEmailAssignments.find(
-      (p) => p.galleryId === gallery.id && p.normalizedEmail === normalized && p.status === "pending"
-    );
-    if (existingPending) {
-      existingPending.expiresAt = input.expiresAt || existingPending.expiresAt;
-      existingPending.createdBy = input.grantedBy;
-      this.persistState();
-      return { ok: true, kind: "pending_assignment", assignment: { ...existingPending } };
-    }
-    const assignment = {
-      id: `pa-${crypto3.randomBytes(5).toString("hex")}`,
-      galleryId: gallery.id,
-      normalizedEmail: normalized,
-      status: "pending",
-      createdBy: input.grantedBy,
-      createdAt: now,
-      expiresAt: input.expiresAt || void 0
-    };
-    this.state.pendingEmailAssignments.unshift(assignment);
-    this.persistState();
-    return { ok: true, kind: "pending_assignment", assignment: { ...assignment } };
-  }
-  revokeGalleryMembership(galleryId, userId) {
-    const target = this.state.memberships.find(
-      (m) => m.galleryId === galleryId && m.userId === userId && m.status === "active"
-    );
-    if (!target) return false;
-    target.status = "revoked";
-    target.revokedAt = (/* @__PURE__ */ new Date()).toISOString();
-    this.persistState();
-    return true;
-  }
-  revokePendingAssignment(assignmentId) {
-    const target = this.state.pendingEmailAssignments.find((p) => p.id === assignmentId);
-    if (!target || target.status === "revoked") return false;
-    target.status = "revoked";
-    this.persistState();
-    return true;
-  }
-  toInvitationSummary(inv) {
-    const effectiveStatus = inv.status === "active" && inv.expiresAt && isGalleryExpired(inv.expiresAt) ? "expired" : inv.status;
-    return {
-      id: inv.id,
-      galleryId: inv.galleryId,
-      label: inv.label,
-      invitationType: inv.invitationType,
-      restrictedEmail: inv.restrictedEmail,
-      expiresAt: inv.expiresAt,
-      maxRedemptions: inv.maxRedemptions,
-      redemptionCount: inv.redemptionCount,
-      status: effectiveStatus,
-      codePreview: inv.codePreview,
-      createdBy: inv.createdBy,
-      createdAt: inv.createdAt,
-      revokedAt: inv.revokedAt
-    };
-  }
-  createGalleryInvitation(input) {
-    const gallery = this.findGalleryById(input.galleryId);
-    if (!gallery) return null;
-    const token = generateInvitationToken();
-    const accessCode = generateAccessCode();
-    const normalizedCode = normalizeAccessCode(accessCode);
-    const codeParts = accessCode.split("-");
-    const codePreview = `${codeParts[0]}-\u2022\u2022\u2022\u2022-${codeParts[2]}`;
-    const maxRedemptions = input.invitationType === "single_use" ? 1 : Math.max(2, Math.min(5e3, Number(input.maxRedemptions) || 250));
-    const restrictedEmail = input.restrictedEmail ? normalizeEmail(input.restrictedEmail) : void 0;
-    const inv = {
-      id: `inv-${crypto3.randomBytes(5).toString("hex")}`,
-      galleryId: gallery.id,
-      label: input.label?.trim().slice(0, 100) || void 0,
-      invitationType: input.invitationType,
-      tokenHash: sha256Hex(token),
-      codeHash: sha256Hex(normalizedCode),
-      codePreview,
-      restrictedEmail: restrictedEmail || void 0,
-      expiresAt: input.expiresAt || void 0,
-      maxRedemptions,
-      redemptionCount: 0,
-      status: "active",
-      createdBy: input.createdBy,
-      createdAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    this.state.invitations.unshift(inv);
-    this.persistState();
-    return {
-      invitation: this.toInvitationSummary(inv),
-      token,
-      accessCode,
-      invitePath: `/invite/${token}`
-    };
-  }
-  findInvitationByTokenOrCode(rawInput) {
-    const trimmed = String(rawInput || "").trim();
-    if (!trimmed) return null;
-    const tokenHash = sha256Hex(trimmed);
-    const byToken = this.state.invitations.find((inv) => inv.tokenHash === tokenHash);
-    if (byToken) return { invitation: byToken, matchedBy: "token" };
-    const normalizedCode = normalizeAccessCode(trimmed);
-    if (normalizedCode.length >= 8) {
-      const codeHash = sha256Hex(normalizedCode);
-      const byCode = this.state.invitations.find((inv) => inv.codeHash === codeHash);
-      if (byCode) return { invitation: byCode, matchedBy: "code" };
-    }
-    return null;
-  }
-  previewInvitation(rawTokenOrCode) {
-    const found = this.findInvitationByTokenOrCode(rawTokenOrCode);
-    if (!found) {
-      return { valid: false, status: "not_found", requiresEmailMatch: false };
-    }
-    const inv = found.invitation;
-    if (inv.status === "revoked") {
-      return { valid: false, status: "revoked", requiresEmailMatch: false };
-    }
-    if (inv.expiresAt && isGalleryExpired(inv.expiresAt)) {
-      return { valid: false, status: "expired", requiresEmailMatch: false };
-    }
-    if (inv.status === "exhausted" || inv.redemptionCount >= inv.maxRedemptions) {
-      return { valid: false, status: "exhausted", requiresEmailMatch: false };
-    }
-    return {
-      valid: true,
-      status: "active",
-      requiresEmailMatch: Boolean(inv.restrictedEmail)
-    };
-  }
-  redeemInvitation(user, rawTokenOrCode) {
-    if (user.status !== "active") {
-      return {
-        ok: false,
-        code: "account_disabled",
-        message: "This account is currently disabled. Please contact Paper Dreams Cebu."
-      };
-    }
-    const found = this.findInvitationByTokenOrCode(rawTokenOrCode);
-    if (!found) {
-      return {
-        ok: false,
-        code: "not_found",
-        message: "This invitation link or access code is not valid."
-      };
-    }
-    const { invitation: inv, matchedBy } = found;
-    if (inv.status === "revoked") {
-      return {
-        ok: false,
-        code: "revoked",
-        message: "This gallery invitation is no longer active."
-      };
-    }
-    if (inv.expiresAt && isGalleryExpired(inv.expiresAt)) {
-      inv.status = "expired";
-      this.persistState();
-      return {
-        ok: false,
-        code: "expired",
-        message: "This gallery invitation has expired. Please request a fresh invitation from Paper Dreams Cebu."
-      };
-    }
-    const gallery = this.findGalleryById(inv.galleryId);
-    if (!gallery || gallery.status === "archived") {
-      return {
-        ok: false,
-        code: "gallery_unavailable",
-        message: "The gallery associated with this invitation is not currently available."
-      };
-    }
-    if (inv.restrictedEmail) {
-      if (!user.emailVerified) {
-        return {
-          ok: false,
-          code: "email_verification_required",
-          message: "Please verify your email address before redeeming this invitation."
-        };
-      }
-      if (user.normalizedEmail !== inv.restrictedEmail) {
-        return {
-          ok: false,
-          code: "email_mismatch",
-          message: "This invitation is reserved for a different email address."
-        };
-      }
-    }
-    const existingMembership = this.state.memberships.find(
-      (m) => m.galleryId === gallery.id && m.userId === user.uid && this.isMembershipActive(m)
-    );
-    if (existingMembership) {
-      return {
-        ok: true,
-        alreadyMember: true,
-        gallerySlug: gallery.slug,
-        galleryId: gallery.id,
-        eventName: gallery.eventName
-      };
-    }
-    if (inv.status === "exhausted" || inv.redemptionCount >= inv.maxRedemptions) {
-      inv.status = "exhausted";
-      this.persistState();
-      return {
-        ok: false,
-        code: "exhausted",
-        message: "This gallery invitation has reached its redemption limit."
-      };
-    }
-    inv.redemptionCount += 1;
-    if (inv.redemptionCount >= inv.maxRedemptions) {
-      inv.status = "exhausted";
-    }
-    this.upsertActiveMembership({
-      galleryId: gallery.id,
-      userId: user.uid,
-      accessSource: matchedBy === "code" ? "invite_code" : "invite_link",
-      invitationId: inv.id,
-      grantedBy: inv.createdBy
-    });
-    this.persistState();
-    return {
-      ok: true,
-      alreadyMember: false,
-      gallerySlug: gallery.slug,
-      galleryId: gallery.id,
-      eventName: gallery.eventName
-    };
-  }
-  revokeInvitation(invitationId) {
-    const inv = this.state.invitations.find((item) => item.id === invitationId);
-    if (!inv) return false;
-    inv.status = "revoked";
-    inv.revokedAt = (/* @__PURE__ */ new Date()).toISOString();
-    this.persistState();
-    return true;
-  }
-  revokeMembershipsByInvitation(invitationId) {
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    let count = 0;
-    for (const membership of this.state.memberships) {
-      if (membership.invitationId === invitationId && membership.status === "active") {
-        membership.status = "revoked";
-        membership.revokedAt = now;
-        count += 1;
-      }
-    }
-    if (count > 0) this.persistState();
-    return count;
-  }
-  getGalleryAccessDetails(galleryId) {
-    const gallery = this.findGalleryById(galleryId);
-    if (!gallery) return null;
-    const memberships = this.state.memberships.filter((m) => m.galleryId === galleryId).map((m) => ({
-      ...m,
-      user: this.getUserByUid(m.userId) || null
-    }));
-    const pendingAssignments = this.state.pendingEmailAssignments.filter((p) => p.galleryId === galleryId).map((p) => ({ ...p }));
-    const invitations = this.state.invitations.filter((inv) => inv.galleryId === galleryId).map((inv) => this.toInvitationSummary(inv));
-    return { memberships, pendingAssignments, invitations };
-  }
-  listClientsWithAccess() {
-    const galleryMap = new Map(this.state.galleries.map((g) => [g.id, g]));
-    const users = this.state.users.map((u) => {
-      const userMemberships = this.state.memberships.filter((m) => m.userId === u.uid).map((m) => {
-        const g = galleryMap.get(m.galleryId);
-        return {
-          galleryId: m.galleryId,
-          slug: g?.slug || "",
-          eventName: g?.eventName || "Deleted gallery",
-          membershipStatus: m.status,
-          accessSource: m.accessSource,
-          grantedAt: m.grantedAt
-        };
-      });
-      return {
-        ...u,
-        galleries: userMemberships
-      };
-    });
-    const pendingAssignments = this.state.pendingEmailAssignments.map((p) => {
-      const g = galleryMap.get(p.galleryId);
-      return {
-        ...p,
-        galleryName: g?.eventName || "Unknown gallery",
-        gallerySlug: g?.slug || ""
-      };
-    });
-    const invitations = this.state.invitations.map((inv) => {
-      const g = galleryMap.get(inv.galleryId);
-      return {
-        ...this.toInvitationSummary(inv),
-        galleryName: g?.eventName || "Unknown gallery",
-        gallerySlug: g?.slug || ""
-      };
-    });
-    return { users, pendingAssignments, invitations };
-  }
-  stripInternalGallery(g) {
-    const { passwordHash: _omitted, ...publicAdminRecord } = g;
-    return publicAdminRecord;
-  }
-  findGalleryBySlug(slug) {
-    return this.state.galleries.find((g) => g.slug.toLowerCase() === slug.toLowerCase());
-  }
-  findGalleryById(id) {
-    return this.state.galleries.find((g) => g.id === id);
-  }
-  findMediaForGallery(galleryId, mediaId) {
-    return this.state.media.find((m) => m.galleryId === galleryId && m.id === mediaId && !m.hidden);
-  }
-  verifyPasswordForSlug(slug, candidatePassword) {
-    const gallery = this.findGalleryBySlug(slug);
-    if (!gallery || !gallery.passwordHash) return false;
-    return verifyGalleryPassword(candidatePassword, gallery.passwordHash);
-  }
-  findCoverMediaForGallery(gallery) {
-    const galleryMedia = this.state.media.filter((m) => m.galleryId === gallery.id && !m.hidden).sort((a, b) => a.sortOrder - b.sortOrder);
-    const coverId = gallery.publishedConfig?.coverMediaId || gallery.draftConfig.coverMediaId;
-    return galleryMedia.find((m) => m.id === coverId) || galleryMedia[0];
-  }
-  buildPublicGalleryResponse(slug, hasValidSession, maxZipFiles, maxZipMb, options) {
-    const gallery = this.findGalleryBySlug(slug);
-    if (!gallery || gallery.status === "draft" || gallery.status === "archived" || !gallery.publishedConfig) {
-      return {
-        state: "unavailable",
-        message: "This gallery is not currently published or has been archived."
-      };
-    }
-    if (gallery.status === "expired" || isGalleryExpired(gallery.expiresAt)) {
-      return {
-        state: "expired",
-        message: "This gallery link has expired. Contact Paper Dreams Cebu to request an extension."
-      };
-    }
-    const config = gallery.publishedConfig;
-    const galleryMedia = this.state.media.filter((m) => m.galleryId === gallery.id && !m.hidden).sort((a, b) => a.sortOrder - b.sortOrder);
-    const mtParam = `mt=${encodeURIComponent(options.mediaToken)}`;
-    if (gallery.accessMode === "password" && !hasValidSession) {
-      const lockedCoverUrl = `/api/public/galleries/${encodeURIComponent(gallery.slug)}/cover?${mtParam}`;
-      return {
-        state: "locked",
-        lockedPreview: {
-          slug: gallery.slug,
-          eventName: gallery.eventName,
-          eventDate: gallery.eventDate,
-          coverUrl: lockedCoverUrl,
-          businessName: config.businessName || this.state.settings.businessName,
-          theme: config.theme,
-          backgroundColor: config.backgroundColor,
-          accentColor: config.accentColor,
-          footerMessage: config.footerMessage || this.state.settings.footerMessage
-        }
-      };
-    }
-    gallery.visitsCount += 1;
-    this.bumpTodayAnalytics("visits", 1);
-    const galleryCollections = this.state.collections.filter((c) => c.galleryId === gallery.id).sort((a, b) => a.sortOrder - b.sortOrder).map((c) => ({ id: c.id, name: c.name, sortOrder: c.sortOrder }));
-    const queryParts = [mtParam];
-    if (gallery.accessMode === "password" && options.sessionToken) {
-      queryParts.push(`st=${encodeURIComponent(options.sessionToken)}`);
-    }
-    const mediaQuery = `?${queryParts.join("&")}`;
-    return {
-      state: "ready",
-      gallery: {
-        slug: gallery.slug,
-        eventName: gallery.eventName,
-        clientName: gallery.clientName,
-        eventDate: gallery.eventDate,
-        category: gallery.category,
-        description: gallery.description,
-        allowIndividualDownload: gallery.allowIndividualDownload,
-        allowBulkDownload: gallery.allowBulkDownload,
-        expiresAt: gallery.expiresAt,
-        config,
-        collections: galleryCollections,
-        media: galleryMedia.map((m) => {
-          const proxyThumb = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/thumb${mediaQuery}`;
-          const proxyPreview = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/preview${mediaQuery}`;
-          const proxyDownload = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download${mediaQuery}`;
-          return {
-            id: m.id,
-            filename: m.filename,
-            mimeType: m.mimeType,
-            width: m.width,
-            height: m.height,
-            sizeBytes: m.sizeBytes,
-            collectionId: m.collectionId,
-            sortOrder: m.sortOrder,
-            isPhotostrip: m.isPhotostrip,
-            takenAt: m.takenAt,
-            // Authenticated private media proxy for all galleries (no unauthenticated public CDN exposure)
-            thumbUrl: proxyThumb,
-            previewUrl: proxyPreview,
-            downloadUrl: proxyDownload,
-            stripFrames: m.stripFrames,
-            stripCaption: m.stripCaption
-          };
-        }),
-        maxZipFiles,
-        maxZipMb
-      }
-    };
-  }
-  createGallery(payload) {
-    const id = `gal-${crypto3.randomBytes(5).toString("hex")}`;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const uniqueSlug = this.ensureUniqueSlug(payload.gallery.slug);
-    const hasPassword = payload.gallery.accessMode === "password" && Boolean(payload.password?.trim());
-    const passwordHash = hasPassword && payload.password ? hashGalleryPassword(payload.password.trim()) : void 0;
-    const record = {
-      ...payload.gallery,
-      id,
-      slug: uniqueSlug,
-      hasPassword,
-      passwordHash,
-      publishedConfig: payload.gallery.status === "published" ? structuredClone(payload.gallery.draftConfig) : payload.gallery.publishedConfig,
-      hasUnpublishedChanges: payload.gallery.status !== "published",
-      visitsCount: 0,
-      downloadsCount: 0,
-      favoritesCount: 0,
-      createdAt: now,
-      updatedAt: now
-    };
-    const mappedCollections = payload.collections.map((c, idx) => ({
-      ...c,
-      id: c.id || `col-${crypto3.randomBytes(4).toString("hex")}`,
-      galleryId: id,
-      sortOrder: idx,
-      createdAt: c.createdAt || now
-    }));
-    const mappedMedia = payload.media.map(
-      (m, idx) => hydrateMediaUrls({
-        ...m,
-        id: m.id || `m-${crypto3.randomBytes(4).toString("hex")}`,
-        galleryId: id,
-        sortOrder: idx
-      })
-    );
-    record.photoCount = mappedMedia.filter((m) => !m.hidden).length;
-    this.state.galleries.unshift(record);
-    this.state.collections.push(...mappedCollections);
-    this.state.media.push(...mappedMedia);
-    this.persistState();
-    return {
-      gallery: this.stripInternalGallery(record),
-      collections: mappedCollections,
-      media: mappedMedia
-    };
-  }
-  updateGallery(id, patch) {
-    const target = this.findGalleryById(id);
-    if (!target) return null;
-    if (patch.slug && patch.slug !== target.slug) {
-      target.slug = this.ensureUniqueSlug(patch.slug, id);
-    }
-    if (patch.eventName !== void 0) target.eventName = patch.eventName;
-    if (patch.clientName !== void 0) target.clientName = patch.clientName;
-    if (patch.eventDate !== void 0) target.eventDate = patch.eventDate;
-    if (patch.category !== void 0) target.category = patch.category;
-    if (patch.description !== void 0) target.description = patch.description;
-    if (patch.status !== void 0) target.status = patch.status;
-    if (patch.accessMode !== void 0) target.accessMode = patch.accessMode;
-    if (patch.allowIndividualDownload !== void 0) target.allowIndividualDownload = patch.allowIndividualDownload;
-    if (patch.allowBulkDownload !== void 0) target.allowBulkDownload = patch.allowBulkDownload;
-    if (patch.expiresAt !== void 0) target.expiresAt = patch.expiresAt;
-    if (patch.driveFolderId !== void 0) target.driveFolderId = patch.driveFolderId;
-    if (patch.driveFolderName !== void 0) target.driveFolderName = patch.driveFolderName;
-    if (patch.driveLastSyncedAt !== void 0) target.driveLastSyncedAt = patch.driveLastSyncedAt;
-    if (patch.isSampleDemo !== void 0) target.isSampleDemo = patch.isSampleDemo;
-    if (patch.newPassword && patch.newPassword.trim().length > 0) {
-      target.passwordHash = hashGalleryPassword(patch.newPassword.trim());
-      target.hasPassword = true;
-    } else if (patch.accessMode === "unlisted") {
-      target.passwordHash = void 0;
-      target.hasPassword = false;
-    }
-    if (patch.draftConfig) {
-      target.draftConfig = patch.draftConfig;
-      target.hasUnpublishedChanges = true;
-    }
-    if (patch.media) {
-      this.state.media = [
-        ...this.state.media.filter((m) => m.galleryId !== id),
-        ...patch.media.map((m, idx) => hydrateMediaUrls({ ...m, galleryId: id, sortOrder: idx }))
-      ];
-      target.photoCount = patch.media.filter((m) => !m.hidden).length;
-    }
-    if (patch.collections) {
-      this.state.collections = [
-        ...this.state.collections.filter((c) => c.galleryId !== id),
-        ...patch.collections.map((c, idx) => ({ ...c, galleryId: id, sortOrder: idx }))
-      ];
-    }
-    target.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    this.persistState();
-    return this.stripInternalGallery(target);
-  }
-  publishGalleryRevision(id) {
-    const target = this.findGalleryById(id);
-    if (!target) return null;
-    target.publishedConfig = structuredClone(target.draftConfig);
-    target.status = "published";
-    target.hasUnpublishedChanges = false;
-    target.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    this.persistState();
-    return this.stripInternalGallery(target);
-  }
-  duplicateGallery(id) {
-    const source = this.findGalleryById(id);
-    if (!source) return null;
-    const newId = `gal-${crypto3.randomBytes(5).toString("hex")}`;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const colMap = /* @__PURE__ */ new Map();
-    const newCollections = this.state.collections.filter((c) => c.galleryId === id).map((c) => {
-      const mappedId = `col-${crypto3.randomBytes(4).toString("hex")}`;
-      colMap.set(c.id, mappedId);
-      return { ...c, id: mappedId, galleryId: newId, createdAt: now };
-    });
-    const mediaMap = /* @__PURE__ */ new Map();
-    const newMedia = this.state.media.filter((m) => m.galleryId === id).map((m) => {
-      const mappedId = `m-${crypto3.randomBytes(4).toString("hex")}`;
-      mediaMap.set(m.id, mappedId);
-      return hydrateMediaUrls({
-        ...m,
-        id: mappedId,
-        galleryId: newId,
-        collectionId: colMap.get(m.collectionId) || newCollections[0]?.id || ""
-      });
-    });
-    const clonedDraft = structuredClone(source.draftConfig);
-    clonedDraft.coverMediaId = mediaMap.get(clonedDraft.coverMediaId) || newMedia[0]?.id || "";
-    const copy = {
-      ...structuredClone(source),
-      id: newId,
-      slug: this.ensureUniqueSlug(`${source.slug}-copy`),
-      eventName: `${source.eventName} (Copy)`,
-      status: "draft",
-      draftConfig: clonedDraft,
-      publishedConfig: null,
-      hasUnpublishedChanges: true,
-      visitsCount: 0,
-      downloadsCount: 0,
-      favoritesCount: 0,
-      createdAt: now,
-      updatedAt: now
-    };
-    this.state.galleries.unshift(copy);
-    this.state.collections.push(...newCollections);
-    this.state.media.push(...newMedia);
-    this.persistState();
-    return {
-      gallery: this.stripInternalGallery(copy),
-      collections: newCollections,
-      media: newMedia
-    };
-  }
-  deleteGallery(id) {
-    const before = this.state.galleries.length;
-    this.state.galleries = this.state.galleries.filter((g) => g.id !== id);
-    this.state.collections = this.state.collections.filter((c) => c.galleryId !== id);
-    this.state.media = this.state.media.filter((m) => m.galleryId !== id);
-    this.state.favorites = this.state.favorites.filter((f) => f.galleryId !== id);
-    this.state.memberships = this.state.memberships.filter((m) => m.galleryId !== id);
-    this.state.invitations = this.state.invitations.filter((inv) => inv.galleryId !== id);
-    this.state.pendingEmailAssignments = this.state.pendingEmailAssignments.filter((p) => p.galleryId !== id);
-    const deleted = this.state.galleries.length < before;
-    if (deleted) this.persistState();
-    return deleted;
-  }
-  recordFavoriteSubmission(slug, input) {
-    const gallery = this.findGalleryBySlug(slug);
-    if (!gallery) return null;
-    const validMedia = this.state.media.filter(
-      (m) => m.galleryId === gallery.id && !m.hidden && input.mediaIds.includes(m.id)
-    );
-    if (validMedia.length === 0) return null;
-    const submission = {
-      id: `fav-${crypto3.randomBytes(5).toString("hex")}`,
-      galleryId: gallery.id,
-      galleryName: gallery.eventName,
-      sessionKey: input.sessionKey.slice(0, 100),
-      guestName: (input.guestName || "").trim().slice(0, 120),
-      guestEmail: (input.guestEmail || "").trim().slice(0, 254),
-      note: (input.note || "").trim().slice(0, 600),
-      mediaIds: validMedia.map((m) => m.id),
-      filenames: validMedia.map((m) => m.filename),
-      isPrintInquiry: Boolean(input.isPrintInquiry),
-      createdAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    this.state.favorites.unshift(submission);
-    gallery.favoritesCount += validMedia.length;
-    this.bumpTodayAnalytics("favoritesCount", validMedia.length);
-    this.persistState();
-    return submission;
-  }
-  recordDownload(slug, type, count = 1) {
-    const gallery = this.findGalleryBySlug(slug);
-    if (!gallery) return;
-    gallery.downloadsCount += count;
-    this.bumpTodayAnalytics(type === "bulk" ? "bulkDownloads" : "photoDownloads", type === "bulk" ? 1 : count);
-    this.persistState();
-  }
-  updateSettings(patch) {
-    const normalizedPatch = typeof patch.publicBaseUrl === "string" ? { ...patch, publicBaseUrl: normalizePublicBaseUrl(patch.publicBaseUrl) } : patch;
-    this.state.settings = {
-      ...this.state.settings,
-      ...normalizedPatch,
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    this.persistState();
-    return this.state.settings;
-  }
-  bumpTodayAnalytics(field, delta) {
-    const todayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-    let point = this.state.analytics.find((a) => a.dateKey === todayKey);
-    if (!point) {
-      point = {
-        dateKey: todayKey,
-        visits: 0,
-        uniqueSessions: 0,
-        photoDownloads: 0,
-        bulkDownloads: 0,
-        favoritesCount: 0
-      };
-      this.state.analytics.push(point);
-    }
-    point[field] += delta;
-  }
-  ensureUniqueSlug(desired, excludeId) {
-    const base = desired.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "gallery";
-    let candidate = base;
-    let suffix = 2;
-    while (this.state.galleries.some((g) => g.slug === candidate && g.id !== excludeId)) {
-      candidate = `${base}-${suffix}`;
-      suffix += 1;
-    }
-    return candidate;
-  }
-};
-var galleryStore = new GalleryServerStore();
-
 // server/firebaseAuth.ts
 import crypto4 from "node:crypto";
 import fs2 from "node:fs";
@@ -2925,178 +3267,157 @@ async function verifyFirebaseIdToken(token) {
 }
 
 // server/apiApp.ts
-async function createZipArchive() {
-  const mod = await import("archiver");
-  const factory = typeof mod === "function" ? mod : mod.default;
-  if (typeof factory !== "function") {
-    throw new Error("ZIP archiver library is unavailable.");
-  }
-  return factory("zip", { store: true });
-}
-var MAX_ZIP_FILES = Math.max(1, Number(process.env.DRIVE_MAX_ZIP_FILES) || 50);
-var MAX_ZIP_MB = Math.max(10, Number(process.env.DRIVE_MAX_ZIP_MB) || 250);
-var ASSETS_IMAGES_DIR = path4.resolve(process.cwd(), "src/assets/images");
-var DIST_ASSETS_IMAGES_DIR = path4.resolve(process.cwd(), "dist/src/assets/images");
-function resolveDemoImageFile(assetPath) {
-  const fromSrc = resolveContainedAssetPath(ASSETS_IMAGES_DIR, assetPath);
-  if (fromSrc && fs3.existsSync(fromSrc)) return fromSrc;
-  const distRelative = assetPath.replace(/^\/+/, "");
-  const fromDist = resolveContainedAssetPath(DIST_ASSETS_IMAGES_DIR, `dist/${distRelative}`);
-  if (fromDist && fs3.existsSync(fromDist)) return fromDist;
-  return null;
-}
-function extractFirebaseBearerToken(req) {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice(7).trim();
-    if (token) return token;
-  }
-  return null;
-}
-function extractGalleryPasswordToken(req) {
-  const headerToken = req.headers["x-gallery-session"];
-  if (typeof headerToken === "string" && headerToken.trim()) {
-    return headerToken.trim();
-  }
-  const stToken = typeof req.query.st === "string" ? req.query.st.trim() : null;
-  if (stToken) return stToken;
-  const queryToken = typeof req.query.access_token === "string" ? req.query.access_token.trim() : null;
-  return queryToken || null;
-}
+var createZipArchive = archiverNs.default ?? archiverNs;
+var DEMO_ASSETS_DIR = path4.resolve(process.cwd(), "src/assets/images");
 function getClientIp(req) {
-  const forwarded = req.headers["x-forwarded-for"];
-  return Array.isArray(forwarded) ? forwarded[0] : typeof forwarded === "string" ? forwarded.split(",")[0].trim() : req.socket.remoteAddress || "unknown";
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.length > 0) {
+    return fwd.split(",")[0].trim();
+  }
+  return req.socket.remoteAddress || "local";
 }
-function getClientKey(req, scope) {
-  return `${getClientIp(req)}:${scope.toLowerCase()}`;
-}
-function applyPrivateCacheHeaders(res) {
-  res.setHeader("Cache-Control", "private, no-store, max-age=0");
-  res.setHeader("Pragma", "no-cache");
-  res.setHeader("X-Robots-Tag", "noindex, nofollow");
-  res.setHeader("Referrer-Policy", "no-referrer");
+function extractBearerToken(req) {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== "string") return null;
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
 }
 function createApiApp(options = {}) {
-  const store = options.store ?? galleryStore;
-  const verifyIdToken = options.tokenVerifier ?? verifyFirebaseIdToken;
+  const store = options.store || galleryStore;
+  const drive = options.drive || driveProvider;
+  const verifyIdTokenFn = options.verifyIdToken || verifyFirebaseIdToken;
+  const recentSyncedFilesByUser = /* @__PURE__ */ new Map();
   const app2 = express();
-  app2.set("trust proxy", 1);
   app2.use(express.json({ limit: "4mb" }));
-  app2.use("/api", (_req, res, next) => {
-    res.setHeader("X-Robots-Tag", "noindex, nofollow");
-    next();
-  });
   app2.use("/api", async (req, _res, next) => {
-    if (req.path === "/drive/status") {
-      next();
-      return;
+    try {
+      const isMutation = req.method !== "GET" && req.method !== "HEAD";
+      await store.ensureHydrated(isMutation);
+    } catch {
     }
-    const isMutation = req.method !== "GET" && req.method !== "HEAD";
-    await store.ensureHydrated(isMutation);
     next();
   });
-  async function resolveAuthenticatedUser(req, fullNameOverride) {
-    const idToken = extractFirebaseBearerToken(req);
-    if (!idToken) return null;
-    const claims = await verifyIdToken(idToken);
-    if (!claims) return null;
-    const existing = store.getUserByUid(claims.uid);
-    if (!existing || existing.emailVerified !== claims.emailVerified || existing.email !== claims.email || Boolean(fullNameOverride)) {
-      const synced = store.syncAuthenticatedUser(claims, fullNameOverride);
-      return { user: synced.profile, claimedCount: synced.claimedCount };
+  async function resolveOptionalUser(req) {
+    const token = extractBearerToken(req);
+    if (!token) return { claims: null, user: null };
+    const claims = await verifyIdTokenFn(token);
+    if (!claims) return { claims: null, user: null };
+    let user = store.getUserByUid(claims.uid) || null;
+    if (!user) {
+      const synced = store.syncAuthenticatedUser(claims);
+      if (synced.ok) {
+        user = synced.profile;
+        await store.flushPersistence();
+      }
     }
-    return { user: existing, claimedCount: 0 };
+    return { claims, user };
   }
-  async function requireAuth(req, res) {
-    const auth = await resolveAuthenticatedUser(req);
-    if (!auth) {
-      applyPrivateCacheHeaders(res);
-      res.status(401).json({ error: "Authentication required. Please sign in to continue." });
+  async function requireActiveUser(req, res) {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: "Authentication required. Please sign in." });
       return null;
     }
-    if (auth.user.status !== "active") {
-      applyPrivateCacheHeaders(res);
-      res.status(403).json({ error: "This account is currently disabled. Please contact Paper Dreams Cebu." });
+    const claims = await verifyIdTokenFn(token);
+    if (!claims) {
+      res.status(401).json({ error: "Invalid or expired authentication session. Please sign in again." });
       return null;
     }
-    return auth.user;
+    let user = store.getUserByUid(claims.uid);
+    if (!user) {
+      const synced = store.syncAuthenticatedUser(claims);
+      if (!synced.ok) {
+        res.status(synced.status).json({ error: synced.error });
+        return null;
+      }
+      user = synced.profile;
+      await store.flushPersistence();
+    }
+    if (user.status !== "active") {
+      res.status(403).json({
+        error: "Your account is currently suspended. Please contact platform support."
+      });
+      return null;
+    }
+    return user;
   }
-  async function requireAdmin(req, res) {
-    const user = await requireAuth(req, res);
+  async function requireSuperAdmin(req, res) {
+    const user = await requireActiveUser(req, res);
     if (!user) return null;
-    if (user.role !== "admin") {
-      applyPrivateCacheHeaders(res);
-      res.status(403).json({ error: "Administrator access is required for this resource." });
+    if (user.role !== "super_admin") {
+      res.status(403).json({ error: "Super Administrator permissions are required." });
       return null;
     }
     return user;
   }
-  async function authenticateMediaUser(req, expected) {
-    const bearerAuth = await resolveAuthenticatedUser(req);
-    if (bearerAuth) {
-      return bearerAuth.user.status === "active" ? bearerAuth.user : null;
-    }
-    const mt = typeof req.query.mt === "string" ? req.query.mt.trim() : null;
-    const verified = verifyMediaAccessToken(mt, expected);
+  async function resolvePrivateGalleryViewer(req, galleryId, slug) {
+    const { user } = await resolveOptionalUser(req);
+    if (user) return user;
+    const mt = typeof req.query.mt === "string" ? req.query.mt : "";
+    const verified = verifyMediaAccessToken(mt, { galleryId, slug });
     if (!verified) return null;
-    const user = store.getUserByUid(verified.uid);
-    if (!user || user.status !== "active") return null;
-    return user;
+    return store.getUserByUid(verified.uid) || null;
   }
-  async function authenticateAdminMediaUser(req) {
-    const bearerAuth = await resolveAuthenticatedUser(req);
-    if (bearerAuth && bearerAuth.user.status === "active" && bearerAuth.user.role === "admin") {
-      return bearerAuth.user;
-    }
-    const at = typeof req.query.at === "string" ? req.query.at.trim() : null;
-    const verified = verifyAdminMediaToken(at);
-    if (!verified) return null;
-    const user = store.getUserByUid(verified.uid);
-    if (!user || user.status !== "active" || user.role !== "admin") return null;
-    return user;
+  function isAuthorizedForPrivateGallery(user, ownerId) {
+    if (!user || user.status !== "active") return false;
+    return user.uid === ownerId || user.role === "super_admin";
   }
   app2.get("/api/health", (_req, res) => {
+    const status = drive.getStatus(false);
+    const persistence = store.getPersistenceStatus();
     res.json({
       ok: true,
-      service: "PaperGallery by Paper Dreams Cebu",
-      drive: driveProvider.getStatus(),
-      persistence: store.getPersistenceStatus(),
-      maxZipFiles: MAX_ZIP_FILES,
-      maxZipMb: MAX_ZIP_MB
+      service: "papergallery-saas-api",
+      driveConfigured: status.configured,
+      driveMode: status.mode,
+      persistence,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
     });
   });
-  app2.get("/api/drive/status", (_req, res) => {
-    res.json(driveProvider.getStatus());
-  });
   app2.get("/api/public/site-info", (_req, res) => {
-    res.setHeader("Cache-Control", "public, max-age=300");
-    res.json({ site: store.getPublicSiteInfo() });
+    res.setHeader("Cache-Control", "public, max-age=60");
+    res.json(store.getPublicSiteInfo());
   });
   app2.post("/api/auth/session", async (req, res) => {
-    applyPrivateCacheHeaders(res);
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: "Missing Authorization Bearer token." });
+      return;
+    }
+    const claims = await verifyIdTokenFn(token);
+    if (!claims) {
+      res.status(401).json({ error: "Invalid or expired Firebase authentication token." });
+      return;
+    }
     const fullName = typeof req.body?.fullName === "string" ? req.body.fullName : void 0;
-    const auth = await resolveAuthenticatedUser(req, fullName);
-    if (!auth) {
-      res.status(401).json({ error: "Invalid or expired authentication session." });
+    const synced = store.syncAuthenticatedUser(claims, fullName);
+    if (!synced.ok) {
+      res.status(synced.status).json({ error: synced.error });
       return;
     }
     await store.flushPersistence();
-    if (auth.user.status !== "active") {
-      res.status(403).json({
-        error: "This account is currently disabled. Please contact Paper Dreams Cebu.",
-        profile: auth.user
-      });
-      return;
-    }
-    res.json({ profile: auth.user, claimedCount: auth.claimedCount });
+    const { plan, entitlements } = store.getUserPlanAndEntitlements(synced.profile);
+    res.json({
+      ok: true,
+      profile: synced.profile,
+      plan,
+      entitlements,
+      isNewUser: synced.isNewUser
+    });
   });
   app2.patch("/api/account/profile", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const user = await requireAuth(req, res);
+    const user = await requireActiveUser(req, res);
     if (!user) return;
+    const forbiddenFields = ["role", "status", "planId", "subscriptionStatus", "billingInterval", "entitlementVersion", "entitlements"];
+    for (const field of forbiddenFields) {
+      if (field in (req.body || {})) {
+        res.status(403).json({ error: `Field "${field}" cannot be modified from your account profile.` });
+        return;
+      }
+    }
     const fullName = typeof req.body?.fullName === "string" ? req.body.fullName.trim() : "";
-    if (!fullName || fullName.length < 2) {
-      res.status(400).json({ error: "Please enter your full name (at least 2 characters)." });
+    if (fullName.length < 2) {
+      res.status(400).json({ error: "Please provide a valid display name (at least 2 characters)." });
       return;
     }
     const updated = store.updateUserFullName(user.uid, fullName);
@@ -3105,782 +3426,338 @@ function createApiApp(options = {}) {
       return;
     }
     await store.flushPersistence();
-    res.json({ profile: updated });
-  });
-  app2.get("/api/client/galleries", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const user = await requireAuth(req, res);
-    if (!user) return;
-    const galleries = store.listAuthorizedGalleriesForUser(
-      user,
-      (gallery) => issueMediaAccessToken({ uid: user.uid, galleryId: gallery.id, slug: gallery.slug }, 45)
-    );
-    res.json({ galleries });
-  });
-  app2.get("/api/client/galleries/:galleryId/cover", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const galleryId = req.params.galleryId;
-    const user = await authenticateMediaUser(req, { galleryId });
-    if (!user) {
-      res.status(401).json({ error: "Authentication required." });
-      return;
-    }
-    const gallery = store.findGalleryById(galleryId);
-    if (!gallery || !store.canUserAccessGallery(user, gallery)) {
-      res.status(403).json({ error: "Access restricted." });
-      return;
-    }
-    const coverItem = store.findCoverMediaForGallery(gallery);
-    if (!coverItem) {
-      res.status(404).json({ error: "Cover image unavailable." });
-      return;
-    }
-    if (coverItem.driveFileId && driveProvider.getStatus().configured) {
-      try {
-        const { buffer, contentType } = await driveProvider.fetchThumbnailBuffer(coverItem.driveFileId, 960);
-        res.setHeader("Content-Type", contentType);
-        res.setHeader("Content-Length", String(buffer.length));
-        res.end(buffer);
-        return;
-      } catch {
-        res.status(502).json({ error: "Unable to load cover photograph." });
-        return;
-      }
-    }
-    const resolvedPath = resolveDemoImageFile(coverItem.previewUrl);
-    if (!resolvedPath) {
-      res.status(404).json({ error: "Cover asset unavailable." });
-      return;
-    }
-    res.setHeader("Content-Type", coverItem.mimeType || "image/jpeg");
-    fs3.createReadStream(resolvedPath).pipe(res);
-  });
-  app2.get("/api/invitations/preview/:token", (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const rawToken = String(req.params.token || "").trim();
-    const preview = store.previewInvitation(rawToken);
-    res.json(preview);
-  });
-  app2.post("/api/invitations/redeem", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const user = await requireAuth(req, res);
-    if (!user) return;
-    const rateKey = `${getClientIp(req)}:${user.uid}:invite`;
-    const rate = checkInviteRateLimit(rateKey);
-    if (!rate.allowed) {
-      res.status(429).json({
-        ok: false,
-        code: "rate_limited",
-        message: `Too many invitation attempts. Please wait ${Math.ceil(rate.retryAfterSeconds / 60)} minutes and try again.`
-      });
-      return;
-    }
-    const rawInput = typeof req.body?.tokenOrCode === "string" ? req.body.tokenOrCode.trim() : typeof req.body?.token === "string" ? req.body.token.trim() : typeof req.body?.accessCode === "string" ? req.body.accessCode.trim() : "";
-    if (!rawInput || rawInput.length < 6) {
-      res.status(400).json({
-        ok: false,
-        code: "invalid_input",
-        message: "Please enter a valid invitation link or access code."
-      });
-      return;
-    }
-    const inviteUrlMatch = rawInput.match(/\/invite\/([A-Za-z0-9_-]+)/i);
-    const normalizedInput = inviteUrlMatch ? inviteUrlMatch[1] : rawInput;
-    const result = store.redeemInvitation(user, normalizedInput);
-    if (!result.ok) {
-      if (result.code === "not_found") {
-        recordFailedInviteAttempt(rateKey);
-      }
-      await store.flushPersistence();
-      const statusCode = result.code === "email_verification_required" || result.code === "email_mismatch" || result.code === "account_disabled" ? 403 : result.code === "expired" || result.code === "revoked" || result.code === "exhausted" ? 410 : 400;
-      res.status(statusCode).json(result);
-      return;
-    }
-    resetInviteRateLimit(rateKey);
-    await store.flushPersistence();
-    res.json(result);
-  });
-  app2.post("/api/drive/sync", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const adminMediaToken = issueAdminMediaToken(admin.uid, 90);
-    const { folderUrl, useDemoSample, galleryId } = req.body;
-    const extraction = extractDriveFolderId(folderUrl || "");
-    if (!useDemoSample && !extraction.valid) {
-      res.status(400).json({
-        ok: false,
-        mode: "setup_required",
-        folderId: "",
-        importedCount: 0,
-        unsupportedCount: 0,
-        media: [],
-        message: extraction.error || "Invalid Google Drive folder link."
-      });
-      return;
-    }
-    const driveStatus = driveProvider.getStatus();
-    if (driveStatus.configured && extraction.valid && extraction.folderId && !useDemoSample) {
-      try {
-        const result = await driveProvider.validateAndListFolder(extraction.folderId);
-        if (result.files.length === 0) {
-          res.status(200).json({
-            ok: false,
-            mode: "live_drive",
-            folderId: result.folderId,
-            folderName: result.folderName,
-            importedCount: 0,
-            unsupportedCount: result.unsupportedFiles.length,
-            unsupportedFiles: result.unsupportedFiles,
-            media: [],
-            message: result.unsupportedFiles.length > 0 ? `Folder "${result.folderName}" has no supported image files (${result.unsupportedFiles.length} unsupported files skipped).` : `Folder "${result.folderName}" is empty. Add JPEG, PNG, or WebP photos in Google Drive and sync again.`
-          });
-          return;
-        }
-        const now = (/* @__PURE__ */ new Date()).toISOString();
-        const atQuery = `?at=${encodeURIComponent(adminMediaToken)}`;
-        const media = result.files.map((f, idx) => ({
-          id: `drv-${f.driveFileId.slice(0, 12)}-${idx}`,
-          galleryId: galleryId || "pending",
-          driveFileId: f.driveFileId,
-          filename: f.filename,
-          mimeType: f.mimeType,
-          width: f.width,
-          height: f.height,
-          sizeBytes: f.sizeBytes,
-          collectionId: "default-col",
-          sortOrder: idx,
-          hidden: false,
-          isPhotostrip: f.height / Math.max(1, f.width) >= 2.2,
-          takenAt: f.takenAt || now,
-          thumbUrl: `/api/admin/drive-media/${encodeURIComponent(f.driveFileId)}/thumb${atQuery}`,
-          previewUrl: `/api/admin/drive-media/${encodeURIComponent(f.driveFileId)}/preview${atQuery}`
-        }));
-        res.json({
-          ok: true,
-          mode: "live_drive",
-          folderId: result.folderId,
-          folderName: result.folderName,
-          importedCount: media.length,
-          unsupportedCount: result.unsupportedFiles.length,
-          unsupportedFiles: result.unsupportedFiles.slice(0, 10),
-          media,
-          message: `Synchronized ${media.length} photographs from "${result.folderName}".`
-        });
-        return;
-      } catch (err) {
-        res.status(400).json({
-          ok: false,
-          mode: "live_drive",
-          folderId: extraction.folderId,
-          importedCount: 0,
-          unsupportedCount: 0,
-          media: [],
-          message: err instanceof Error ? err.message : "Failed to synchronize Google Drive folder."
-        });
-        return;
-      }
-    }
-    if (useDemoSample) {
-      const now = (/* @__PURE__ */ new Date()).toISOString();
-      const sampleMedia = [
-        {
-          id: `demo-imp-${Date.now()}-1`,
-          galleryId: galleryId || "pending",
-          filename: "PDC_Event_001_GoldenHour.jpg",
-          mimeType: "image/jpeg",
-          width: 1920,
-          height: 1080,
-          sizeBytes: 342e4,
-          collectionId: "default-col",
-          sortOrder: 0,
-          hidden: false,
-          isPhotostrip: false,
-          takenAt: now,
-          thumbUrl: DEMO_PHOTO_ASSETS.weddingHero,
-          previewUrl: DEMO_PHOTO_ASSETS.weddingHero
-        },
-        {
-          id: `demo-imp-${Date.now()}-2`,
-          galleryId: galleryId || "pending",
-          filename: "PDC_Event_002_PortraitArch.jpg",
-          mimeType: "image/jpeg",
-          width: 1200,
-          height: 1600,
-          sizeBytes: 289e4,
-          collectionId: "default-col",
-          sortOrder: 1,
-          hidden: false,
-          isPhotostrip: false,
-          takenAt: now,
-          thumbUrl: DEMO_PHOTO_ASSETS.weddingFloral,
-          previewUrl: DEMO_PHOTO_ASSETS.weddingFloral
-        },
-        {
-          id: `demo-imp-${Date.now()}-3`,
-          galleryId: galleryId || "pending",
-          filename: "PDC_Event_003_Tablescape.jpg",
-          mimeType: "image/jpeg",
-          width: 1600,
-          height: 1200,
-          sizeBytes: 265e4,
-          collectionId: "default-col",
-          sortOrder: 2,
-          hidden: false,
-          isPhotostrip: false,
-          takenAt: now,
-          thumbUrl: DEMO_PHOTO_ASSETS.debutTablescape,
-          previewUrl: DEMO_PHOTO_ASSETS.debutTablescape
-        },
-        {
-          id: `demo-imp-${Date.now()}-4`,
-          galleryId: galleryId || "pending",
-          filename: "PDC_Event_004_StudioCouple.jpg",
-          mimeType: "image/jpeg",
-          width: 1200,
-          height: 1600,
-          sizeBytes: 274e4,
-          collectionId: "default-col",
-          sortOrder: 3,
-          hidden: false,
-          isPhotostrip: false,
-          takenAt: now,
-          thumbUrl: DEMO_PHOTO_ASSETS.studioCouple,
-          previewUrl: DEMO_PHOTO_ASSETS.studioCouple
-        },
-        {
-          id: `demo-imp-${Date.now()}-5`,
-          galleryId: galleryId || "pending",
-          filename: "PDC_Event_005_BallroomEvening.jpg",
-          mimeType: "image/jpeg",
-          width: 1920,
-          height: 1080,
-          sizeBytes: 318e4,
-          collectionId: "default-col",
-          sortOrder: 4,
-          hidden: false,
-          isPhotostrip: false,
-          takenAt: now,
-          thumbUrl: DEMO_PHOTO_ASSETS.corporateGala,
-          previewUrl: DEMO_PHOTO_ASSETS.corporateGala
-        },
-        {
-          id: `demo-imp-${Date.now()}-6`,
-          galleryId: galleryId || "pending",
-          filename: "PDC_Event_006_PhotoboothToast.jpg",
-          mimeType: "image/jpeg",
-          width: 1080,
-          height: 1920,
-          sizeBytes: 241e4,
-          collectionId: "default-col",
-          sortOrder: 5,
-          hidden: false,
-          isPhotostrip: false,
-          takenAt: now,
-          thumbUrl: DEMO_PHOTO_ASSETS.photoboothToast,
-          previewUrl: DEMO_PHOTO_ASSETS.photoboothToast
-        }
-      ];
-      res.json({
-        ok: true,
-        mode: "demo_sample",
-        folderId: extraction.folderId || "demo-sample-folder",
-        folderName: "Paper Dreams Cebu Sample Set (Demo Mode)",
-        importedCount: sampleMedia.length,
-        unsupportedCount: 1,
-        unsupportedFiles: ["Raw_Camera_Notes.txt"],
-        media: sampleMedia,
-        message: "Loaded 6 sample editorial photographs in Demo Mode (live Google Drive is not configured)."
-      });
-      return;
-    }
-    res.status(503).json({
-      ok: false,
-      mode: "setup_required",
-      folderId: extraction.folderId || "",
-      importedCount: 0,
-      unsupportedCount: 0,
-      media: [],
-      message: "Google Drive service account is not configured yet. Folder ID extracted successfully, but live Drive sync requires GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY on the server."
-    });
-  });
-  app2.get("/api/admin/bootstrap", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const adminMediaToken = issueAdminMediaToken(admin.uid, 90);
-    const bootstrap = store.getAdminBootstrap(adminMediaToken);
-    if (driveProvider.getStatus().configured) {
-      const folderIds = Array.from(
-        new Set(bootstrap.galleries.map((g) => g.driveFolderId).filter(Boolean))
-      ).slice(0, 6);
-      for (const folderId of folderIds) {
-        void driveProvider.primeFolderThumbnailLinks(folderId);
-      }
-    }
-    res.json({
-      ...bootstrap,
-      driveStatus: driveProvider.getStatus(),
-      maxZipFiles: MAX_ZIP_FILES,
-      maxZipMb: MAX_ZIP_MB
-    });
-  });
-  app2.get("/api/admin/drive-media/:fileId/:variant", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await authenticateAdminMediaUser(req);
-    if (!admin) {
-      res.status(401).json({ error: "Administrator authentication required." });
-      return;
-    }
-    const { fileId, variant } = req.params;
-    if (!/^[A-Za-z0-9_-]{10,128}$/.test(fileId)) {
-      res.status(400).json({ error: "Invalid Google Drive file identifier." });
-      return;
-    }
-    if (variant !== "thumb" && variant !== "preview") {
-      res.status(400).json({ error: "Invalid preview variant." });
-      return;
-    }
-    if (!driveProvider.getStatus().configured) {
-      res.status(503).json({ error: "Google Drive credentials are not configured." });
-      return;
-    }
-    try {
-      const maxDim = variant === "preview" ? 1280 : 480;
-      const { buffer, contentType } = await driveProvider.fetchThumbnailBuffer(fileId, maxDim);
-      res.setHeader("Content-Type", contentType);
-      res.setHeader("Content-Length", String(buffer.length));
-      res.end(buffer);
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : "Unable to fetch Drive preview image."
-      });
-    }
-  });
-  app2.post("/api/admin/galleries", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const body = req.body;
-    if (!body?.gallery?.eventName || !body?.gallery?.clientName) {
-      res.status(400).json({ error: "Event name and client name are required." });
-      return;
-    }
-    const sanitizedSlug = slugifyEventName(body.gallery.slug || body.gallery.eventName);
-    const created = store.createGallery({
-      gallery: {
-        ...body.gallery,
-        slug: sanitizedSlug
-      },
-      password: body.password,
-      collections: Array.isArray(body.collections) ? body.collections : [],
-      media: Array.isArray(body.media) ? body.media : []
-    });
-    await store.flushPersistence();
-    res.status(201).json(created);
-  });
-  app2.patch("/api/admin/galleries/:id", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const updated = store.updateGallery(req.params.id, req.body || {});
-    if (!updated) {
-      res.status(404).json({ error: "Gallery not found." });
-      return;
-    }
-    await store.flushPersistence();
-    res.json({ gallery: updated });
-  });
-  app2.post("/api/admin/galleries/:id/publish", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const published = store.publishGalleryRevision(req.params.id);
-    if (!published) {
-      res.status(404).json({ error: "Gallery not found." });
-      return;
-    }
-    await store.flushPersistence();
-    res.json({ gallery: published });
-  });
-  app2.post("/api/admin/galleries/:id/duplicate", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const duplicated = store.duplicateGallery(req.params.id);
-    if (!duplicated) {
-      res.status(404).json({ error: "Gallery not found." });
-      return;
-    }
-    await store.flushPersistence();
-    res.status(201).json(duplicated);
-  });
-  app2.delete("/api/admin/galleries/:id", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const deleted = store.deleteGallery(req.params.id);
-    if (!deleted) {
-      res.status(404).json({ error: "Gallery not found." });
-      return;
-    }
-    await store.flushPersistence();
-    res.json({ ok: true, note: "Gallery record deleted. Original Google Drive files were not modified." });
-  });
-  app2.patch("/api/admin/settings", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const updated = store.updateSettings(req.body || {});
-    await store.flushPersistence();
-    res.json({ settings: updated });
-  });
-  app2.get("/api/admin/clients", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    res.json(store.listClientsWithAccess());
-  });
-  app2.patch("/api/admin/clients/:uid/status", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const status = req.body?.status;
-    if (status !== "active" && status !== "disabled") {
-      res.status(400).json({ error: 'Account status must be "active" or "disabled".' });
-      return;
-    }
-    const updated = store.setUserAccountStatus(req.params.uid, status);
-    if (!updated) {
-      res.status(400).json({ error: "Unable to update this account status." });
-      return;
-    }
-    await store.flushPersistence();
-    res.json({ user: updated });
-  });
-  app2.get("/api/admin/galleries/:id/access", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const details = store.getGalleryAccessDetails(req.params.id);
-    if (!details) {
-      res.status(404).json({ error: "Gallery not found." });
-      return;
-    }
-    res.json(details);
-  });
-  app2.post("/api/admin/galleries/:id/access/grant", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const { userId, email, expiresAt } = req.body || {};
-    const result = store.grantGalleryAccess({
-      galleryId: req.params.id,
-      userId: typeof userId === "string" ? userId : void 0,
-      email: typeof email === "string" ? email : void 0,
-      expiresAt: typeof expiresAt === "string" && expiresAt.trim() ? expiresAt.trim() : void 0,
-      grantedBy: admin.uid
-    });
-    if (!result.ok) {
-      res.status(400).json({ error: result.error });
-      return;
-    }
-    await store.flushPersistence();
-    res.status(201).json(result);
-  });
-  app2.post("/api/admin/galleries/:id/access/revoke", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const userId = typeof req.body?.userId === "string" ? req.body.userId : "";
-    if (!userId) {
-      res.status(400).json({ error: "userId is required." });
-      return;
-    }
-    const revoked = store.revokeGalleryMembership(req.params.id, userId);
-    if (!revoked) {
-      res.status(404).json({ error: "Active membership not found." });
-      return;
-    }
-    await store.flushPersistence();
-    res.json({ ok: true });
-  });
-  app2.delete("/api/admin/pending-assignments/:id", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const revoked = store.revokePendingAssignment(req.params.id);
-    if (!revoked) {
-      res.status(404).json({ error: "Pending email assignment not found." });
-      return;
-    }
-    await store.flushPersistence();
-    res.json({ ok: true });
-  });
-  app2.post("/api/admin/galleries/:id/invitations", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const rawType = req.body?.invitationType;
-    const invitationType = rawType === "multi_use" ? "multi_use" : "single_use";
-    const created = store.createGalleryInvitation({
-      galleryId: req.params.id,
-      label: typeof req.body?.label === "string" ? req.body.label : void 0,
-      invitationType,
-      restrictedEmail: typeof req.body?.restrictedEmail === "string" && req.body.restrictedEmail.trim() ? req.body.restrictedEmail.trim() : void 0,
-      expiresAt: typeof req.body?.expiresAt === "string" && req.body.expiresAt.trim() ? req.body.expiresAt.trim() : void 0,
-      maxRedemptions: Number(req.body?.maxRedemptions) || (invitationType === "single_use" ? 1 : 250),
-      createdBy: admin.uid
-    });
-    if (!created) {
-      res.status(404).json({ error: "Gallery not found." });
-      return;
-    }
-    await store.flushPersistence();
-    res.status(201).json(created);
-  });
-  app2.post("/api/admin/invitations/:id/revoke", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const ok = store.revokeInvitation(req.params.id);
-    if (!ok) {
-      res.status(404).json({ error: "Invitation not found." });
-      return;
-    }
-    await store.flushPersistence();
-    res.json({ ok: true });
-  });
-  app2.post("/api/admin/invitations/:id/revoke-memberships", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const revokedCount = store.revokeMembershipsByInvitation(req.params.id);
-    await store.flushPersistence();
-    res.json({ ok: true, revokedCount });
+    res.json({ ok: true, profile: updated });
   });
   app2.get("/api/public/galleries/:slug", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const slug = req.params.slug;
-    const auth = await resolveAuthenticatedUser(req);
-    if (!auth) {
-      res.status(401).json({
-        state: "auth_required",
-        message: "Sign in with your PaperGallery account to access this private gallery."
-      });
-      return;
-    }
-    const user = auth.user;
-    if (user.status !== "active") {
-      res.status(403).json({
-        state: "forbidden",
-        message: "This account is currently disabled. Please contact Paper Dreams Cebu."
-      });
-      return;
-    }
+    const slug = String(req.params.slug || "");
     const gallery = store.findGalleryBySlug(slug);
-    if (!gallery) {
-      if (user.role === "admin") {
-        res.status(404).json({
-          state: "unavailable",
-          message: "This gallery is not currently published or has been archived."
-        });
-      } else {
-        res.status(403).json({
-          state: "forbidden",
-          message: "You do not currently have access to this gallery."
-        });
-      }
-      return;
-    }
-    if (!store.canUserAccessGallery(user, gallery)) {
-      res.status(403).json({
-        state: "forbidden",
-        message: "You do not currently have access to this gallery."
+    const { user } = await resolveOptionalUser(req);
+    const passwordSessionHeader = req.headers["x-gallery-session"];
+    const rawPasswordToken = typeof passwordSessionHeader === "string" ? passwordSessionHeader : "";
+    const hasValidPasswordSession = verifyGallerySessionToken(rawPasswordToken, slug);
+    let directThumbResolver;
+    let directPreviewResolver;
+    if (gallery && gallery.status === "published" && gallery.accessMode === "unlisted" && !isGalleryExpired(gallery.expiresAt) && gallery.driveFolderId && !gallery.isSampleDemo && drive.getStatus(false).configured) {
+      await drive.primeFolderThumbnailLinks(gallery.driveFolderId).catch(() => {
       });
+      directThumbResolver = (fileId) => {
+        const raw = drive.getCachedThumbnailLink(fileId);
+        return raw ? resizeGoogleThumbnailUrl(raw, 640) : null;
+      };
+      directPreviewResolver = (fileId) => {
+        const raw = drive.getCachedThumbnailLink(fileId);
+        return raw ? resizeGoogleThumbnailUrl(raw, 1600) : null;
+      };
+    }
+    const privateMediaToken = gallery && gallery.accessMode === "private" && user && isAuthorizedForPrivateGallery(user, gallery.ownerId) ? issueMediaAccessToken({ uid: user.uid, galleryId: gallery.id, slug: gallery.slug }, 60) : null;
+    const payload = store.buildPublicGalleryResponse(slug, {
+      authenticatedUser: user,
+      hasValidPasswordSession,
+      passwordSessionToken: hasValidPasswordSession ? rawPasswordToken : null,
+      privateMediaToken,
+      resolveDirectThumbUrl: directThumbResolver,
+      resolveDirectPreviewUrl: directPreviewResolver
+    });
+    if (payload.status === "ready") {
+      const isNewSession = req.headers["x-pg-new-session"] === "1";
+      store.recordGalleryVisit(slug, isNewSession);
+      await store.flushPersistence();
+    }
+    if (payload.status === "auth_required") {
+      res.status(401).json(payload);
       return;
     }
-    const passwordSessionToken = extractGalleryPasswordToken(req);
-    const hasValidSession = verifyGallerySessionToken(passwordSessionToken, slug);
-    if (gallery.status === "published" && !isGalleryExpired(gallery.expiresAt) && gallery.driveFolderId && driveProvider.getStatus().configured && (gallery.accessMode === "unlisted" || hasValidSession)) {
-      await driveProvider.primeFolderThumbnailLinks(gallery.driveFolderId);
-    }
-    const mediaToken = issueMediaAccessToken(
-      { uid: user.uid, galleryId: gallery.id, slug: gallery.slug },
-      45
-    );
-    const payload = store.buildPublicGalleryResponse(
-      slug,
-      hasValidSession,
-      MAX_ZIP_FILES,
-      MAX_ZIP_MB,
-      {
-        mediaToken,
-        sessionToken: hasValidSession ? passwordSessionToken : null
-      }
-    );
-    if (payload.state === "unavailable") {
-      res.status(404).json(payload);
+    if (payload.status === "forbidden") {
+      res.status(403).json(payload);
       return;
     }
-    if (payload.state === "expired") {
-      res.status(410).json(payload);
-      return;
-    }
+    res.setHeader("Cache-Control", "no-store");
     res.json(payload);
   });
   app2.get("/api/public/galleries/:slug/cover", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const slug = req.params.slug;
-    const user = await authenticateMediaUser(req, { slug });
-    if (!user) {
-      res.status(401).json({ error: "Authentication required." });
-      return;
-    }
+    const slug = String(req.params.slug || "");
     const gallery = store.findGalleryBySlug(slug);
-    if (!gallery || !store.canUserAccessGallery(user, gallery)) {
-      res.status(403).json({ error: "Access restricted." });
+    if (!gallery || gallery.status === "draft" || gallery.status === "archived" || !gallery.publishedConfig) {
+      res.status(404).json({ error: "Gallery not available." });
       return;
     }
-    if (gallery.status !== "published" || isGalleryExpired(gallery.expiresAt)) {
-      res.status(404).json({ error: "Gallery unavailable or expired." });
+    if (gallery.status === "expired" || isGalleryExpired(gallery.expiresAt)) {
+      res.status(410).json({ error: "Gallery expired." });
       return;
     }
-    const coverItem = store.findCoverMediaForGallery(gallery);
-    if (!coverItem) {
+    if (gallery.accessMode === "private") {
+      const viewer = await resolvePrivateGalleryViewer(req, gallery.id, gallery.slug);
+      if (!isAuthorizedForPrivateGallery(viewer, gallery.ownerId)) {
+        res.status(403).json({ error: "Private gallery cover requires owner authentication." });
+        return;
+      }
+    }
+    const coverId = gallery.publishedConfig.coverMediaId;
+    const found = (coverId ? store.getMediaItem(slug, coverId) : null) || (() => {
+      const resp = store.buildPublicGalleryResponse(slug, {
+        authenticatedUser: {
+          uid: gallery.ownerId,
+          role: "super_admin",
+          status: "active"
+        },
+        hasValidPasswordSession: true
+      });
+      const firstId = resp.media?.[0]?.id;
+      return firstId ? store.getMediaItem(slug, firstId) : null;
+    })();
+    if (!found) {
       res.status(404).json({ error: "Cover image unavailable." });
       return;
     }
-    if (coverItem.driveFileId && driveProvider.getStatus().configured) {
-      try {
-        const { buffer, contentType } = await driveProvider.fetchThumbnailBuffer(coverItem.driveFileId, 1080);
-        res.setHeader("Content-Type", contentType);
-        res.setHeader("Content-Length", String(buffer.length));
-        res.end(buffer);
-        return;
-      } catch {
-        res.status(502).json({ error: "Unable to load cover photograph." });
+    const { item } = found;
+    if (!item.driveFileId) {
+      const assetPath = resolveContainedAssetPath(DEMO_ASSETS_DIR, item.previewUrl);
+      if (!assetPath || !fs3.existsSync(assetPath)) {
+        res.status(404).json({ error: "Cover asset not found." });
         return;
       }
-    }
-    const resolvedPath = resolveDemoImageFile(coverItem.previewUrl);
-    if (!resolvedPath) {
-      res.status(404).json({ error: "Cover asset unavailable." });
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.sendFile(assetPath);
       return;
     }
-    res.setHeader("Content-Type", coverItem.mimeType || "image/jpeg");
-    fs3.createReadStream(resolvedPath).pipe(res);
+    try {
+      const { buffer, contentType } = await drive.fetchThumbnailBuffer(item.driveFileId, 960);
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.send(buffer);
+    } catch {
+      res.status(502).json({ error: "Unable to load cover preview from Google Drive." });
+    }
   });
   app2.post("/api/public/galleries/:slug/unlock", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const user = await requireAuth(req, res);
-    if (!user) return;
-    const slug = req.params.slug;
+    const slug = String(req.params.slug || "");
     const gallery = store.findGalleryBySlug(slug);
-    if (!gallery || !store.canUserAccessGallery(user, gallery)) {
-      res.status(403).json({ error: "You do not have access to this gallery." });
+    if (!gallery || gallery.status !== "published" || !gallery.publishedConfig) {
+      res.status(404).json({ error: "Gallery not found." });
+      return;
+    }
+    if (isGalleryExpired(gallery.expiresAt)) {
+      res.status(410).json({ error: "This gallery has expired." });
+      return;
+    }
+    if (gallery.accessMode !== "password") {
+      res.status(400).json({ error: "This gallery does not require a password." });
+      return;
+    }
+    const rateKey = `${getClientIp(req)}:${slug.toLowerCase()}`;
+    const rate = checkPasswordRateLimit(rateKey);
+    if (!rate.allowed) {
+      res.status(429).json({
+        error: `Too many incorrect password attempts. Please try again in ${Math.ceil(rate.retryAfterSeconds / 60)} minute(s).`,
+        retryAfterSeconds: rate.retryAfterSeconds
+      });
       return;
     }
     const password = typeof req.body?.password === "string" ? req.body.password : "";
-    const clientKey = getClientKey(req, `${slug}:${user.uid}`);
-    const rateCheck = checkPasswordRateLimit(clientKey);
-    if (!rateCheck.allowed) {
-      res.status(429).json({
-        error: `Too many incorrect password attempts. Please try again in ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minutes.`,
-        retryAfterSeconds: rateCheck.retryAfterSeconds
-      });
-      return;
-    }
-    if (gallery.status !== "published" || isGalleryExpired(gallery.expiresAt)) {
-      res.status(404).json({ error: "Gallery not available or expired." });
-      return;
-    }
-    if (!password.trim()) {
+    if (!password) {
       res.status(400).json({ error: "Please enter the gallery password." });
       return;
     }
-    const valid = store.verifyPasswordForSlug(slug, password.trim());
-    if (!valid) {
-      const failState = recordFailedPasswordAttempt(clientKey);
-      res.status(401).json({
-        error: failState.locked ? "Too many failed attempts. Access is temporarily locked for 15 minutes." : `Incorrect gallery password. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? "" : "s"} remaining.`,
-        remainingAttempts: failState.remainingAttempts
+    if (!store.verifyGalleryUnlock(slug, password)) {
+      const fail = recordFailedPasswordAttempt(rateKey);
+      res.status(fail.locked ? 429 : 401).json({
+        error: fail.locked ? "Too many incorrect password attempts. Access temporarily locked for 15 minutes." : `Incorrect password. ${fail.remainingAttempts} attempt${fail.remainingAttempts === 1 ? "" : "s"} remaining.`,
+        remainingAttempts: fail.remainingAttempts,
+        retryAfterSeconds: fail.retryAfterSeconds
       });
       return;
     }
-    resetPasswordRateLimit(clientKey);
-    const session = issueGallerySessionToken(slug, 120);
+    resetPasswordRateLimit(rateKey);
+    const issued = issueGallerySessionToken(slug, 120);
     res.json({
       ok: true,
-      accessToken: session.token,
-      expiresAt: session.expiresAt
+      sessionToken: issued.token,
+      expiresAt: issued.expiresAt
     });
   });
   app2.post("/api/public/galleries/:slug/favorites", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const user = await requireAuth(req, res);
-    if (!user) return;
-    const slug = req.params.slug;
+    const slug = String(req.params.slug || "");
     const gallery = store.findGalleryBySlug(slug);
-    if (!gallery || !store.canUserAccessGallery(user, gallery)) {
-      res.status(403).json({ error: "You do not have access to this gallery." });
+    if (!gallery || gallery.status !== "published" || !gallery.publishedConfig) {
+      res.status(404).json({ error: "Gallery not available." });
       return;
     }
-    if (gallery.status !== "published" || isGalleryExpired(gallery.expiresAt)) {
-      res.status(404).json({ error: "Gallery not found or expired." });
+    if (isGalleryExpired(gallery.expiresAt)) {
+      res.status(410).json({ error: "This gallery has expired." });
       return;
     }
-    if (gallery.accessMode === "password") {
-      const passwordToken = extractGalleryPasswordToken(req);
-      if (!verifyGallerySessionToken(passwordToken, slug)) {
-        res.status(401).json({ error: "Gallery access session required." });
+    if (gallery.accessMode === "private") {
+      const viewer = await resolvePrivateGalleryViewer(req, gallery.id, gallery.slug);
+      if (!isAuthorizedForPrivateGallery(viewer, gallery.ownerId)) {
+        res.status(403).json({ error: "Unauthorized." });
         return;
       }
     }
-    const { sessionKey, guestName, guestEmail, note, mediaIds, isPrintInquiry } = req.body || {};
-    if (!Array.isArray(mediaIds) || mediaIds.length === 0 || mediaIds.length > 200) {
-      res.status(400).json({ error: "Select between 1 and 200 photographs to submit favorites." });
+    if (gallery.accessMode === "password") {
+      const sessionToken = typeof req.headers["x-gallery-session"] === "string" ? req.headers["x-gallery-session"] : "";
+      if (!verifyGallerySessionToken(sessionToken, slug)) {
+        res.status(401).json({ error: "Gallery password session required." });
+        return;
+      }
+    }
+    const mediaIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+    if (mediaIds.length === 0) {
+      res.status(400).json({ error: "Select at least one favorite photograph." });
       return;
     }
-    const saved = store.recordFavoriteSubmission(slug, {
-      sessionKey: typeof sessionKey === "string" && sessionKey.length >= 4 ? sessionKey : `user-${user.uid}`,
-      guestName: typeof guestName === "string" && guestName.trim() ? guestName : user.fullName,
-      guestEmail: typeof guestEmail === "string" && guestEmail.trim() ? guestEmail : user.email,
-      note: typeof note === "string" ? note : "",
-      mediaIds: mediaIds.filter((id) => typeof id === "string"),
-      isPrintInquiry: Boolean(isPrintInquiry)
+    const saved = store.submitFavorites(slug, {
+      sessionKey: String(req.body?.sessionKey || "guest"),
+      guestName: typeof req.body?.guestName === "string" ? req.body.guestName : "",
+      guestEmail: typeof req.body?.guestEmail === "string" ? req.body.guestEmail : "",
+      note: typeof req.body?.note === "string" ? req.body.note : "",
+      mediaIds,
+      isPrintInquiry: Boolean(req.body?.isPrintInquiry)
     });
     if (!saved) {
-      res.status(400).json({ error: "No valid photographs matched this gallery." });
+      res.status(400).json({ error: "Unable to save favorites selection." });
       return;
     }
     await store.flushPersistence();
-    res.status(201).json({ submission: saved });
+    res.status(201).json({ ok: true, submission: saved });
+  });
+  app2.post("/api/public/galleries/:slug/download-zip", async (req, res) => {
+    const slug = String(req.params.slug || "");
+    const gallery = store.findGalleryBySlug(slug);
+    if (!gallery || gallery.status !== "published" || !gallery.publishedConfig) {
+      res.status(404).json({ error: "Gallery not found." });
+      return;
+    }
+    if (isGalleryExpired(gallery.expiresAt)) {
+      res.status(410).json({ error: "This gallery has expired." });
+      return;
+    }
+    if (!gallery.allowBulkDownload) {
+      res.status(403).json({ error: "Bulk ZIP downloads are disabled for this gallery." });
+      return;
+    }
+    if (gallery.accessMode === "private") {
+      const viewer = await resolvePrivateGalleryViewer(req, gallery.id, gallery.slug);
+      if (!isAuthorizedForPrivateGallery(viewer, gallery.ownerId)) {
+        res.status(403).json({ error: "Owner authentication required for this private gallery." });
+        return;
+      }
+    }
+    if (gallery.accessMode === "password") {
+      const headerToken = typeof req.headers["x-gallery-session"] === "string" ? req.headers["x-gallery-session"] : "";
+      const bodyToken = typeof req.body?.sessionToken === "string" ? req.body.sessionToken : "";
+      if (!verifyGallerySessionToken(headerToken || bodyToken, slug)) {
+        res.status(401).json({ error: "Gallery password session required." });
+        return;
+      }
+    }
+    const platform = store.getPlatformSettings();
+    const maxFiles = platform.maxZipFiles || 50;
+    const maxBytes = (platform.maxZipMb || 250) * 1024 * 1024;
+    const requestedIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+    const batchLabel = typeof req.body?.batchLabel === "string" ? req.body.batchLabel.replace(/[^a-z0-9-_]/gi, "") : "";
+    const resolvedItems = [];
+    for (const id of requestedIds) {
+      const found = store.getMediaItem(slug, id);
+      if (found) resolvedItems.push(found.item);
+    }
+    if (resolvedItems.length === 0) {
+      res.status(400).json({ error: "No valid photographs specified for download." });
+      return;
+    }
+    if (resolvedItems.length > maxFiles) {
+      res.status(400).json({
+        error: `ZIP downloads are capped at ${maxFiles} files per batch.`
+      });
+      return;
+    }
+    const totalBytes = resolvedItems.reduce((sum, i) => sum + (i.sizeBytes || 0), 0);
+    if (totalBytes > maxBytes) {
+      res.status(400).json({
+        error: `Selected batch exceeds the ${platform.maxZipMb} MB ZIP limit.`
+      });
+      return;
+    }
+    const archiveName = sanitizeDownloadFilename(
+      `${gallery.slug}${batchLabel ? `-${batchLabel}` : ""}-photos.zip`
+    );
+    store.recordDownload(slug, "bulk", resolvedItems.length);
+    await store.flushPersistence();
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="${archiveName}"`);
+    res.setHeader("Cache-Control", "no-store");
+    const archive = createZipArchive("zip", { zlib: { level: 1 } });
+    archive.on("error", () => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: "Failed to create ZIP archive." });
+      }
+    });
+    archive.pipe(res);
+    const usedNames = /* @__PURE__ */ new Set();
+    const uniqueName = (raw) => {
+      const clean = sanitizeDownloadFilename(raw);
+      if (!usedNames.has(clean)) {
+        usedNames.add(clean);
+        return clean;
+      }
+      const ext = path4.extname(clean);
+      const base = clean.slice(0, clean.length - ext.length);
+      let idx = 2;
+      while (usedNames.has(`${base}_${idx}${ext}`)) idx += 1;
+      const next = `${base}_${idx}${ext}`;
+      usedNames.add(next);
+      return next;
+    };
+    for (const item of resolvedItems) {
+      if (!item.driveFileId) {
+        const assetPath = resolveContainedAssetPath(DEMO_ASSETS_DIR, item.previewUrl);
+        if (assetPath && fs3.existsSync(assetPath)) {
+          archive.file(assetPath, { name: uniqueName(item.filename) });
+        }
+      } else {
+        try {
+          const remote = await drive.streamOriginalFile(item.driveFileId);
+          archive.append(remote.stream, {
+            name: uniqueName(item.filename || remote.filename)
+          });
+        } catch {
+        }
+      }
+    }
+    await archive.finalize();
   });
   app2.get("/api/media/:slug/:mediaId/:variant", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const { slug, mediaId, variant } = req.params;
+    const slug = String(req.params.slug || "");
+    const mediaId = String(req.params.mediaId || "");
+    const variant = String(req.params.variant || "preview");
     if (variant !== "thumb" && variant !== "preview" && variant !== "download") {
       res.status(400).json({ error: "Invalid media variant." });
       return;
     }
-    const user = await authenticateMediaUser(req, { slug });
-    if (!user) {
-      res.status(401).json({ error: "Authentication required for private gallery media." });
+    const found = store.getMediaItem(slug, mediaId);
+    if (!found) {
+      res.status(404).json({ error: "Photograph not found." });
       return;
     }
-    const gallery = store.findGalleryBySlug(slug);
-    if (!gallery || !store.canUserAccessGallery(user, gallery)) {
-      res.status(403).json({ error: "Access restricted." });
+    const { gallery, item } = found;
+    if (gallery.status !== "published" || !gallery.publishedConfig) {
+      res.status(404).json({ error: "Gallery is not published." });
       return;
     }
-    if (gallery.status !== "published" || isGalleryExpired(gallery.expiresAt)) {
-      res.status(404).json({ error: "Gallery unavailable or expired." });
+    if (isGalleryExpired(gallery.expiresAt)) {
+      res.status(410).json({ error: "Gallery has expired." });
       return;
+    }
+    if (gallery.accessMode === "private") {
+      const viewer = await resolvePrivateGalleryViewer(req, gallery.id, gallery.slug);
+      if (!isAuthorizedForPrivateGallery(viewer, gallery.ownerId)) {
+        res.status(403).json({ error: "Owner authentication required for this private gallery." });
+        return;
+      }
     }
     if (gallery.accessMode === "password") {
-      const passwordToken = extractGalleryPasswordToken(req);
-      if (!verifyGallerySessionToken(passwordToken, slug)) {
+      const headerToken = typeof req.headers["x-gallery-session"] === "string" ? req.headers["x-gallery-session"] : "";
+      const queryToken = typeof req.query.st === "string" ? req.query.st : "";
+      if (!verifyGallerySessionToken(headerToken || queryToken, slug)) {
         res.status(401).json({ error: "Gallery password session required." });
         return;
       }
@@ -3889,140 +3766,403 @@ function createApiApp(options = {}) {
       res.status(403).json({ error: "Individual downloads are disabled for this gallery." });
       return;
     }
-    const mediaItem = store.findMediaForGallery(gallery.id, mediaId);
-    if (!mediaItem) {
-      res.status(404).json({ error: "Photograph not found in this gallery." });
+    const cacheHeader = variant === "download" ? "no-store" : gallery.accessMode === "unlisted" ? "public, max-age=3600, stale-while-revalidate=86400" : "private, max-age=1800";
+    if (!item.driveFileId) {
+      const assetPath = resolveContainedAssetPath(DEMO_ASSETS_DIR, item.previewUrl);
+      if (!assetPath || !fs3.existsSync(assetPath)) {
+        res.status(404).json({ error: "Local photograph asset missing." });
+        return;
+      }
+      if (variant === "download") {
+        store.recordDownload(slug, "single", 1);
+        await store.flushPersistence();
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${sanitizeDownloadFilename(item.filename)}"`
+        );
+      }
+      res.setHeader("Cache-Control", cacheHeader);
+      res.sendFile(assetPath);
       return;
     }
-    if (variant === "download") {
-      store.recordDownload(slug, "single", 1);
-      const safeName = sanitizeDownloadFilename(mediaItem.filename);
-      res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
-    }
-    if (mediaItem.driveFileId && driveProvider.getStatus().configured) {
-      try {
-        if (variant === "thumb" || variant === "preview") {
-          if (gallery.driveFolderId && !driveProvider.getCachedThumbnailLink(mediaItem.driveFileId)) {
-            await driveProvider.primeFolderThumbnailLinks(gallery.driveFolderId);
-          }
-          const maxDim = variant === "preview" ? 1440 : 640;
-          const { buffer, contentType: contentType2 } = await driveProvider.fetchThumbnailBuffer(mediaItem.driveFileId, maxDim);
-          res.setHeader("Content-Type", contentType2);
-          res.setHeader("Content-Length", String(buffer.length));
-          res.end(buffer);
-          return;
-        }
-        const { stream, contentType } = await driveProvider.streamOriginalFile(mediaItem.driveFileId);
-        res.setHeader("Content-Type", contentType);
-        stream.pipe(res);
+    try {
+      if (variant === "download") {
+        const remote = await drive.streamOriginalFile(item.driveFileId);
+        store.recordDownload(slug, "single", 1);
+        await store.flushPersistence();
+        res.setHeader("Content-Type", remote.contentType);
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${sanitizeDownloadFilename(item.filename || remote.filename)}"`
+        );
+        res.setHeader("Cache-Control", "no-store");
+        remote.stream.pipe(res);
         return;
-      } catch (err) {
-        res.status(502).json({
-          error: err instanceof Error ? err.message : "Unable to stream photograph from Google Drive."
+      }
+      const maxDim = variant === "thumb" ? 560 : 1600;
+      const { buffer, contentType } = await drive.fetchThumbnailBuffer(item.driveFileId, maxDim);
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", cacheHeader);
+      res.send(buffer);
+    } catch {
+      res.status(502).json({ error: "Unable to stream photograph from Google Drive." });
+    }
+  });
+  async function handleWorkspaceBootstrap(req, res) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const ownerMediaToken = issueAdminMediaToken(user.uid, 120);
+    const bootstrap = store.getWorkspaceBootstrapForUser(user, ownerMediaToken);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ...bootstrap,
+      driveStatus: drive.getStatus(true)
+    });
+  }
+  app2.get("/api/workspace/bootstrap", handleWorkspaceBootstrap);
+  app2.get("/api/admin/bootstrap", handleWorkspaceBootstrap);
+  async function handleWorkspaceDriveMedia(req, res) {
+    const fileId = String(req.params.fileId || "");
+    const variant = String(req.params.variant || "thumb");
+    if (variant !== "thumb" && variant !== "preview") {
+      res.status(400).json({ error: "Invalid media variant." });
+      return;
+    }
+    let user = null;
+    const { user: bearerUser } = await resolveOptionalUser(req);
+    if (bearerUser) {
+      user = bearerUser;
+    } else {
+      const tokenParam = typeof req.query.at === "string" ? req.query.at : "";
+      const verified = verifyAdminMediaToken(tokenParam);
+      if (verified) {
+        user = store.getUserByUid(verified.uid) || null;
+      }
+    }
+    if (!user || user.status !== "active") {
+      res.status(401).json({ error: "Workspace media authentication required." });
+      return;
+    }
+    const recentFiles = recentSyncedFilesByUser.get(user.uid);
+    const ownsFile = store.isDriveFileAuthorizedForUser(user.uid, fileId) || Boolean(recentFiles?.has(fileId));
+    if (!ownsFile && user.role !== "super_admin") {
+      res.status(403).json({ error: "You do not have permission to access this Google Drive file." });
+      return;
+    }
+    try {
+      const maxDim = variant === "thumb" ? 560 : 1600;
+      const { buffer, contentType } = await drive.fetchThumbnailBuffer(fileId, maxDim);
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", "private, max-age=1800");
+      res.send(buffer);
+    } catch {
+      res.status(502).json({ error: "Unable to load preview from Google Drive." });
+    }
+  }
+  app2.get("/api/workspace/drive-media/:fileId/:variant", handleWorkspaceDriveMedia);
+  app2.get("/api/admin/drive-media/:fileId/:variant", handleWorkspaceDriveMedia);
+  app2.post("/api/drive/verify-folder", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const rawUrl = typeof req.body?.folderUrl === "string" ? req.body.folderUrl : "";
+    const extracted = extractDriveFolderId(rawUrl);
+    if (!extracted.valid || !extracted.folderId) {
+      res.status(400).json({ error: extracted.error || "Invalid Google Drive folder URL." });
+      return;
+    }
+    if (!drive.getStatus(false).configured) {
+      res.status(503).json({
+        error: "Google Drive integration is not configured on the server yet."
+      });
+      return;
+    }
+    try {
+      const folderInfo = await drive.getFolderOwnershipInfo(extracted.folderId);
+      const check = store.verifyDriveFolderOwnership(user, folderInfo);
+      await store.flushPersistence();
+      if (!check.ok) {
+        res.status(check.status).json({ error: check.error });
+        return;
+      }
+      res.json({
+        ok: true,
+        verified: check.verified,
+        authorization: check.authorization,
+        reason: check.verified ? void 0 : check.reason
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Unable to verify Google Drive folder."
+      });
+    }
+  });
+  app2.post("/api/drive/sync", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const useDemoSample = Boolean(req.body?.useDemoSample);
+    const rawUrl = typeof req.body?.folderUrl === "string" ? req.body.folderUrl : "";
+    if (useDemoSample) {
+      const sampleMedia = store.buildDemoSampleMedia("default-col");
+      res.json({
+        ok: true,
+        mode: "demo_sample",
+        folderId: "",
+        folderName: "Demo Sample Set",
+        media: sampleMedia,
+        unsupportedFiles: [],
+        message: "Loaded 6 demo photographs for testing your layout."
+      });
+      return;
+    }
+    const extracted = extractDriveFolderId(rawUrl);
+    if (!extracted.valid || !extracted.folderId) {
+      res.status(400).json({
+        ok: false,
+        error: extracted.error || "Invalid Google Drive folder link."
+      });
+      return;
+    }
+    if (!drive.getStatus(false).configured) {
+      res.status(503).json({
+        ok: false,
+        error: "Google Drive API service account credentials are not configured on the server."
+      });
+      return;
+    }
+    try {
+      const folderInfo = await drive.getFolderOwnershipInfo(extracted.folderId);
+      const ownership = store.verifyDriveFolderOwnership(user, folderInfo);
+      await store.flushPersistence();
+      if (!ownership.ok) {
+        res.status(ownership.status).json({
+          ok: false,
+          code: "FOLDER_OWNED_BY_OTHER",
+          error: ownership.error
         });
         return;
       }
-    }
-    const resolvedPath = resolveDemoImageFile(mediaItem.previewUrl);
-    if (!resolvedPath) {
-      res.status(404).json({ error: "Media asset unavailable." });
-      return;
-    }
-    res.setHeader("Content-Type", mediaItem.mimeType || "image/jpeg");
-    fs3.createReadStream(resolvedPath).pipe(res);
-  });
-  app2.post("/api/public/galleries/:slug/download-zip", async (req, res) => {
-    applyPrivateCacheHeaders(res);
-    const user = await requireAuth(req, res);
-    if (!user) return;
-    const slug = req.params.slug;
-    const gallery = store.findGalleryBySlug(slug);
-    if (!gallery || !store.canUserAccessGallery(user, gallery)) {
-      res.status(403).json({ error: "You do not have access to this gallery." });
-      return;
-    }
-    if (gallery.status !== "published" || isGalleryExpired(gallery.expiresAt)) {
-      res.status(404).json({ error: "Gallery unavailable or expired." });
-      return;
-    }
-    if (!gallery.allowBulkDownload) {
-      res.status(403).json({ error: "Bulk ZIP downloads are disabled for this gallery." });
-      return;
-    }
-    if (gallery.accessMode === "password") {
-      const passwordToken = extractGalleryPasswordToken(req);
-      if (!verifyGallerySessionToken(passwordToken, slug)) {
-        res.status(401).json({ error: "Gallery session required for bulk download." });
+      if (!ownership.verified) {
+        res.status(403).json({
+          ok: false,
+          code: "FOLDER_VERIFICATION_REQUIRED",
+          folderId: ownership.authorization.folderId,
+          folderName: ownership.authorization.folderName,
+          verificationToken: ownership.authorization.verificationToken,
+          error: ownership.reason
+        });
         return;
       }
-    }
-    const requestedIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds.filter((id) => typeof id === "string") : [];
-    if (requestedIds.length === 0) {
-      res.status(400).json({ error: "Select at least one photograph to download." });
-      return;
-    }
-    if (requestedIds.length > MAX_ZIP_FILES) {
-      res.status(400).json({
-        error: `Maximum ${MAX_ZIP_FILES} photographs per ZIP batch. Please download in smaller batches.`
+      const listed = await drive.validateAndListFolder(extracted.folderId);
+      const ownerMediaToken = issueAdminMediaToken(user.uid, 120);
+      let recentSet = recentSyncedFilesByUser.get(user.uid);
+      if (!recentSet) {
+        recentSet = /* @__PURE__ */ new Set();
+        recentSyncedFilesByUser.set(user.uid, recentSet);
+      }
+      const mappedMedia = listed.files.map((file, idx) => {
+        recentSet.add(file.driveFileId);
+        const encodedId = encodeURIComponent(file.driveFileId);
+        return {
+          id: `drv-${file.driveFileId.slice(0, 12)}-${idx}`,
+          galleryId: "pending",
+          driveFileId: file.driveFileId,
+          filename: file.filename,
+          mimeType: file.mimeType,
+          width: file.width,
+          height: file.height,
+          sizeBytes: file.sizeBytes,
+          collectionId: "default-col",
+          sortOrder: idx,
+          hidden: false,
+          isPhotostrip: file.height > file.width * 2.2,
+          takenAt: file.takenAt,
+          thumbUrl: `/api/workspace/drive-media/${encodedId}/thumb?at=${encodeURIComponent(ownerMediaToken)}`,
+          previewUrl: `/api/workspace/drive-media/${encodedId}/preview?at=${encodeURIComponent(ownerMediaToken)}`
+        };
       });
-      return;
-    }
-    const matchedItems = [];
-    let totalBytes = 0;
-    for (const id of requestedIds) {
-      const item = store.findMediaForGallery(gallery.id, id);
-      if (item) {
-        matchedItems.push(item);
-        totalBytes += item.sizeBytes || 0;
-      }
-    }
-    if (matchedItems.length === 0) {
-      res.status(404).json({ error: "No matching photographs found for this gallery." });
-      return;
-    }
-    if (totalBytes > MAX_ZIP_MB * 1024 * 1024) {
-      res.status(400).json({
-        error: `Selection exceeds the ${MAX_ZIP_MB} MB per-batch limit. Please download in batches.`
+      res.json({
+        ok: true,
+        mode: "live_drive",
+        folderId: listed.folderId,
+        folderName: listed.folderName,
+        authorization: ownership.authorization,
+        media: mappedMedia,
+        unsupportedFiles: listed.unsupportedFiles,
+        message: `Synchronized ${mappedMedia.length} photographs from "${listed.folderName}".`
       });
-      return;
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Unable to synchronize Google Drive folder."
+      });
     }
-    store.recordDownload(slug, "bulk", matchedItems.length);
-    const safeZipName = sanitizeDownloadFilename(`${gallery.slug}-photos.zip`);
-    res.setHeader("Content-Type", "application/zip");
-    res.setHeader("Content-Disposition", `attachment; filename="${safeZipName}"`);
-    const archive = await createZipArchive();
-    archive.on("error", (err) => {
-      if (!res.headersSent) {
-        res.status(500).json({ error: err.message });
-      } else {
-        res.end();
-      }
-    });
-    archive.pipe(res);
-    const usedNames = /* @__PURE__ */ new Set();
-    for (const item of matchedItems) {
-      let entryName = sanitizeDownloadFilename(item.filename);
-      if (usedNames.has(entryName)) {
-        const ext = path4.extname(entryName);
-        const base = path4.basename(entryName, ext);
-        entryName = `${base}_${item.id.slice(-4)}${ext}`;
-      }
-      usedNames.add(entryName);
-      if (item.driveFileId && driveProvider.getStatus().configured) {
-        try {
-          const { stream } = await driveProvider.streamOriginalFile(item.driveFileId);
-          archive.append(stream, { name: entryName });
-        } catch {
-        }
-      } else {
-        const resolved = resolveDemoImageFile(item.previewUrl);
-        if (resolved) {
-          archive.file(resolved, { name: entryName });
-        }
-      }
-    }
-    await archive.finalize();
   });
+  async function handleCreateGallery(req, res) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const body = req.body || {};
+    if (!body.gallery || !body.gallery.eventName) {
+      res.status(400).json({ error: "Gallery details and eventName are required." });
+      return;
+    }
+    const { ownerId: _ignoredOwnerId, ...safeGalleryInput } = body.gallery;
+    const result = store.createGallery(user, {
+      gallery: safeGalleryInput,
+      password: typeof body.password === "string" ? body.password : void 0,
+      collections: Array.isArray(body.collections) ? body.collections : [],
+      media: Array.isArray(body.media) ? body.media : []
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.status(201).json({
+      ok: true,
+      gallery: result.gallery,
+      collections: result.collections,
+      media: result.media
+    });
+  }
+  app2.post("/api/workspace/galleries", handleCreateGallery);
+  app2.post("/api/admin/galleries", handleCreateGallery);
+  async function handleUpdateGallery(req, res) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const id = String(req.params.id || "");
+    const { ownerId: _ignoredOwnerId, ...safePatch } = req.body || {};
+    const result = store.updateGallery(id, user.uid, safePatch);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.json({ ok: true, gallery: result.gallery });
+  }
+  app2.patch("/api/workspace/galleries/:id", handleUpdateGallery);
+  app2.patch("/api/admin/galleries/:id", handleUpdateGallery);
+  async function handlePublishGallery(req, res) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const result = store.publishGallery(String(req.params.id || ""), user.uid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.json({ ok: true, gallery: result.gallery });
+  }
+  app2.post("/api/workspace/galleries/:id/publish", handlePublishGallery);
+  app2.post("/api/admin/galleries/:id/publish", handlePublishGallery);
+  async function handleDuplicateGallery(req, res) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const result = store.duplicateGallery(String(req.params.id || ""), user);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.status(201).json({ ok: true, gallery: result.gallery });
+  }
+  app2.post("/api/workspace/galleries/:id/duplicate", handleDuplicateGallery);
+  app2.post("/api/admin/galleries/:id/duplicate", handleDuplicateGallery);
+  async function handleDeleteGallery(req, res) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const result = store.deleteGallery(String(req.params.id || ""), user.uid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.json({ ok: true });
+  }
+  app2.delete("/api/workspace/galleries/:id", handleDeleteGallery);
+  app2.delete("/api/admin/galleries/:id", handleDeleteGallery);
+  async function handleUpdateWorkspaceSettings(req, res) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const updated = store.updateWorkspaceSettings(user.uid, req.body || {});
+    await store.flushPersistence();
+    res.json({ ok: true, settings: updated });
+  }
+  app2.patch("/api/workspace/settings", handleUpdateWorkspaceSettings);
+  app2.patch("/api/admin/settings", handleUpdateWorkspaceSettings);
+  app2.get("/api/super-admin/overview", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    res.json({
+      ok: true,
+      overview: store.getSuperAdminOverview(),
+      platformSettings: store.getPlatformSettings(),
+      driveStatus: drive.getStatus(false),
+      persistence: store.getPersistenceStatus()
+    });
+  });
+  app2.get("/api/super-admin/users", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    res.json({
+      ok: true,
+      users: store.listUsersForSuperAdmin()
+    });
+  });
+  app2.patch("/api/super-admin/users/:uid", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    const targetUid = String(req.params.uid || "");
+    const status = req.body?.status === "active" || req.body?.status === "suspended" ? req.body.status : void 0;
+    const planId = typeof req.body?.planId === "string" ? req.body.planId : void 0;
+    if (!status && !planId) {
+      res.status(400).json({ error: 'Provide a valid status ("active" | "suspended") or planId.' });
+      return;
+    }
+    const result = store.updateUserBySuperAdmin(admin.uid, targetUid, { status, planId });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.json({ ok: true, user: result.user });
+  });
+  app2.get("/api/super-admin/plans", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    res.json({
+      ok: true,
+      plans: store.listPlans()
+    });
+  });
+  app2.put("/api/super-admin/plans/:planId", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    const planId = String(req.params.planId || "");
+    const updated = store.upsertPlan(planId, req.body || {});
+    if (!updated) {
+      res.status(404).json({ error: "Plan definition not found." });
+      return;
+    }
+    await store.flushPersistence();
+    res.json({ ok: true, plan: updated });
+  });
+  app2.get("/api/super-admin/settings", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    res.json({
+      ok: true,
+      settings: store.getPlatformSettings()
+    });
+  });
+  async function handleUpdatePlatformSettings(req, res) {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    const updated = store.updatePlatformSettings(req.body || {});
+    await store.flushPersistence();
+    res.json({ ok: true, settings: updated });
+  }
+  app2.patch("/api/super-admin/settings", handleUpdatePlatformSettings);
+  app2.put("/api/super-admin/settings", handleUpdatePlatformSettings);
   return app2;
 }
 

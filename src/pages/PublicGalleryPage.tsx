@@ -1,138 +1,136 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { KeyRound, Lock } from 'lucide-react';
+import { ArrowLeft, Clock, Lock, ShieldAlert, X } from 'lucide-react';
 import { GalleryRenderer } from '../components/GalleryRenderer';
 import { SafeImage } from '../components/SafeImage';
 import { useApp } from '../context/AppContext';
 import type { PublicGalleryMediaItem, PublicGalleryResponse } from '../types/gallery';
 import { formatEventDate } from '../utils/galleryUtils';
 
+function getOrCreateGuestSessionKey(): string {
+  try {
+    const existing = localStorage.getItem('pg_guest_session');
+    if (existing) return existing;
+    const next = `g-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    localStorage.setItem('pg_guest_session', next);
+    return next;
+  } catch {
+    return `g-${Date.now().toString(36)}`;
+  }
+}
+
 export function PublicGalleryPage() {
-  const { gallerySlug } = useParams<{ gallerySlug: string }>();
+  const { gallerySlug = '' } = useParams<{ gallerySlug: string }>();
   const navigate = useNavigate();
-  const { currentUser, authReady, getAuthHeaders, publicSiteInfo } = useApp();
+  const { authReady, currentUser, getAuthHeaders } = useApp();
 
   const [loading, setLoading] = useState(true);
-  const [response, setResponse] = useState<PublicGalleryResponse | null>(null);
-  // Short-lived gallery password session token held strictly in React memory (never localStorage)
-  const [passwordSessionToken, setPasswordSessionToken] = useState<string | null>(null);
+  const [data, setData] = useState<PublicGalleryResponse | null>(null);
+  const [sessionToken, setSessionToken] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem(`pg_unlock_${gallerySlug}`) || '';
+    } catch {
+      return '';
+    }
+  });
   const [passwordInput, setPasswordInput] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
-  const storageFavKey = `papergallery_favs_${gallerySlug || ''}`;
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
     try {
-      const raw = sessionStorage.getItem(storageFavKey);
-      return raw ? JSON.parse(raw) : [];
+      const saved = localStorage.getItem(`pg_favs_${gallerySlug}`);
+      return saved ? (JSON.parse(saved) as string[]) : [];
     } catch {
       return [];
     }
   });
 
-  const [sessionKey] = useState<string>(() => {
-    try {
-      const existing = sessionStorage.getItem('papergallery_guest_session');
-      if (existing) return existing;
-      const fresh = `guest-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      sessionStorage.setItem('papergallery_guest_session', fresh);
-      return fresh;
-    } catch {
-      return `guest-${Date.now()}`;
-    }
-  });
-
-  // Prevent search engine indexing of private client galleries
-  useEffect(() => {
-    const meta = document.createElement('meta');
-    meta.name = 'robots';
-    meta.content = 'noindex, nofollow';
-    document.head.appendChild(meta);
-    return () => {
-      document.head.removeChild(meta);
-    };
-  }, []);
-
-  const showNotice = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => setToastMsg(null), 3500);
-  }, []);
-
-  // Redirect unauthenticated visitors immediately to login with safe ?next= return path
-  useEffect(() => {
-    if (authReady && !currentUser && gallerySlug) {
-      const nextTarget = `/g/${encodeURIComponent(gallerySlug)}`;
-      navigate(`/login?next=${encodeURIComponent(nextTarget)}`, { replace: true });
-    }
-  }, [authReady, currentUser, gallerySlug, navigate]);
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), 3500);
+  };
 
   const fetchGallery = useCallback(
-    async (pwdTokenOverride?: string | null) => {
-      if (!gallerySlug || !currentUser) return;
+    async (overrideSessionToken?: string) => {
       setLoading(true);
       try {
-        const authHeaders = await getAuthHeaders();
-        const activePwdToken =
-          pwdTokenOverride !== undefined ? pwdTokenOverride : passwordSessionToken;
-        const headers: Record<string, string> = { ...authHeaders };
-        if (activePwdToken) {
-          headers['X-Gallery-Session'] = activePwdToken;
+        const tokenToUse = overrideSessionToken ?? sessionToken;
+        const headers: Record<string, string> = {};
+        if (currentUser) {
+          const authHeaders = await getAuthHeaders();
+          Object.assign(headers, authHeaders);
         }
+        if (tokenToUse) headers['X-Gallery-Session'] = tokenToUse;
+
+        const visitKey = `pg_visited_${gallerySlug}`;
+        let isNewSession = false;
+        try {
+          if (!sessionStorage.getItem(visitKey)) {
+            isNewSession = true;
+            sessionStorage.setItem(visitKey, '1');
+          }
+        } catch {
+          // ignore
+        }
+        if (isNewSession) headers['X-PG-New-Session'] = '1';
+
         const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}`, {
           headers,
           cache: 'no-store',
         });
-        const data = (await res.json()) as PublicGalleryResponse;
-        if (res.status === 401 || data.state === 'auth_required') {
-          const nextTarget = `/g/${encodeURIComponent(gallerySlug)}`;
-          navigate(`/login?next=${encodeURIComponent(nextTarget)}`, { replace: true });
+        const body = (await res.json()) as PublicGalleryResponse;
+
+        if (res.status === 401 && body.status === 'auth_required') {
+          navigate(`/login?next=${encodeURIComponent(`/g/${gallerySlug}`)}`, { replace: true });
           return;
         }
-        setResponse(data);
-        if (data.gallery?.eventName) {
-          document.title = `${data.gallery.eventName} · ${data.gallery.config.businessName}`;
+
+        setData(body);
+        if (body.status === 'ready' && body.gallery) {
+          document.title = `${body.gallery.eventName} · ${body.gallery.config.businessName || 'PaperGallery'}`;
         }
       } catch {
-        setResponse({
-          state: 'unavailable',
-          message: 'Unable to load this gallery right now. Please refresh shortly.',
-        });
+        setData({ status: 'unavailable', message: 'Unable to load this gallery right now.' });
       } finally {
         setLoading(false);
       }
     },
-    [gallerySlug, currentUser, getAuthHeaders, passwordSessionToken, navigate],
+    [currentUser, gallerySlug, getAuthHeaders, navigate, sessionToken],
   );
 
   useEffect(() => {
-    if (authReady && currentUser) {
-      void fetchGallery();
-    }
-  }, [authReady, currentUser, fetchGallery]);
+    if (!authReady) return;
+    void fetchGallery();
+  }, [authReady, fetchGallery]);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!gallerySlug) return;
     setUnlockError(null);
     setUnlocking(true);
     try {
-      const authHeaders = await getAuthHeaders();
       const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/unlock`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: passwordInput }),
       });
-      const data = await res.json();
+      const body = await res.json();
       if (!res.ok) {
-        setUnlockError(data.error || 'Incorrect gallery password.');
+        setUnlockError(body.error || 'Incorrect password.');
         return;
       }
-      setPasswordSessionToken(data.accessToken);
+      const nextToken = body.sessionToken as string;
+      setSessionToken(nextToken);
+      try {
+        sessionStorage.setItem(`pg_unlock_${gallerySlug}`, nextToken);
+      } catch {
+        // ignore
+      }
       setPasswordInput('');
-      await fetchGallery(data.accessToken);
+      await fetchGallery(nextToken);
     } catch {
-      setUnlockError('Unable to verify password. Please try again.');
+      setUnlockError('Unable to verify password right now.');
     } finally {
       setUnlocking(false);
     }
@@ -142,7 +140,7 @@ export function PublicGalleryPage() {
     setFavoriteIds((prev) => {
       const next = prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId];
       try {
-        sessionStorage.setItem(storageFavKey, JSON.stringify(next));
+        localStorage.setItem(`pg_favs_${gallerySlug}`, JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -152,13 +150,16 @@ export function PublicGalleryPage() {
 
   const handleDownloadSingle = async (item: PublicGalleryMediaItem) => {
     try {
-      const authHeaders = await getAuthHeaders();
-      const headers: Record<string, string> = { ...authHeaders };
-      if (passwordSessionToken) headers['X-Gallery-Session'] = passwordSessionToken;
+      const headers: Record<string, string> = {};
+      if (currentUser) {
+        Object.assign(headers, await getAuthHeaders());
+      }
+      if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
+
       const res = await fetch(item.downloadUrl, { headers });
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        showNotice(errData.error || 'Unable to download photograph.');
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Download is unavailable for this photograph.');
         return;
       }
       const blob = await res.blob();
@@ -166,31 +167,36 @@ export function PublicGalleryPage() {
       const a = document.createElement('a');
       a.href = url;
       a.download = item.filename;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-      showNotice(`Downloading ${item.filename}`);
+      showToast(`Downloading ${item.filename}`);
     } catch {
-      showNotice('Download interrupted. Please try again.');
+      showToast('Unable to download photograph.');
     }
   };
 
   const handleDownloadZip = async (items: PublicGalleryMediaItem[], batchLabel?: string) => {
-    if (!gallerySlug || items.length === 0) return;
     try {
-      const authHeaders = await getAuthHeaders();
-      const headers: Record<string, string> = { 'Content-Type': 'application/json', ...authHeaders };
-      if (passwordSessionToken) headers['X-Gallery-Session'] = passwordSessionToken;
-      const res = await fetch(
-        `/api/public/galleries/${encodeURIComponent(gallerySlug)}/download-zip`,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ mediaIds: items.map((i) => i.id) }),
-        },
-      );
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (currentUser) {
+        Object.assign(headers, await getAuthHeaders());
+      }
+      if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
+
+      const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/download-zip`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mediaIds: items.map((i) => i.id),
+          batchLabel,
+          sessionToken: sessionToken || undefined,
+        }),
+      });
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        showNotice(errData.error || 'Unable to build ZIP download.');
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Unable to generate ZIP archive.');
         return;
       }
       const blob = await res.blob();
@@ -198,12 +204,38 @@ export function PublicGalleryPage() {
       const a = document.createElement('a');
       a.href = url;
       a.download = `${gallerySlug}${batchLabel ? `-${batchLabel}` : ''}-photos.zip`;
+      document.body.appendChild(a);
       a.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-      showNotice(`ZIP ready (${items.length} photographs).`);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+      showToast(`Prepared ZIP with ${items.length} original photographs.`);
     } catch {
-      showNotice('Bulk download interrupted. Please retry.');
+      showToast('Unable to prepare ZIP archive.');
     }
+  };
+
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      showToast('Gallery link copied to clipboard.');
+    } catch {
+      showToast('Copy the URL from your browser address bar.');
+    }
+  };
+
+  const handleShareLink = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: data?.gallery?.eventName || 'Event Gallery',
+          url: window.location.href,
+        });
+        return;
+      } catch {
+        // User cancelled share
+      }
+    }
+    await handleCopyLink();
   };
 
   const handleSubmitFavorites = async (payload: {
@@ -212,199 +244,176 @@ export function PublicGalleryPage() {
     note: string;
     isPrintInquiry: boolean;
   }) => {
-    if (!gallerySlug || favoriteIds.length === 0) return;
-    const authHeaders = await getAuthHeaders();
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...authHeaders };
-    if (passwordSessionToken) headers['X-Gallery-Session'] = passwordSessionToken;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (currentUser) {
+      Object.assign(headers, await getAuthHeaders());
+    }
+    if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
+
     const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/favorites`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        sessionKey,
-        guestName: payload.guestName,
-        guestEmail: payload.guestEmail,
-        note: payload.note,
+        sessionKey: getOrCreateGuestSessionKey(),
         mediaIds: favoriteIds,
-        isPrintInquiry: payload.isPrintInquiry,
+        ...payload,
       }),
     });
     if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || 'Unable to submit favorites.');
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || 'Could not send favorites shortlist.');
+      throw new Error(err.error || 'Submission failed');
     }
-    showNotice('Your favorites shortlist has been submitted.');
+    showToast('Your favorite photographs have been shared with the photographer.');
   };
 
-  const handleCopyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      showNotice('Gallery link copied.');
-    } catch {
-      showNotice('Copy the link from your browser address bar.');
-    }
-  };
-
-  const handleShareLink = async () => {
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: response?.gallery?.eventName || 'Event Gallery',
-          url: window.location.href,
-        });
-      } catch {
-        // cancelled
-      }
-    } else {
-      void handleCopyLink();
-    }
-  };
-
-  if (!authReady || loading) {
+  if (loading || !authReady) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F7F6F2] text-[#171717] px-6">
-        <p className="font-editorial text-2xl animate-pulse">Opening private gallery…</p>
-      </div>
-    );
-  }
-
-  // Generic Non-Leaky Access Restricted State (Zero private gallery details exposed)
-  if (response?.state === 'forbidden') {
-    const contactEmail = publicSiteInfo.contactEmail || 'hello@paperdreamscebu.com';
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F7F6F2] text-[#171717] px-6">
-        <div className="max-w-md w-full border border-[#E4E0DA] bg-white p-8 sm:p-10 rounded-[4px] text-center space-y-5">
-          <div className="w-11 h-11 mx-auto border border-[#E4E0DA] rounded-full flex items-center justify-center text-[#6A625A]">
-            <Lock className="w-4 h-4" />
-          </div>
-          <div>
-            <p className="text-[10px] uppercase tracking-[0.22em] text-[#6A625A]">
-              PRIVATE ACCESS RESTRICTED
-            </p>
-            <h1 className="font-editorial text-[34px] leading-tight mt-2">
-              You don&apos;t have access to this gallery.
-            </h1>
-          </div>
-          <p className="text-[13px] leading-relaxed text-[#4E4842]">
-            {response.message ||
-              'This private gallery is restricted to invited accounts. If you have an invitation code or link, redeem it below or verify that you are signed in with the right email address.'}
-          </p>
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-            <Link
-              to="/my-galleries"
-              className="w-full sm:w-auto px-5 py-2.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px]"
-            >
-              My Galleries
-            </Link>
-            <Link
-              to="/invite"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-[13px] font-medium border border-[#D8D3CB] text-[#171717] rounded-[4px]"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              Redeem Invitation
-            </Link>
-          </div>
-          <p className="text-[12px] text-[#6A625A] pt-2">
-            Need help?{' '}
-            <a href={`mailto:${contactEmail}`} className="underline underline-offset-4 text-[#171717]">
-              Contact {publicSiteInfo.businessName || 'Paper Dreams Cebu'}
-            </a>
-          </p>
+      <div className="min-h-screen bg-[#F9F8F5] text-[#191919] flex flex-col items-center justify-center p-8 space-y-4">
+        <p className="font-editorial text-2xl">Opening gallery…</p>
+        <div className="w-32 h-0.5 bg-[#191919]/15 overflow-hidden">
+          <div className="w-1/2 h-full bg-[#B98094] animate-pulse" />
         </div>
       </div>
     );
   }
 
-  // Password-Protected Lock Screen (for authorized members when gallery also requires password)
-  if (response?.state === 'locked' && response.lockedPreview) {
-    const lp = response.lockedPreview;
+  if (data?.status === 'forbidden') {
+    return (
+      <div className="min-h-screen bg-[#F7F6F2] text-[#171717] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-[#E4E0DA] p-8 sm:p-10 text-center space-y-5 rounded-[4px]">
+          <ShieldAlert className="w-7 h-7 mx-auto text-[#B5A89B]" />
+          <div className="space-y-2">
+            <p className="text-[10px] uppercase tracking-[0.22em] text-[#6A625A]">
+              Private Gallery
+            </p>
+            <h1 className="font-editorial text-3xl sm:text-4xl font-normal">Owner Access Only</h1>
+            <p className="text-sm text-[#4E4842] leading-relaxed">
+              {data.message || 'This gallery is set to private and can only be viewed by its owner.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Link
+              to={currentUser ? '/dashboard' : '/'}
+              className="px-5 py-2.5 text-xs font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
+            >
+              {currentUser ? 'Return to Dashboard' : 'Return Home'}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!data || data.status === 'unavailable' || data.status === 'expired') {
+    return (
+      <div className="min-h-screen bg-[#F9F8F5] text-[#191919] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-[#191919]/10 p-8 sm:p-10 text-center space-y-5">
+          <Clock className="w-7 h-7 mx-auto text-[#B98094]" />
+          <h1 className="font-editorial text-4xl font-medium">
+            {data?.status === 'expired' ? 'Gallery archived' : 'Gallery unavailable'}
+          </h1>
+          <p className="text-sm text-[#6E6A67] leading-relaxed">
+            {data?.message ||
+              'This gallery link is not published or is no longer active. Please reach out to your photographer if you need access.'}
+          </p>
+          <div className="pt-2 flex items-center justify-center">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2 text-xs font-medium underline underline-offset-4 hover:text-[#B98094]"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Return to PaperGallery
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (data.status === 'locked' && data.lockedPreview) {
+    const lp = data.lockedPreview;
+    const dark = lp.theme === 'dark';
     return (
       <div
-        style={{ backgroundColor: lp.backgroundColor }}
-        className="min-h-screen grid lg:grid-cols-2"
+        className={`min-h-screen grid lg:grid-cols-2 ${
+          dark ? 'bg-[#141413] text-[#F9F8F5]' : 'bg-[#F9F8F5] text-[#191919]'
+        }`}
       >
         <div className="relative min-h-[38vh] lg:min-h-screen overflow-hidden bg-[#191919]">
-          <SafeImage src={lp.coverUrl} alt={lp.eventName} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/35" />
+          <SafeImage
+            src={lp.coverPreviewUrl}
+            alt={lp.eventName}
+            className="w-full h-full object-cover opacity-80"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
+          <div className="absolute bottom-8 left-8 right-8 text-[#F9F8F5] space-y-2">
+            <p className="text-xs tracking-[0.2em] uppercase opacity-80">
+              {formatEventDate(lp.eventDate)}
+            </p>
+            <h1 className="font-editorial text-4xl sm:text-5xl font-medium leading-tight">
+              {lp.eventName}
+            </h1>
+            <p className="text-xs tracking-[0.16em] opacity-80">{lp.businessName}</p>
+          </div>
         </div>
 
-        <div
-          className={`flex flex-col justify-center px-6 sm:px-14 py-14 ${
-            lp.theme === 'dark' ? 'text-[#F9F8F5]' : 'text-[#191919]'
-          }`}
-        >
-          <div className="max-w-sm w-full mx-auto space-y-6">
+        <div className="flex items-center justify-center p-8 sm:p-14">
+          <form onSubmit={handleUnlock} className="max-w-sm w-full space-y-6">
             <div className="space-y-2">
-              <p className="text-xs tracking-[0.2em] uppercase opacity-70">{lp.businessName}</p>
-              <h1 className="font-editorial text-4xl leading-tight">{lp.eventName}</h1>
-              <p className="text-xs opacity-70">{formatEventDate(lp.eventDate)}</p>
+              <div className="inline-flex items-center gap-2 text-xs opacity-75">
+                <Lock className="w-3.5 h-3.5" style={{ color: lp.accentColor }} />
+                <span>Password-Protected Gallery</span>
+              </div>
+              <h2 className="font-editorial text-3xl font-medium">Enter event password</h2>
+              <p className="text-xs opacity-70 leading-relaxed">
+                Enter the password provided by {lp.businessName} to view and download photographs. No account is required.
+              </p>
             </div>
 
-            <form onSubmit={handleUnlock} className="space-y-4 pt-2">
-              <label className="block space-y-1.5">
-                <span className="text-xs opacity-80 inline-flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5" /> Enter gallery password
-                </span>
-                <input
-                  type="password"
-                  required
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Gallery password"
-                  aria-label="Gallery password"
-                  className="w-full px-4 py-3 text-sm bg-transparent border border-current/25 focus:outline-none focus:border-[#B98094]"
-                />
-              </label>
-
-              {unlockError && (
-                <p role="alert" className="text-xs text-[#E58A9B]">
-                  {unlockError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={unlocking}
-                style={{ backgroundColor: lp.accentColor, color: lp.theme === 'dark' ? '#191919' : '#FFFFFF' }}
-                className="w-full py-3 text-xs font-semibold tracking-wide uppercase hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+            {unlockError && (
+              <div
+                role="alert"
+                className="p-3.5 text-xs border border-red-500/40 bg-red-500/10 text-red-500"
               >
-                {unlocking ? 'Verifying…' : 'Open Gallery'}
-              </button>
-            </form>
+                {unlockError}
+              </div>
+            )}
 
-            <p className="text-xs opacity-60 pt-6 font-editorial italic">{lp.footerMessage}</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
+            <label className="block space-y-1.5">
+              <span className="text-xs opacity-75">Gallery password</span>
+              <input
+                type="password"
+                required
+                autoFocus
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="Enter password"
+                className={`w-full px-4 py-3 text-sm bg-transparent border focus:outline-none ${
+                  dark ? 'border-white/20 focus:border-white' : 'border-[#191919]/20 focus:border-[#191919]'
+                }`}
+              />
+            </label>
 
-  // Expired or Unavailable Gallery State
-  if (!response || response.state !== 'ready' || !response.gallery) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F7F6F2] text-[#171717] px-6 text-center">
-        <div className="max-w-md space-y-4">
-          <p className="text-xs tracking-[0.2em] uppercase text-[#6A625A]">Paper Dreams Cebu</p>
-          <h1 className="font-editorial text-4xl">
-            {response?.state === 'expired' ? 'This gallery has expired' : 'Gallery unavailable'}
-          </h1>
-          <p className="text-sm text-[#4E4842] leading-relaxed">
-            {response?.message ||
-              'This link may have been archived, expired, or mistyped. Please contact your event organizer or Paper Dreams Cebu.'}
-          </p>
-          <div className="pt-2">
-            <Link
-              to="/my-galleries"
-              className="inline-block px-5 py-2.5 text-xs font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px]"
+            <button
+              type="submit"
+              disabled={unlocking}
+              className={`w-full py-3 text-xs font-medium tracking-wide transition-opacity disabled:opacity-50 cursor-pointer ${
+                dark ? 'bg-[#F9F8F5] text-[#141413]' : 'bg-[#191919] text-[#F9F8F5]'
+              }`}
             >
-              Return to My Galleries
-            </Link>
-          </div>
+              {unlocking ? 'Verifying…' : 'Open Gallery'}
+            </button>
+          </form>
         </div>
       </div>
     );
   }
 
-  const g = response.gallery;
+  if (data.status !== 'ready' || !data.gallery || !data.media) {
+    return null;
+  }
+
+  const g = data.gallery;
 
   return (
     <div className="min-h-screen relative">
@@ -414,11 +423,12 @@ export function PublicGalleryPage() {
         description={g.description}
         config={g.config}
         collections={g.collections}
-        media={g.media}
+        media={data.media}
         allowIndividualDownload={g.allowIndividualDownload}
         allowBulkDownload={g.allowBulkDownload}
         maxZipFiles={g.maxZipFiles}
         maxZipMb={g.maxZipMb}
+        showPlatformAttribution={g.showPlatformAttribution}
         favoriteIds={favoriteIds}
         onToggleFavorite={handleToggleFavorite}
         onDownloadSingle={handleDownloadSingle}
@@ -428,12 +438,15 @@ export function PublicGalleryPage() {
         onSubmitFavorites={handleSubmitFavorites}
       />
 
-      {toastMsg && (
+      {toast && (
         <div
           aria-live="polite"
-          className="fixed bottom-6 right-6 z-50 px-4 py-3 text-xs bg-[#191919] text-[#F9F8F5] shadow-md"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 bg-[#191919] text-[#F9F8F5] text-xs shadow-lg border border-white/10 max-w-xs"
         >
-          {toastMsg}
+          <span>{toast}</span>
+          <button type="button" onClick={() => setToast(null)} aria-label="Dismiss">
+            <X className="w-3.5 h-3.5 opacity-70" />
+          </button>
         </div>
       )}
     </div>

@@ -32,6 +32,7 @@ interface GalleryRendererProps {
   allowBulkDownload: boolean;
   maxZipFiles?: number;
   maxZipMb?: number;
+  showPlatformAttribution?: boolean;
   isPreview?: boolean;
   favoriteIds?: string[];
   onToggleFavorite?: (mediaId: string) => void;
@@ -58,6 +59,7 @@ export function GalleryRenderer({
   allowBulkDownload,
   maxZipFiles = 50,
   maxZipMb = 250,
+  showPlatformAttribution = true,
   isPreview = false,
   favoriteIds = [],
   onToggleFavorite,
@@ -875,7 +877,7 @@ export function GalleryRenderer({
           {config.bookingCtaEnabled && safeMessengerUrl && (
             <div className="space-y-3 pb-4">
               <p style={{ color: config.bodyColor }} className="text-xs">
-                Planning an upcoming wedding, debut, or corporate event in Cebu?
+                Planning an upcoming wedding, celebration, or event?
               </p>
               <a
                 href={safeMessengerUrl}
@@ -888,7 +890,7 @@ export function GalleryRenderer({
                 className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
               >
                 <MessageCircle className="w-4 h-4" />
-                {config.bookingCtaLabel || 'Inquire on Messenger'}
+                {config.bookingCtaLabel || 'Inquire Now'}
               </a>
             </div>
           )}
@@ -897,7 +899,7 @@ export function GalleryRenderer({
             style={{ fontFamily: headingFontFamily, color: config.headingColor }}
             className="text-xl sm:text-2xl italic"
           >
-            {config.footerMessage || 'Beautiful moments, captured by Paper Dreams Cebu.'}
+            {config.footerMessage || `Photographs delivered by ${config.businessName || 'PaperGallery'}.`}
           </p>
 
           <div
@@ -920,6 +922,18 @@ export function GalleryRenderer({
               </a>
             )}
           </div>
+
+          {showPlatformAttribution && (
+            <p
+              style={{ color: config.bodyColor }}
+              className="pt-4 text-[11px] tracking-[0.14em] uppercase opacity-60"
+            >
+              Powered by{' '}
+              <a href="/" className="underline underline-offset-4 hover:opacity-100">
+                PaperGallery
+              </a>
+            </p>
+          )}
         </footer>
       )}
 
@@ -1134,7 +1148,7 @@ export function GalleryRenderer({
                     onChange={(e) => setIsPrintInquiry(e.target.checked)}
                     className="accent-[#191919]"
                   />
-                  <span>Request additional print / album quote from Paper Dreams Cebu</span>
+                  <span>Request additional print / album quote from {config.businessName || 'the studio'}</span>
                 </label>
 
                 <div className="flex justify-end gap-2 pt-2">

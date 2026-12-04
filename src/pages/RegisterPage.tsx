@@ -6,17 +6,14 @@ import { useApp } from '../context/AppContext';
 import {
   formatFirebaseAuthError,
   registerWithEmailPassword,
-  signInWithGoogleAccount,
 } from '../lib/firebase';
 import { isSafeInternalPath } from '../utils/galleryUtils';
 
 export function RegisterPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { currentUser, userProfile, authReady, syncUserSession } = useApp();
-
-  const safeNext = isSafeInternalPath(searchParams.get('next'));
-  const nextQuery = safeNext ? `?next=${encodeURIComponent(safeNext)}` : '';
+  const { currentUser, userProfile, authReady, publicSiteInfo, syncUserSession, signInWithGoogle } =
+    useApp();
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -27,43 +24,58 @@ export function RegisterPage() {
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const rawNext = searchParams.get('next');
+  const safeNext = isSafeInternalPath(rawNext);
+
   useEffect(() => {
-    if (authReady && currentUser && userProfile && userProfile.status === 'active') {
-      if (safeNext && !safeNext.startsWith('/admin')) {
-        navigate(safeNext, { replace: true });
-      } else {
-        navigate(userProfile.role === 'admin' ? '/admin' : '/my-galleries', { replace: true });
-      }
+    document.title = 'Create Account · PaperGallery';
+  }, []);
+
+  useEffect(() => {
+    if (authReady && currentUser && userProfile) {
+      navigate(safeNext || '/dashboard', { replace: true });
     }
-  }, [authReady, currentUser, userProfile]);
+  }, [authReady, currentUser, userProfile, navigate, safeNext]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    const trimmedName = fullName.trim();
-    if (trimmedName.length < 2) {
-      setError('Please enter your full name.');
+    if (!publicSiteInfo.registrationOpen) {
+      setError('New account registration is currently paused. Please check back soon.');
       return;
     }
-    if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+
+    const cleanedName = fullName.trim();
+    const cleanedEmail = email.trim();
+
+    if (cleanedName.length < 2) {
+      setError('Please enter your name or studio name (at least 2 characters).');
+      return;
+    }
+    if (!cleanedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
       setError('Please enter a valid email address.');
       return;
     }
-    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-      setError('Password must be at least 8 characters and include both a letter and a number.');
+    if (password.length < 8) {
+      setError('Please choose a password of at least 8 characters.');
       return;
     }
     if (password !== confirmPassword) {
-      setError('Passwords do not match.');
+      setError('The password confirmation does not match.');
       return;
     }
 
     setSubmitting(true);
     try {
-      await registerWithEmailPassword(trimmedName, email, password);
-      await syncUserSession(trimmedName, true);
-      navigate(`/verify-email${nextQuery}`, { replace: true });
+      await registerWithEmailPassword(cleanedName, cleanedEmail, password);
+      const profile = await syncUserSession(cleanedName);
+      if (!profile) {
+        setError('Unable to initialize your workspace. Please try signing in.');
+        return;
+      }
+      // Give newly registered users immediate access to their own gallery dashboard
+      navigate(safeNext || '/dashboard', { replace: true });
     } catch (err) {
       setError(formatFirebaseAuthError(err));
     } finally {
@@ -73,15 +85,18 @@ export function RegisterPage() {
 
   const handleGoogleSignUp = async () => {
     setError(null);
+    if (!publicSiteInfo.registrationOpen) {
+      setError('New account registration is currently paused.');
+      return;
+    }
     setGoogleSubmitting(true);
     try {
-      await signInWithGoogleAccount();
-      const profile = await syncUserSession(undefined, true);
-      if (safeNext && (!safeNext.startsWith('/admin') || profile?.role === 'admin')) {
-        navigate(safeNext, { replace: true });
-      } else {
-        navigate(profile?.role === 'admin' ? '/admin' : '/my-galleries', { replace: true });
+      const profile = await signInWithGoogle();
+      if (!profile) {
+        setError('Google sign-up did not complete. Please try again.');
+        return;
       }
+      navigate(safeNext || '/dashboard', { replace: true });
     } catch (err) {
       setError(formatFirebaseAuthError(err));
     } finally {
@@ -89,31 +104,27 @@ export function RegisterPage() {
     }
   };
 
+  const loginHref = safeNext ? `/login?next=${encodeURIComponent(safeNext)}` : '/login';
+
   return (
     <AuthSplitShell
-      eyebrow="CLIENT ACCOUNT"
-      title="Create your private account."
-      subtitle={
-        safeNext?.startsWith('/invite/')
-          ? 'Create a free PaperGallery account to claim your gallery invitation.'
-          : 'A single private account to revisit, favorite, and download all of your Paper Dreams Cebu galleries.'
-      }
-      footer={
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[13px] text-[#6A625A]">
-          <span>Already have an account?</span>
-          <Link
-            to={`/login${nextQuery}`}
-            className="font-medium text-[#171717] underline underline-offset-4 hover:text-[#6A625A]"
-          >
-            Sign in
-          </Link>
-        </div>
-      }
+      eyebrow="EARLY ACCESS · FREE ACCOUNT"
+      title="Create your workspace"
+      subtitle="Get instant access to your own gallery studio. Connect Google Drive, design client galleries, and share links in minutes."
     >
+      {!publicSiteInfo.registrationOpen && (
+        <div
+          role="alert"
+          className="mb-6 px-4 py-3 border border-[#C68A96] bg-[#F5EAEF] text-[#6B2D3A] text-[13px] rounded-[4px]"
+        >
+          New account registration is currently paused by the platform administrator.
+        </div>
+      )}
+
       {error && (
         <div
           role="alert"
-          className="mb-5 px-4 py-3 border border-[#C68A96] bg-[#F5EAEF] text-[#6B2D3A] text-[13px] rounded-[4px]"
+          className="mb-6 px-4 py-3 border border-[#C68A96] bg-[#F5EAEF] text-[#6B2D3A] text-[13px] leading-relaxed rounded-[4px]"
         >
           {error}
         </div>
@@ -121,8 +132,11 @@ export function RegisterPage() {
 
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <div>
-          <label htmlFor="reg-name" className="block text-[12px] font-medium text-[#171717] mb-1.5">
-            Full name
+          <label
+            htmlFor="reg-name"
+            className="block text-[12px] font-medium tracking-[0.02em] text-[#171717] mb-1.5"
+          >
+            Your name or studio name
           </label>
           <input
             id="reg-name"
@@ -131,13 +145,16 @@ export function RegisterPage() {
             required
             value={fullName}
             onChange={(e) => setFullName(e.target.value)}
-            placeholder="Isabella Reyes"
-            className="w-full px-3.5 py-2.5 text-[14px] bg-white border border-[#D8D3CB] rounded-[4px] text-[#171717] placeholder:text-[#9A9188] focus:outline-none focus:border-[#171717]"
+            placeholder="e.g., Clara Reyes Photography"
+            className="w-full px-3.5 py-2.5 text-[14px] bg-white border border-[#D8D3CB] rounded-[4px] text-[#171717] placeholder:text-[#9A938C] focus:outline-none focus:border-[#171717] transition-colors"
           />
         </div>
 
         <div>
-          <label htmlFor="reg-email" className="block text-[12px] font-medium text-[#171717] mb-1.5">
+          <label
+            htmlFor="reg-email"
+            className="block text-[12px] font-medium tracking-[0.02em] text-[#171717] mb-1.5"
+          >
             Email address
           </label>
           <input
@@ -147,13 +164,16 @@ export function RegisterPage() {
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-            className="w-full px-3.5 py-2.5 text-[14px] bg-white border border-[#D8D3CB] rounded-[4px] text-[#171717] placeholder:text-[#9A9188] focus:outline-none focus:border-[#171717]"
+            placeholder="you@studio.com"
+            className="w-full px-3.5 py-2.5 text-[14px] bg-white border border-[#D8D3CB] rounded-[4px] text-[#171717] placeholder:text-[#9A938C] focus:outline-none focus:border-[#171717] transition-colors"
           />
         </div>
 
         <div>
-          <label htmlFor="reg-password" className="block text-[12px] font-medium text-[#171717] mb-1.5">
+          <label
+            htmlFor="reg-password"
+            className="block text-[12px] font-medium tracking-[0.02em] text-[#171717] mb-1.5"
+          >
             Password
           </label>
           <div className="relative">
@@ -162,16 +182,17 @@ export function RegisterPage() {
               type={showPassword ? 'text' : 'password'}
               autoComplete="new-password"
               required
+              minLength={8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 8 characters with letters & numbers"
-              className="w-full px-3.5 py-2.5 pr-11 text-[14px] bg-white border border-[#D8D3CB] rounded-[4px] text-[#171717] placeholder:text-[#9A9188] focus:outline-none focus:border-[#171717]"
+              placeholder="At least 8 characters"
+              className="w-full px-3.5 py-2.5 pr-10 text-[14px] bg-white border border-[#D8D3CB] rounded-[4px] text-[#171717] placeholder:text-[#9A938C] focus:outline-none focus:border-[#171717] transition-colors"
             />
             <button
               type="button"
-              onClick={() => setShowPassword((v) => !v)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#6A625A] hover:text-[#171717] cursor-pointer"
+              onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6A625A] hover:text-[#171717] cursor-pointer"
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
@@ -179,7 +200,10 @@ export function RegisterPage() {
         </div>
 
         <div>
-          <label htmlFor="reg-confirm" className="block text-[12px] font-medium text-[#171717] mb-1.5">
+          <label
+            htmlFor="reg-confirm"
+            className="block text-[12px] font-medium tracking-[0.02em] text-[#171717] mb-1.5"
+          >
             Confirm password
           </label>
           <input
@@ -190,34 +214,31 @@ export function RegisterPage() {
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             placeholder="Re-enter your password"
-            className="w-full px-3.5 py-2.5 text-[14px] bg-white border border-[#D8D3CB] rounded-[4px] text-[#171717] placeholder:text-[#9A9188] focus:outline-none focus:border-[#171717]"
+            className="w-full px-3.5 py-2.5 text-[14px] bg-white border border-[#D8D3CB] rounded-[4px] text-[#171717] placeholder:text-[#9A938C] focus:outline-none focus:border-[#171717] transition-colors"
           />
         </div>
 
         <button
           type="submit"
-          disabled={submitting || googleSubmitting}
-          className="w-full py-3 px-5 bg-[#171717] text-[#F7F6F2] text-[13px] font-medium tracking-[0.02em] rounded-[4px] hover:bg-[#2B2927] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+          disabled={submitting || googleSubmitting || !publicSiteInfo.registrationOpen}
+          className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 text-[13px] font-medium tracking-[0.03em] bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] disabled:opacity-60 transition-colors cursor-pointer"
         >
           {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-          Create Account
+          Start Creating for Free
         </button>
       </form>
 
-      <div className="relative my-6">
-        <div className="absolute inset-0 flex items-center" aria-hidden="true">
-          <div className="w-full border-t border-[#E4E0DA]" />
-        </div>
-        <div className="relative flex justify-center text-[11px] uppercase tracking-[0.18em]">
-          <span className="bg-[#F7F6F2] px-3 text-[#6A625A]">Or</span>
-        </div>
+      <div className="my-5 flex items-center gap-4">
+        <span className="h-px flex-1 bg-[#E4E0DA]" />
+        <span className="text-[11px] uppercase tracking-[0.18em] text-[#7A726A]">or</span>
+        <span className="h-px flex-1 bg-[#E4E0DA]" />
       </div>
 
       <button
         type="button"
         onClick={handleGoogleSignUp}
-        disabled={submitting || googleSubmitting}
-        className="w-full py-3 px-5 bg-white border border-[#D8D3CB] text-[#171717] text-[13px] font-medium rounded-[4px] hover:border-[#171717] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-3 cursor-pointer"
+        disabled={submitting || googleSubmitting || !publicSiteInfo.registrationOpen}
+        className="w-full inline-flex items-center justify-center gap-3 py-2.5 px-4 text-[13px] font-medium bg-white border border-[#D8D3CB] text-[#171717] rounded-[4px] hover:border-[#171717] disabled:opacity-60 transition-colors cursor-pointer"
       >
         {googleSubmitting ? (
           <Loader2 className="w-4 h-4 animate-spin" />
@@ -225,24 +246,34 @@ export function RegisterPage() {
           <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
             <path
               fill="#4285F4"
-              d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+              d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
             />
             <path
               fill="#34A853"
-              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+              d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
             />
             <path
               fill="#FBBC05"
-              d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+              d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
             />
             <path
               fill="#EA4335"
-              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+              d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
             />
           </svg>
         )}
         Continue with Google
       </button>
+
+      <p className="mt-6 text-[13px] text-[#4E4842] text-center">
+        Already have an account?{' '}
+        <Link
+          to={loginHref}
+          className="font-medium text-[#171717] underline underline-offset-4 hover:text-[#7A3E48]"
+        >
+          Sign in
+        </Link>
+      </p>
     </AuthSplitShell>
   );
 }

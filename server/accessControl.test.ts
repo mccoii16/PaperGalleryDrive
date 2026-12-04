@@ -3,65 +3,157 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import type { AddressInfo } from 'node:net';
-import { createApiApp } from './apiApp';
+import { createApiApp, type ApiDriveAdapter } from './apiApp';
 import { GalleryServerStore } from './store';
 import type { VerifiedFirebaseToken } from './firebaseAuth';
+import { createDefaultDesignConfig } from '../src/utils/galleryUtils';
+
+interface MockDriveFolder {
+  name: string;
+  ownerEmails: string[];
+  description: string;
+  files: Array<{ id: string; filename: string }>;
+}
 
 interface TestHarness {
   baseUrl: string;
   store: GalleryServerStore;
   tokens: Record<string, VerifiedFirebaseToken>;
+  mockFolders: Record<string, MockDriveFolder>;
   close: () => Promise<void>;
 }
 
 async function createTestServer(): Promise<TestHarness> {
-  const tmpFile = path.join(os.tmpdir(), `pg-rbac-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
+  const tmpFile = path.join(
+    os.tmpdir(),
+    `pg-saas-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
+  );
   const store = new GalleryServerStore(tmpFile);
 
   const nowSec = Math.floor(Date.now() / 1000);
   const tokens: Record<string, VerifiedFirebaseToken> = {
-    'tok-admin': {
-      uid: 'uid-admin',
+    'tok-super-admin': {
+      uid: 'uid-super-admin',
       email: 'martiligando@gmail.com',
       emailVerified: true,
-      fullName: 'Paper Dreams Admin',
+      fullName: 'Marti Super Admin',
       signInProvider: 'google.com',
       iat: nowSec - 60,
       exp: nowSec + 3600,
     },
-    'tok-client-a': {
-      uid: 'uid-client-a',
-      email: 'alice@example.com',
+    'tok-user-a': {
+      uid: 'uid-user-a',
+      email: 'alice@studio-a.com',
       emailVerified: true,
-      fullName: 'Alice Client',
+      fullName: 'Alice Photographer',
       signInProvider: 'password',
       iat: nowSec - 60,
       exp: nowSec + 3600,
     },
-    'tok-client-b': {
-      uid: 'uid-client-b',
-      email: 'bob@example.com',
+    'tok-user-b': {
+      uid: 'uid-user-b',
+      email: 'bob@studio-b.com',
       emailVerified: true,
-      fullName: 'Bob Guest',
+      fullName: 'Bob Booths',
       signInProvider: 'password',
       iat: nowSec - 60,
       exp: nowSec + 3600,
     },
-    'tok-unverified-c': {
-      uid: 'uid-client-c',
-      email: 'clara@example.com',
-      emailVerified: false,
-      fullName: 'Clara Unverified',
+    'tok-user-c-unmatched': {
+      uid: 'uid-user-c',
+      email: 'clara@studio-c.com',
+      emailVerified: true,
+      fullName: 'Clara Studio',
       signInProvider: 'password',
       iat: nowSec - 60,
       exp: nowSec + 3600,
     },
   };
 
+  const mockFolders: Record<string, MockDriveFolder> = {
+    '1FolderOwnedByAlice1234567890abcd': {
+      name: 'Alice Wedding Folder',
+      ownerEmails: ['alice@studio-a.com'],
+      description: 'Wedding selects for Alice Studio',
+      files: [{ id: 'driveFileAlice00001', filename: 'ALICE_001.jpg' }],
+    },
+    '1FolderOwnedByClara1234567890abcd': {
+      name: 'Clara Challenge Folder',
+      ownerEmails: ['different-drive-email@gmail.com'],
+      description: 'Initial folder description without token',
+      files: [{ id: 'driveFileClara00001', filename: 'CLARA_001.jpg' }],
+    },
+  };
+
+  const mockDrive: ApiDriveAdapter = {
+    getStatus(includeShareEmail = false) {
+      return {
+        configured: true,
+        mode: 'service_account',
+        serviceAccountEmailMasked: 'svc***@project.iam.gserviceaccount.com',
+        ...(includeShareEmail
+          ? { serviceAccountShareEmail: 'svc-reader@project.iam.gserviceaccount.com' }
+          : {}),
+        lastError: null,
+        setupSteps: ['Share folder with Viewer permission.'],
+      };
+    },
+    async getFolderOwnershipInfo(folderId: string) {
+      const f = mockFolders[folderId];
+      if (!f) throw new Error('Folder not found');
+      return {
+        folderId,
+        folderName: f.name,
+        ownerEmails: f.ownerEmails,
+        description: f.description,
+        mimeType: 'application/vnd.google-apps.folder',
+        trashed: false,
+      };
+    },
+    async validateAndListFolder(folderId: string) {
+      const f = mockFolders[folderId];
+      if (!f) {
+        throw new Error('Folder not found');
+      }
+      return {
+        folderId,
+        folderName: f.name,
+        files: f.files.map((file) => ({
+          driveFileId: file.id,
+          filename: file.filename,
+          mimeType: 'image/jpeg',
+          width: 1600,
+          height: 1200,
+          sizeBytes: 1_500_000,
+          takenAt: new Date().toISOString(),
+        })),
+        unsupportedFiles: [],
+      };
+    },
+    async primeFolderThumbnailLinks() {
+      // No-op in tests
+    },
+    getCachedThumbnailLink() {
+      return null;
+    },
+    async fetchThumbnailBuffer() {
+      return { buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), contentType: 'image/jpeg' };
+    },
+    async streamOriginalFile(fileId: string) {
+      return {
+        stream: Readable.from([Buffer.from('fake-jpeg-bytes')]),
+        contentType: 'image/jpeg',
+        filename: `${fileId}.jpg`,
+      };
+    },
+  };
+
   const app = createApiApp({
     store,
-    tokenVerifier: async (raw) => (raw && tokens[raw] ? tokens[raw] : null),
+    drive: mockDrive,
+    verifyIdToken: async (raw) => (raw && tokens[raw] ? tokens[raw] : null),
   });
 
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
@@ -74,6 +166,7 @@ async function createTestServer(): Promise<TestHarness> {
     baseUrl,
     store,
     tokens,
+    mockFolders,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
@@ -111,267 +204,365 @@ async function apiJson(
   return { res, json, text };
 }
 
-test('End-to-end RBAC, private-by-default gallery isolation, invitations, and live revocation', async () => {
+test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, public visitors, and Super Admin governance', async () => {
   const harness = await createTestServer();
   try {
-    const { baseUrl, tokens } = harness;
+    const { baseUrl, mockFolders } = harness;
 
-    // 1. Public site info leaks ZERO private gallery records
+    // 1. Public site info loads cleanly and exposes ZERO private gallery records or service account emails
     const siteInfo = await apiJson(baseUrl, '/api/public/site-info');
     assert.equal(siteInfo.res.status, 200);
-    assert.equal((siteInfo.json?.site as { businessName: string })?.businessName, 'Paper Dreams Cebu');
+    assert.equal(siteInfo.json?.appName, 'PaperGallery');
     assert.equal('galleries' in (siteInfo.json || {}), false);
 
-    // 2. Unauthenticated requests to private/admin endpoints return 401 + private/no-store + noindex
-    const anonEndpoints = [
-      '/api/admin/bootstrap',
-      '/api/admin/clients',
-      '/api/client/galleries',
-      '/api/public/galleries/cebu-garden-wedding',
-      '/api/media/cebu-garden-wedding/m-wed-1/thumb',
-    ];
-    for (const ep of anonEndpoints) {
+    // 2. Unauthenticated requests to workspace & super-admin endpoints return 401
+    for (const ep of [
+      '/api/workspace/bootstrap',
+      '/api/super-admin/overview',
+      '/api/super-admin/users',
+      '/api/super-admin/plans',
+      '/api/super-admin/settings',
+    ]) {
       const r = await apiJson(baseUrl, ep);
       assert.equal(r.res.status, 401, `Expected 401 on ${ep}`);
-      assert.equal(r.res.headers.get('cache-control'), 'private, no-store, max-age=0');
-      assert.equal(r.res.headers.get('x-robots-tag'), 'noindex, nofollow');
-      assert.equal(r.text.includes('Sophia & Mateo'), false, `Leaked gallery title on ${ep}`);
+    }
+    const anonPatchSettings = await apiJson(baseUrl, '/api/workspace/settings', {
+      method: 'PATCH',
+      body: { businessName: 'Unauthorized' },
+    });
+    assert.equal(anonPatchSettings.res.status, 401);
+
+    // 3. Public visitors CAN view published Unlisted galleries WITHOUT logging in
+    const pubUnlisted = await apiJson(baseUrl, '/api/public/galleries/cebu-garden-wedding');
+    assert.equal(pubUnlisted.res.status, 200);
+    assert.equal(pubUnlisted.json?.status, 'ready');
+
+    // 4. Public visitors see password lock screen on Password-Protected gallery & unlock without account
+    const pubLocked = await apiJson(baseUrl, '/api/public/galleries/ayala-corporate-gala');
+    assert.equal(pubLocked.res.status, 200);
+    assert.equal(pubLocked.json?.status, 'locked');
+
+    const badUnlock = await apiJson(baseUrl, '/api/public/galleries/ayala-corporate-gala/unlock', {
+      method: 'POST',
+      body: { password: 'wrong-password' },
+    });
+    assert.equal(badUnlock.res.status, 401);
+
+    const goodUnlock = await apiJson(baseUrl, '/api/public/galleries/ayala-corporate-gala/unlock', {
+      method: 'POST',
+      body: { password: 'cebu2026' },
+    });
+    assert.equal(goodUnlock.res.status, 200);
+    const sessionToken = goodUnlock.json?.sessionToken as string;
+    assert.ok(sessionToken);
+
+    const pubUnlocked = await apiJson(baseUrl, '/api/public/galleries/ayala-corporate-gala', {
+      headers: { 'x-gallery-session': sessionToken },
+    });
+    assert.equal(pubUnlocked.res.status, 200);
+    assert.equal(pubUnlocked.json?.status, 'ready');
+
+    // 5. Draft galleries are strictly unavailable to public visitors
+    const pubDraft = await apiJson(baseUrl, '/api/public/galleries/camille-ken-studio');
+    assert.equal(pubDraft.res.status, 200);
+    assert.equal(pubDraft.json?.status, 'unavailable');
+
+    // 6. Super Admin authenticates, claims legacy galleries, and can access /api/super-admin/*
+    const saSession = await apiJson(baseUrl, '/api/auth/session', {
+      method: 'POST',
+      token: 'tok-super-admin',
+    });
+    assert.equal(saSession.res.status, 200);
+    assert.equal((saSession.json?.profile as { role: string })?.role, 'super_admin');
+
+    const saBootstrap = await apiJson(baseUrl, '/api/workspace/bootstrap', {
+      token: 'tok-super-admin',
+    });
+    assert.equal(saBootstrap.res.status, 200);
+    assert.ok(
+      Array.isArray(saBootstrap.json?.galleries) && saBootstrap.json.galleries.length >= 3,
+      'Super Admin should claim legacy seeded galleries',
+    );
+
+    // 7. User A registers via self-service (NO invitation required), gets role='user' + planId='early_access' + empty workspace
+    const userASession = await apiJson(baseUrl, '/api/auth/session', {
+      method: 'POST',
+      token: 'tok-user-a',
+      body: { fullName: 'Alice Photographer' },
+    });
+    assert.equal(userASession.res.status, 200);
+    assert.equal((userASession.json?.profile as { role: string })?.role, 'user');
+    assert.equal((userASession.json?.profile as { planId: string })?.planId, 'early_access');
+
+    const userABootstrap = await apiJson(baseUrl, '/api/workspace/bootstrap', {
+      token: 'tok-user-a',
+    });
+    assert.equal(userABootstrap.res.status, 200);
+    assert.deepEqual(userABootstrap.json?.galleries, []);
+
+    // 8. Privilege escalation rejection: User A cannot set role/status/planId via PATCH /api/account/profile
+    const escalate = await apiJson(baseUrl, '/api/account/profile', {
+      method: 'PATCH',
+      token: 'tok-user-a',
+      body: { fullName: 'Alice Studio', role: 'super_admin', planId: 'studio', status: 'suspended' },
+    });
+    assert.equal(escalate.res.status, 403);
+
+    const validProfileUpdate = await apiJson(baseUrl, '/api/account/profile', {
+      method: 'PATCH',
+      token: 'tok-user-a',
+      body: { fullName: 'Alice Studio' },
+    });
+    assert.equal(validProfileUpdate.res.status, 200);
+    assert.equal((validProfileUpdate.json?.profile as { role: string })?.role, 'user');
+    assert.equal((validProfileUpdate.json?.profile as { planId: string })?.planId, 'early_access');
+    assert.equal((validProfileUpdate.json?.profile as { fullName: string })?.fullName, 'Alice Studio');
+
+    // 9. Standard users are blocked (403) from all /api/super-admin/* endpoints
+    for (const ep of [
+      '/api/super-admin/overview',
+      '/api/super-admin/users',
+      '/api/super-admin/plans',
+      '/api/super-admin/settings',
+    ]) {
+      const denied = await apiJson(baseUrl, ep, { token: 'tok-user-a' });
+      assert.equal(denied.res.status, 403, `Standard user must get 403 on ${ep}`);
     }
 
-    // 3. Admin authenticates and bootstraps workspace
-    const adminSession = await apiJson(baseUrl, '/api/auth/session', {
+    // 10. Drive Folder Ownership Verification (Automatic Owner Email Match) for User A
+    const aliceSync = await apiJson(baseUrl, '/api/drive/sync', {
       method: 'POST',
-      token: 'tok-admin',
+      token: 'tok-user-a',
+      body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByAlice1234567890abcd' },
     });
-    assert.equal(adminSession.res.status, 200);
-    assert.equal((adminSession.json?.profile as { role: string })?.role, 'admin');
+    assert.equal(aliceSync.res.status, 200);
+    assert.equal(aliceSync.json?.ok, true);
+    assert.equal(aliceSync.json?.folderId, '1FolderOwnedByAlice1234567890abcd');
 
-    const bootstrap = await apiJson(baseUrl, '/api/admin/bootstrap', { token: 'tok-admin' });
-    assert.equal(bootstrap.res.status, 200);
-    assert.ok(Array.isArray(bootstrap.json?.galleries) && bootstrap.json.galleries.length >= 2);
-
-    // 4. Client A registers/syncs: strictly receives role='client', cannot escalate via PATCH /api/account/profile
-    const clientASession = await apiJson(baseUrl, '/api/auth/session', {
+    // 11. Cross-tenant Drive Folder Hijacking Prevention: User B CANNOT sync or verify User A's folder!
+    await apiJson(baseUrl, '/api/auth/session', { method: 'POST', token: 'tok-user-b' });
+    const bobHijackSync = await apiJson(baseUrl, '/api/drive/sync', {
       method: 'POST',
-      token: 'tok-client-a',
-      body: { fullName: 'Alice Client' },
+      token: 'tok-user-b',
+      body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByAlice1234567890abcd' },
     });
-    assert.equal(clientASession.res.status, 200);
-    assert.equal((clientASession.json?.profile as { role: string })?.role, 'client');
+    assert.equal(bobHijackSync.res.status, 403);
+    assert.equal(bobHijackSync.json?.code, 'FOLDER_OWNED_BY_OTHER');
 
-    const escalationAttempt = await apiJson(baseUrl, '/api/account/profile', {
-      method: 'PATCH',
-      token: 'tok-client-a',
-      body: { fullName: 'Alice Updated', role: 'admin', status: 'disabled' },
-    });
-    assert.equal(escalationAttempt.res.status, 200);
-    assert.equal((escalationAttempt.json?.profile as { role: string })?.role, 'client');
-    assert.equal((escalationAttempt.json?.profile as { fullName: string })?.fullName, 'Alice Updated');
-
-    // Client A cannot access admin routes (403)
-    const clientAdminAttempt = await apiJson(baseUrl, '/api/admin/bootstrap', { token: 'tok-client-a' });
-    assert.equal(clientAdminAttempt.res.status, 403);
-
-    // Client A starts with zero galleries and gets 403 (zero metadata leaked) on any private gallery
-    const clientAInitial = await apiJson(baseUrl, '/api/client/galleries', { token: 'tok-client-a' });
-    assert.equal(clientAInitial.res.status, 200);
-    assert.deepEqual(clientAInitial.json?.galleries, []);
-
-    const clientADenied = await apiJson(baseUrl, '/api/public/galleries/cebu-garden-wedding', {
-      token: 'tok-client-a',
-    });
-    assert.equal(clientADenied.res.status, 403);
-    assert.equal(clientADenied.json?.state, 'forbidden');
-    assert.equal(clientADenied.text.includes('Sophia & Mateo'), false);
-
-    // 5. Admin grants Client A access to Gallery 1 (gal-cebu-wedding) by email
-    const grantRes = await apiJson(baseUrl, '/api/admin/galleries/gal-cebu-wedding/access/grant', {
-      method: 'POST',
-      token: 'tok-admin',
-      body: { email: 'alice@example.com' },
-    });
-    assert.equal(grantRes.res.status, 201);
-    assert.equal(grantRes.json?.kind, 'membership');
-
-    // Client A now sees ONLY Gallery 1 in /api/client/galleries
-    const clientAGalleries = await apiJson(baseUrl, '/api/client/galleries', { token: 'tok-client-a' });
-    assert.equal(clientAGalleries.res.status, 200);
-    const listA = clientAGalleries.json?.galleries as Array<{ galleryId: string; slug: string; coverUrl: string }>;
-    assert.equal(listA.length, 1);
-    assert.equal(listA[0].slug, 'cebu-garden-wedding');
-
-    // Client A can fetch Gallery 1 metadata & authenticated thumbnail proxy
-    const gallery1Res = await apiJson(baseUrl, '/api/public/galleries/cebu-garden-wedding', {
-      token: 'tok-client-a',
-    });
-    assert.equal(gallery1Res.res.status, 200);
-    assert.equal(gallery1Res.json?.state, 'ready');
-    const thumbUrl = (gallery1Res.json?.gallery as { media: Array<{ thumbUrl: string }> }).media[0].thumbUrl;
-    assert.ok(thumbUrl.startsWith('/api/media/cebu-garden-wedding/'));
-    assert.ok(thumbUrl.includes('mt='));
-
-    const thumbFetch = await fetch(`${baseUrl}${thumbUrl}`);
-    assert.equal(thumbFetch.status, 200);
-    assert.equal(thumbFetch.headers.get('cache-control'), 'private, no-store, max-age=0');
-
-    // Client A is STILL strictly denied access to Gallery 2 (maya-paolo-photobooth)
-    const gallery2Denied = await apiJson(baseUrl, '/api/public/galleries/maya-paolo-photobooth', {
-      token: 'tok-client-a',
-    });
-    assert.equal(gallery2Denied.res.status, 403);
-    assert.equal(gallery2Denied.text.includes('Maya'), false);
-
-    // 6. Pending Email Assignment: unverified Clara does NOT claim until emailVerified=true
-    const pendingGrant = await apiJson(baseUrl, '/api/admin/galleries/gal-maya-photobooth/access/grant', {
-      method: 'POST',
-      token: 'tok-admin',
-      body: { email: 'clara@example.com' },
-    });
-    assert.equal(pendingGrant.res.status, 201);
-    assert.equal(pendingGrant.json?.kind, 'pending_assignment');
-
-    const claraUnverifiedSync = await apiJson(baseUrl, '/api/auth/session', {
-      method: 'POST',
-      token: 'tok-unverified-c',
-    });
-    assert.equal(claraUnverifiedSync.res.status, 200);
-    assert.equal(claraUnverifiedSync.json?.claimedCount, 0);
-
-    const claraDeniedBeforeVerify = await apiJson(baseUrl, '/api/public/galleries/maya-paolo-photobooth', {
-      token: 'tok-unverified-c',
-    });
-    assert.equal(claraDeniedBeforeVerify.res.status, 403);
-
-    // Now Clara verifies her email -> sync automatically claims membership
-    tokens['tok-unverified-c'] = { ...tokens['tok-unverified-c'], emailVerified: true };
-    const claraVerifiedSync = await apiJson(baseUrl, '/api/auth/session', {
-      method: 'POST',
-      token: 'tok-unverified-c',
-    });
-    assert.equal(claraVerifiedSync.res.status, 200);
-    assert.equal(claraVerifiedSync.json?.claimedCount, 1);
-
-    const claraAllowedAfterVerify = await apiJson(baseUrl, '/api/public/galleries/maya-paolo-photobooth', {
-      token: 'tok-unverified-c',
-    });
-    assert.equal(claraAllowedAfterVerify.res.status, 200);
-    assert.equal(claraAllowedAfterVerify.json?.state, 'ready');
-
-    // 7. Single-use invitation: Bob redeems once; Alice gets 410 (exhausted)
-    const singleInvite = await apiJson(baseUrl, '/api/admin/galleries/gal-maya-photobooth/invitations', {
-      method: 'POST',
-      token: 'tok-admin',
-      body: { invitationType: 'single_use', label: 'VIP Single Invite' },
-    });
-    assert.equal(singleInvite.res.status, 201);
-    const singleToken = singleInvite.json?.token as string;
-    const singleCode = singleInvite.json?.accessCode as string;
-    assert.ok(singleToken && singleCode);
-
-    // Preview leaks zero gallery details
-    const previewRes = await apiJson(baseUrl, `/api/invitations/preview/${encodeURIComponent(singleToken)}`);
-    assert.equal(previewRes.res.status, 200);
-    assert.equal(previewRes.json?.valid, true);
-    assert.equal(previewRes.text.includes('Maya'), false);
-
-    // Bob redeems via access code
-    const bobRedeem = await apiJson(baseUrl, '/api/invitations/redeem', {
-      method: 'POST',
-      token: 'tok-client-b',
-      body: { accessCode: singleCode },
-    });
-    assert.equal(bobRedeem.res.status, 200);
-    assert.equal(bobRedeem.json?.gallerySlug, 'maya-paolo-photobooth');
-
-    // Alice tries to reuse exhausted single-use invitation -> 410
-    const aliceReuse = await apiJson(baseUrl, '/api/invitations/redeem', {
-      method: 'POST',
-      token: 'tok-client-a',
-      body: { token: singleToken },
-    });
-    assert.equal(aliceReuse.res.status, 410);
-
-    // 8. Multi-use invitation with revocation vs membership revocation
-    const multiInvite = await apiJson(baseUrl, '/api/admin/galleries/gal-cebu-wedding/invitations', {
-      method: 'POST',
-      token: 'tok-admin',
-      body: { invitationType: 'multi_use', maxRedemptions: 5, label: 'Photobooth QR' },
-    });
-    assert.equal(multiInvite.res.status, 201);
-    const multiToken = multiInvite.json?.token as string;
-    const multiId = (multiInvite.json?.invitation as { id: string }).id;
-
-    // Bob redeems multi-use invitation
-    const bobMultiRedeem = await apiJson(baseUrl, '/api/invitations/redeem', {
-      method: 'POST',
-      token: 'tok-client-b',
-      body: { token: multiToken },
-    });
-    assert.equal(bobMultiRedeem.res.status, 200);
-
-    // Revoking invitation stops new redemptions (Clara blocked) while keeping Bob's existing membership
-    const revokeLinkRes = await apiJson(baseUrl, `/api/admin/invitations/${encodeURIComponent(multiId)}/revoke`, {
-      method: 'POST',
-      token: 'tok-admin',
-    });
-    assert.equal(revokeLinkRes.res.status, 200);
-
-    const claraRevokedInvite = await apiJson(baseUrl, '/api/invitations/redeem', {
-      method: 'POST',
-      token: 'tok-unverified-c',
-      body: { token: multiToken },
-    });
-    assert.equal(claraRevokedInvite.res.status, 410);
-
-    const bobStillAllowed = await apiJson(baseUrl, '/api/public/galleries/cebu-garden-wedding', {
-      token: 'tok-client-b',
-    });
-    assert.equal(bobStillAllowed.res.status, 200);
-
-    // Now revoke all memberships granted via that invitation -> Bob is immediately blocked!
-    const revokeGrantedRes = await apiJson(
+    // User B also cannot proxy User A's Drive file ID via /api/workspace/drive-media
+    const bobDriveProxyIdor = await apiJson(
       baseUrl,
-      `/api/admin/invitations/${encodeURIComponent(multiId)}/revoke-memberships`,
-      { method: 'POST', token: 'tok-admin' },
+      '/api/workspace/drive-media/driveFileAlice00001/thumb',
+      { token: 'tok-user-b' },
     );
-    assert.equal(revokeGrantedRes.res.status, 200);
-    assert.equal(revokeGrantedRes.json?.revokedCount, 1);
+    assert.equal(bobDriveProxyIdor.res.status, 403);
 
-    const bobBlockedAfterRevoke = await apiJson(baseUrl, '/api/public/galleries/cebu-garden-wedding', {
-      token: 'tok-client-b',
+    // 12. Challenge-Response Drive Verification (when Drive owner email differs from Firebase email)
+    await apiJson(baseUrl, '/api/auth/session', { method: 'POST', token: 'tok-user-c-unmatched' });
+    const claraChallenge = await apiJson(baseUrl, '/api/drive/sync', {
+      method: 'POST',
+      token: 'tok-user-c-unmatched',
+      body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByClara1234567890abcd' },
     });
-    assert.equal(bobBlockedAfterRevoke.res.status, 403);
+    assert.equal(claraChallenge.res.status, 403);
+    assert.equal(claraChallenge.json?.code, 'FOLDER_VERIFICATION_REQUIRED');
+    const tokenCode = claraChallenge.json?.verificationToken as string;
+    assert.ok(tokenCode?.startsWith('PG-VERIFY-'));
 
-    // 9. Immediate media revocation: revoking Alice's membership immediately invalidates her previously issued `mt` URL!
-    const revokeAliceRes = await apiJson(
+    // Clara places token in Drive folder description -> Verify succeeds -> Sync succeeds
+    mockFolders['1FolderOwnedByClara1234567890abcd'].description = `Portfolio ${tokenCode}`;
+    const claraVerify = await apiJson(baseUrl, '/api/drive/verify-folder', {
+      method: 'POST',
+      token: 'tok-user-c-unmatched',
+      body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByClara1234567890abcd' },
+    });
+    assert.equal(claraVerify.res.status, 200);
+    assert.equal(claraVerify.json?.verified, true);
+
+    const claraSyncAfter = await apiJson(baseUrl, '/api/drive/sync', {
+      method: 'POST',
+      token: 'tok-user-c-unmatched',
+      body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByClara1234567890abcd' },
+    });
+    assert.equal(claraSyncAfter.res.status, 200);
+    assert.equal(claraSyncAfter.json?.ok, true);
+
+    // 13. User A creates a Private gallery and an Unlisted gallery; User B cannot view/edit/publish/delete them
+    const aliceSettings = (userABootstrap.json?.settings || {}) as Parameters<
+      typeof createDefaultDesignConfig
+    >[0];
+
+    const aliceCreatePrivate = await apiJson(baseUrl, '/api/workspace/galleries', {
+      method: 'POST',
+      token: 'tok-user-a',
+      body: {
+        gallery: {
+          slug: 'alice-private-session',
+          eventName: 'Alice Private Session',
+          clientName: 'Private Client',
+          eventDate: '2026-12-20',
+          category: 'Studio session',
+          description: 'Owner only gallery',
+          status: 'published',
+          accessMode: 'private',
+          hasPassword: false,
+          allowIndividualDownload: true,
+          allowBulkDownload: true,
+          expiresAt: new Date(Date.now() + 86400000 * 30).toISOString(),
+          photoCount: 1,
+          driveFolderId: '1FolderOwnedByAlice1234567890abcd',
+          driveFolderName: 'Alice Wedding Folder',
+          driveLastSyncedAt: new Date().toISOString(),
+          isSampleDemo: false,
+          draftConfig: createDefaultDesignConfig(aliceSettings, 'm-alice-1'),
+          publishedConfig: createDefaultDesignConfig(aliceSettings, 'm-alice-1'),
+          hasUnpublishedChanges: false,
+        },
+        collections: [],
+        media: [
+          {
+            id: 'm-alice-1',
+            galleryId: 'pending',
+            driveFileId: 'driveFileAlice00001',
+            filename: 'ALICE_001.jpg',
+            mimeType: 'image/jpeg',
+            width: 1600,
+            height: 1200,
+            sizeBytes: 1_500_000,
+            collectionId: '',
+            sortOrder: 0,
+            hidden: false,
+            isPhotostrip: false,
+            takenAt: new Date().toISOString(),
+            thumbUrl: '',
+            previewUrl: '',
+          },
+        ],
+      },
+    });
+    assert.equal(aliceCreatePrivate.res.status, 201);
+    const aliceGalleryId = (aliceCreatePrivate.json?.gallery as { id: string }).id;
+
+    // Public anonymous visitor gets 401 auth_required on Private gallery
+    const anonPrivate = await apiJson(baseUrl, '/api/public/galleries/alice-private-session');
+    assert.equal(anonPrivate.res.status, 401);
+    assert.equal(anonPrivate.json?.status, 'auth_required');
+
+    // User B gets 403 forbidden on User A's Private gallery
+    const bobPrivate = await apiJson(baseUrl, '/api/public/galleries/alice-private-session', {
+      token: 'tok-user-b',
+    });
+    assert.equal(bobPrivate.res.status, 403);
+    assert.equal(bobPrivate.json?.status, 'forbidden');
+
+    // User A (owner) CAN open her own Private gallery
+    const alicePrivate = await apiJson(baseUrl, '/api/public/galleries/alice-private-session', {
+      token: 'tok-user-a',
+    });
+    assert.equal(alicePrivate.res.status, 200);
+    assert.equal(alicePrivate.json?.status, 'ready');
+
+    // Cross-tenant IDOR checks: User B cannot update, publish, duplicate, or delete User A's gallery
+    const bobPatch = await apiJson(
       baseUrl,
-      '/api/admin/galleries/gal-cebu-wedding/access/revoke',
-      { method: 'POST', token: 'tok-admin', body: { userId: 'uid-client-a' } },
+      `/api/workspace/galleries/${encodeURIComponent(aliceGalleryId)}`,
+      { method: 'PATCH', token: 'tok-user-b', body: { eventName: 'Hacked' } },
     );
-    assert.equal(revokeAliceRes.res.status, 200);
+    assert.equal(bobPatch.res.status, 403);
 
-    const revokedThumbFetch = await fetch(`${baseUrl}${thumbUrl}`);
-    assert.equal(revokedThumbFetch.status, 403, 'Previously issued media token must fail immediately after membership revocation');
+    const bobPublish = await apiJson(
+      baseUrl,
+      `/api/workspace/galleries/${encodeURIComponent(aliceGalleryId)}/publish`,
+      { method: 'POST', token: 'tok-user-b' },
+    );
+    assert.equal(bobPublish.res.status, 403);
 
-    // 10. Disabling a client account immediately blocks access
-    const disableClara = await apiJson(baseUrl, '/api/admin/clients/uid-client-c/status', {
+    const bobDuplicate = await apiJson(
+      baseUrl,
+      `/api/workspace/galleries/${encodeURIComponent(aliceGalleryId)}/duplicate`,
+      { method: 'POST', token: 'tok-user-b' },
+    );
+    assert.equal(bobDuplicate.res.status, 403);
+
+    const bobDelete = await apiJson(
+      baseUrl,
+      `/api/workspace/galleries/${encodeURIComponent(aliceGalleryId)}`,
+      { method: 'DELETE', token: 'tok-user-b' },
+    );
+    assert.equal(bobDelete.res.status, 403);
+
+    // User B's workspace remains completely empty and isolated
+    const bobBootstrap = await apiJson(baseUrl, '/api/workspace/bootstrap', {
+      token: 'tok-user-b',
+    });
+    assert.equal(bobBootstrap.res.status, 200);
+    assert.deepEqual(bobBootstrap.json?.galleries, []);
+
+    // 14. Per-user Workspace Branding Isolation: User A updates her studio name -> User B's settings unchanged
+    const aliceSettingsUpdate = await apiJson(baseUrl, '/api/workspace/settings', {
       method: 'PATCH',
-      token: 'tok-admin',
-      body: { status: 'disabled' },
+      token: 'tok-user-a',
+      body: { businessName: 'Alice Fine Art Photography' },
     });
-    assert.equal(disableClara.res.status, 200);
+    assert.equal(aliceSettingsUpdate.res.status, 200);
+    assert.equal(
+      (aliceSettingsUpdate.json?.settings as { businessName: string }).businessName,
+      'Alice Fine Art Photography',
+    );
 
-    const disabledClaraAccess = await apiJson(baseUrl, '/api/public/galleries/maya-paolo-photobooth', {
-      token: 'tok-unverified-c',
+    const bobBootstrapAfter = await apiJson(baseUrl, '/api/workspace/bootstrap', {
+      token: 'tok-user-b',
     });
-    assert.equal(disabledClaraAccess.res.status, 403);
+    assert.notEqual(
+      (bobBootstrapAfter.json?.settings as { businessName: string }).businessName,
+      'Alice Fine Art Photography',
+    );
 
-    // 11. Admin retains unrestricted access to any published gallery
-    const adminGalleryView = await apiJson(baseUrl, '/api/public/galleries/cebu-garden-wedding', {
-      token: 'tok-admin',
+    // 15. Super Admin platform overview, user suspension, plan update, and platform settings
+    const saOverview = await apiJson(baseUrl, '/api/super-admin/overview', {
+      token: 'tok-super-admin',
     });
-    assert.equal(adminGalleryView.res.status, 200);
-    assert.equal(adminGalleryView.json?.state, 'ready');
+    assert.equal(saOverview.res.status, 200);
+    assert.ok((saOverview.json?.overview as { totalUsers: number }).totalUsers >= 4);
+
+    // Suspend User B -> User B is immediately blocked (403) from workspace APIs
+    const suspendBob = await apiJson(baseUrl, '/api/super-admin/users/uid-user-b', {
+      method: 'PATCH',
+      token: 'tok-super-admin',
+      body: { status: 'suspended' },
+    });
+    assert.equal(suspendBob.res.status, 200);
+
+    const bobBlocked = await apiJson(baseUrl, '/api/workspace/bootstrap', {
+      token: 'tok-user-b',
+    });
+    assert.equal(bobBlocked.res.status, 403);
+
+    // Reactivate User B -> access restored
+    const reactivateBob = await apiJson(baseUrl, '/api/super-admin/users/uid-user-b', {
+      method: 'PATCH',
+      token: 'tok-super-admin',
+      body: { status: 'active', planId: 'pro' },
+    });
+    assert.equal(reactivateBob.res.status, 200);
+    assert.equal((reactivateBob.json?.user as { planId: string }).planId, 'pro');
+
+    const bobRestored = await apiJson(baseUrl, '/api/workspace/bootstrap', {
+      token: 'tok-user-b',
+    });
+    assert.equal(bobRestored.res.status, 200);
+
+    // Update platform settings
+    const updatePlatform = await apiJson(baseUrl, '/api/super-admin/settings', {
+      method: 'PUT',
+      token: 'tok-super-admin',
+      body: { earlyAccessBannerText: 'Welcome Early Access Photographers.' },
+    });
+    assert.equal(updatePlatform.res.status, 200);
+    assert.equal(
+      (updatePlatform.json?.settings as { earlyAccessBannerText: string }).earlyAccessBannerText,
+      'Welcome Early Access Photographers.',
+    );
   } finally {
     await harness.close();
   }

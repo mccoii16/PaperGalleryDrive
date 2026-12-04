@@ -217,7 +217,7 @@ export function GalleryEditorPage() {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-8 text-center space-y-4">
         <h1 className="font-editorial text-3xl">Gallery not found</h1>
-        <Link to="/admin/galleries" className="text-xs underline underline-offset-4">
+        <Link to="/galleries" className="text-xs underline underline-offset-4">
           Return to Galleries
         </Link>
       </div>
@@ -257,7 +257,7 @@ export function GalleryEditorPage() {
       <header className="h-14 px-3 sm:px-5 bg-[#F9F8F5] dark:bg-[#161514] border-b border-[#191919]/10 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <Link
-            to="/admin/galleries"
+            to="/galleries"
             aria-label="Back to galleries"
             className="w-8 h-8 flex items-center justify-center border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5 shrink-0"
           >
@@ -1010,22 +1010,22 @@ export function GalleryEditorPage() {
 
                   <div className="space-y-1.5">
                     <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Access mode</span>
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-3 gap-1.5">
                       <button
                         type="button"
                         onClick={() => void updateGallery(gallery.id, { accessMode: 'unlisted' })}
-                        className={`py-2 border ${
+                        className={`py-2 border text-[11px] ${
                           gallery.accessMode === 'unlisted'
                             ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
                             : 'border-[#191919]/12 dark:border-white/12'
                         }`}
                       >
-                        Unlisted Link
+                        Unlisted
                       </button>
                       <button
                         type="button"
                         onClick={() => void updateGallery(gallery.id, { accessMode: 'password' })}
-                        className={`py-2 border ${
+                        className={`py-2 border text-[11px] ${
                           gallery.accessMode === 'password'
                             ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
                             : 'border-[#191919]/12 dark:border-white/12'
@@ -1033,7 +1033,25 @@ export function GalleryEditorPage() {
                       >
                         Password
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => void updateGallery(gallery.id, { accessMode: 'private' })}
+                        className={`py-2 border text-[11px] ${
+                          gallery.accessMode === 'private'
+                            ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
+                            : 'border-[#191919]/12 dark:border-white/12'
+                        }`}
+                      >
+                        Private
+                      </button>
                     </div>
+                    <p className="text-[11px] text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
+                      {gallery.accessMode === 'unlisted'
+                        ? 'Anyone with the unique link or QR code can view without logging in.'
+                        : gallery.accessMode === 'password'
+                          ? 'Visitors unlock with the gallery password—no PaperGallery account needed.'
+                          : 'Private: only your signed-in account can view this gallery.'}
+                    </p>
                   </div>
 
                   {gallery.accessMode === 'password' && (

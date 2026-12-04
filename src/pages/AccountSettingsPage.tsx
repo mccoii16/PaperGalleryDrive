@@ -1,7 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { CheckCircle2, KeyRound, Loader2, LogOut, MailCheck, ShieldAlert } from 'lucide-react';
-import { ClientWorkspaceHeader } from '../components/ClientWorkspaceHeader';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  KeyRound,
+  Loader2,
+  LogOut,
+  MailCheck,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   formatFirebaseAuthError,
@@ -14,7 +22,8 @@ export function AccountSettingsPage() {
   const {
     currentUser,
     userProfile,
-    authReady,
+    plan,
+    isSuperAdmin,
     getAuthHeaders,
     syncUserSession,
     signOutAccount,
@@ -28,14 +37,8 @@ export function AccountSettingsPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    document.title = 'Account Settings · PaperGallery';
+    document.title = 'Account · PaperGallery';
   }, []);
-
-  useEffect(() => {
-    if (authReady && !currentUser) {
-      navigate('/login?next=%2Faccount', { replace: true });
-    }
-  }, [authReady, currentUser, navigate]);
 
   useEffect(() => {
     setFullName(userProfile?.fullName || currentUser?.displayName || '');
@@ -64,7 +67,7 @@ export function AccountSettingsPage() {
         return;
       }
       await updateCurrentUserDisplayName(cleaned).catch(() => {});
-      await syncUserSession(cleaned, false);
+      await syncUserSession(cleaned);
       pushToast('Profile name updated.', 'success');
     } catch {
       setError('Unable to save changes right now.');
@@ -93,143 +96,167 @@ export function AccountSettingsPage() {
     navigate('/');
   };
 
-  if (!authReady || !currentUser) {
-    return (
-      <div className="min-h-screen bg-[#F7F6F2] flex items-center justify-center">
-        <Loader2 className="w-5 h-5 animate-spin text-[#6A625A]" />
-      </div>
-    );
+  if (!currentUser) {
+    return null;
   }
 
   const isVerified = Boolean(currentUser.emailVerified || userProfile?.emailVerified);
 
   return (
-    <div className="min-h-screen bg-[#F7F6F2] text-[#171717] flex flex-col">
-      <ClientWorkspaceHeader />
+    <div className="max-w-[840px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      <div className="pb-6 border-b border-[#191919]/10 dark:border-white/10">
+        <Link
+          to="/dashboard"
+          className="inline-flex items-center gap-1.5 text-xs text-[#6E6A67] dark:text-[#A9A4A0] hover:text-[#191919] dark:hover:text-white mb-2"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
+        </Link>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-xs uppercase tracking-[0.2em] text-[#6E6A67] dark:text-[#A9A4A0] mb-1">
+              {isSuperAdmin ? 'SUPER ADMINISTRATOR ACCOUNT' : 'CREATOR ACCOUNT'}
+            </p>
+            <h1 className="font-editorial text-4xl font-medium">Account Settings</h1>
+          </div>
+          <Link
+            to="/settings"
+            className="px-4 py-2 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 dark:hover:bg-white/5"
+          >
+            Workspace Branding &amp; Defaults
+          </Link>
+        </div>
+      </div>
 
-      <main className="flex-1 max-w-[780px] w-full mx-auto px-6 sm:px-10 py-12 sm:py-16">
-        <div className="pb-8 border-b border-[#E4E0DA]">
-          <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-3">
-            CLIENT ACCOUNT
-          </p>
-          <h1 className="font-editorial text-[40px] sm:text-[46px] font-normal leading-tight text-[#171717]">
-            Account Settings
-          </h1>
-          <p className="mt-2 text-[14px] text-[#4E4842]">
-            Manage your display name, email verification status, and password recovery.
+      {error && (
+        <div
+          role="alert"
+          className="px-4 py-3 border border-[#C68A96] bg-[#F5EAEF] text-[#6B2D3A] text-xs"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Personal Details */}
+      <section className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 sm:p-8">
+        <h2 className="font-editorial text-2xl font-medium mb-5">Personal Details</h2>
+        <form onSubmit={handleSaveName} className="space-y-5">
+          <div>
+            <label htmlFor="acct-fullname" className="block text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0] mb-1.5">
+              Full name
+            </label>
+            <input
+              id="acct-fullname"
+              type="text"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              className="w-full max-w-md px-3.5 py-2.5 text-sm bg-transparent border border-[#191919]/15 dark:border-white/15 focus:outline-none focus:border-[#191919] dark:focus:border-white"
+            />
+          </div>
+
+          <div>
+            <span className="block text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0] mb-1.5">
+              Email address
+            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-sm">{currentUser.email}</p>
+              {isVerified ? (
+                <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-[0.14em] text-[#2F5D46] dark:text-emerald-400">
+                  <MailCheck className="w-3.5 h-3.5" />
+                  Verified
+                </span>
+              ) : (
+                <Link
+                  to="/verify-email?next=%2Faccount"
+                  className="inline-flex items-center gap-1.5 text-xs text-[#9E5E73] underline underline-offset-4"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  Not verified — Verify now
+                </Link>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-2">
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 disabled:opacity-60 cursor-pointer"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Save Changes
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Plan & Access */}
+      <section className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[#B98094]" />
+            <h2 className="font-editorial text-2xl font-medium">
+              {plan?.name || 'Early Access'} Plan
+            </h2>
+          </div>
+          <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed max-w-md">
+            {plan?.description ||
+              'Full access to all PaperGallery studio features at no cost during early access.'}
           </p>
         </div>
+        <span className="text-xs uppercase tracking-[0.16em] px-3 py-1.5 border border-[#B98094]/40 text-[#9E5E73] dark:text-[#F3D5DE] shrink-0">
+          Active · Free
+        </span>
+      </section>
 
-        {error && (
-          <div
-            role="alert"
-            className="mt-6 px-4 py-3 border border-[#C68A96] bg-[#F5EAEF] text-[#6B2D3A] text-[13px] rounded-[4px]"
-          >
-            {error}
-          </div>
-        )}
+      {/* Password & Sign-In Security */}
+      <section className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 sm:p-8">
+        <h2 className="font-editorial text-2xl font-medium">Password &amp; Sign-In Security</h2>
+        <p className="mt-2 text-xs leading-relaxed text-[#6E6A67] dark:text-[#A9A4A0]">
+          Need to change or create a password for your email address? We will send a secure reset
+          link directly to <span className="font-medium text-[#191919] dark:text-white">{currentUser.email}</span>.
+        </p>
 
-        {/* Profile Form */}
-        <section className="mt-8 border border-[#E4E0DA] bg-white p-7 sm:p-8 rounded-[4px]">
-          <h2 className="text-[15px] font-medium text-[#171717] mb-5">Personal Details</h2>
-          <form onSubmit={handleSaveName} className="space-y-5">
-            <div>
-              <label htmlFor="acct-fullname" className="block text-[12px] font-medium mb-1.5">
-                Full name
-              </label>
-              <input
-                id="acct-fullname"
-                type="text"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                className="w-full max-w-md px-3.5 py-2.5 text-[14px] bg-[#F7F6F2]/50 border border-[#D8D3CB] rounded-[4px] text-[#171717] focus:outline-none focus:border-[#171717]"
-              />
-            </div>
-
-            <div>
-              <span className="block text-[12px] font-medium mb-1.5">Email address</span>
-              <div className="flex flex-wrap items-center gap-3">
-                <p className="text-[14px] text-[#4E4842]">{currentUser.email}</p>
-                {isVerified ? (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-[0.14em] text-[#2F5D46]">
-                    <MailCheck className="w-3.5 h-3.5" />
-                    Verified
-                  </span>
-                ) : (
-                  <Link
-                    to="/verify-email?next=%2Faccount"
-                    className="inline-flex items-center gap-1.5 text-[12px] text-[#7A3E48] underline underline-offset-4"
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                    Not verified — Verify now
-                  </Link>
-                )}
-              </div>
-            </div>
-
-            <div className="pt-2">
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] disabled:opacity-60 cursor-pointer"
-              >
-                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                Save Changes
-              </button>
-            </div>
-          </form>
-        </section>
-
-        {/* Password & Security */}
-        <section className="mt-6 border border-[#E4E0DA] bg-white p-7 sm:p-8 rounded-[4px]">
-          <h2 className="text-[15px] font-medium text-[#171717]">Password & Sign-In Security</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-[#4E4842]">
-            Need to change or create a password for your email address? We will send a secure reset
-            link directly to <span className="font-medium text-[#171717]">{currentUser.email}</span>.
-          </p>
-
-          <div className="mt-5 flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              onClick={handleSendPasswordReset}
-              disabled={sendingReset}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-[13px] font-medium border border-[#D8D3CB] text-[#171717] rounded-[4px] hover:border-[#171717] disabled:opacity-60 cursor-pointer"
-            >
-              {sendingReset ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <KeyRound className="w-4 h-4 text-[#6A625A]" />
-              )}
-              Send Password Reset Email
-            </button>
-
-            {resetSent && (
-              <span className="inline-flex items-center gap-1.5 text-[12px] text-[#2F5D46]">
-                <CheckCircle2 className="w-4 h-4" />
-                Reset link sent to your inbox
-              </span>
-            )}
-          </div>
-        </section>
-
-        {/* Sign Out */}
-        <section className="mt-6 border border-[#E4E0DA] bg-white/60 p-7 sm:p-8 rounded-[4px] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-[15px] font-medium text-[#171717]">Sign out of this device</h2>
-            <p className="mt-1 text-[13px] text-[#6A625A]">
-              You can sign back in anytime to view your private galleries.
-            </p>
-          </div>
+        <div className="mt-5 flex flex-wrap items-center gap-4">
           <button
             type="button"
-            onClick={handleSignOut}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-[13px] font-medium border border-[#C68A96] text-[#7A3E48] rounded-[4px] hover:bg-[#F5EAEF] transition-colors shrink-0 cursor-pointer"
+            onClick={handleSendPasswordReset}
+            disabled={sendingReset}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:border-[#191919] dark:hover:border-white disabled:opacity-60 cursor-pointer"
           >
-            <LogOut className="w-4 h-4" />
-            Sign Out
+            {sendingReset ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <KeyRound className="w-3.5 h-3.5 text-[#6E6A67]" />
+            )}
+            Send Password Reset Email
           </button>
-        </section>
-      </main>
+
+          {resetSent && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-[#2F5D46] dark:text-emerald-400">
+              <CheckCircle2 className="w-4 h-4" />
+              Reset link sent to your inbox
+            </span>
+          )}
+        </div>
+      </section>
+
+      {/* Sign Out */}
+      <section className="border border-[#191919]/10 dark:border-white/10 bg-white/60 dark:bg-[#1A1918]/60 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-sm font-semibold">Sign out of this device</h2>
+          <p className="mt-1 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
+            You can sign back in anytime to manage your galleries and Google Drive connections.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium border border-[#C68A96] text-[#7A3E48] dark:text-[#F3D5DE] hover:bg-[#F5EAEF] dark:hover:bg-[#7A3E48]/20 transition-colors shrink-0 cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Sign Out
+        </button>
+      </section>
     </div>
   );
 }

@@ -9,14 +9,12 @@ import {
   Palette,
   Plus,
   QrCode,
-  ShieldCheck,
+  Shield,
   Sun,
-  Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SafeImage } from '../components/SafeImage';
 import { QrShareModal } from '../components/QrShareModal';
-import { GalleryAccessModal } from '../components/GalleryAccessModal';
 import type { GalleryRecord } from '../types/gallery';
 import { daysUntilExpiration, formatEventDate } from '../utils/galleryUtils';
 
@@ -28,8 +26,9 @@ export function OverviewPage() {
     media,
     settings,
     driveStatus,
-    adminUser,
-    signInAdmin,
+    userProfile,
+    plan,
+    isSuperAdmin,
     uiTheme,
     toggleUiTheme,
     extendGalleryExpiration,
@@ -37,7 +36,6 @@ export function OverviewPage() {
   } = useApp();
 
   const [shareGallery, setShareGallery] = useState<GalleryRecord | null>(null);
-  const [accessGallery, setAccessGallery] = useState<GalleryRecord | null>(null);
 
   const stats = useMemo(() => {
     const active = galleries.filter((g) => g.status !== 'archived').length;
@@ -96,7 +94,7 @@ export function OverviewPage() {
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-[#191919]/10 dark:border-white/10">
         <div className="space-y-2 max-w-2xl">
           <p className="text-xs tracking-wide text-[#6E6A67] dark:text-[#A9A4A0]">
-            {settings.businessName} · Client Delivery Studio
+            {settings.businessName || userProfile?.fullName || 'Your Studio'} · {plan?.name || 'Early Access'}
           </p>
           <h1 className="font-editorial text-4xl sm:text-5xl font-medium tracking-tight leading-[1.08]">
             Curate &amp; deliver every event story.
@@ -108,38 +106,32 @@ export function OverviewPage() {
             type="button"
             onClick={toggleUiTheme}
             aria-label={uiTheme === 'dark' ? 'Switch to light studio theme' : 'Switch to dark studio theme'}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap cursor-pointer"
           >
             {uiTheme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             {uiTheme === 'dark' ? 'Light Studio' : 'Dark Studio'}
           </button>
 
-          {adminUser ? (
+          {isSuperAdmin && (
             <Link
-              to="/admin/settings"
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#191919]/12 dark:border-white/12 text-[#191919] dark:text-[#F5F3EF] whitespace-nowrap"
+              to="/super-admin"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#B98094]/50 text-[#191919] dark:text-[#F5F3EF] hover:bg-[#B98094]/10 transition-colors whitespace-nowrap"
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-[#B98094]" />
-              {adminUser.email}
+              <Shield className="w-3.5 h-3.5 text-[#B98094]" />
+              Platform Super Admin
             </Link>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void signInAdmin()}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Sign in with Google
-            </button>
           )}
         </div>
       </section>
 
       {/* 5-Column Studio Metrics Strip */}
-      <section aria-label="Studio performance summary" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px bg-[#191919]/10 dark:bg-white/10 border border-[#191919]/10 dark:border-white/10">
+      <section
+        aria-label="Studio performance summary"
+        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px bg-[#191919]/10 dark:bg-white/10 border border-[#191919]/10 dark:border-white/10"
+      >
         {[
-          { label: 'Active galleries', value: stats.active, sub: 'Excluding archived' },
-          { label: 'Published live', value: stats.published, sub: 'Accessible by link' },
+          { label: 'Active galleries', value: stats.active, sub: 'Your workspace' },
+          { label: 'Published live', value: stats.published, sub: 'Ready to share' },
           { label: 'Total photographs', value: stats.totalPhotos, sub: 'Indexed from Drive' },
           { label: 'Gallery visits', value: stats.totalVisits.toLocaleString(), sub: 'First-party views' },
           { label: 'Downloads initiated', value: stats.totalDownloads.toLocaleString(), sub: 'Single & ZIP' },
@@ -157,47 +149,45 @@ export function OverviewPage() {
         ))}
       </section>
 
-      {/* Google Drive Status + Upcoming Expirations Row */}
+      {/* Google Drive Connection + Upcoming Expirations Row */}
       <section className="grid lg:grid-cols-12 gap-8 items-stretch">
-        {/* Google Drive Connection Panel */}
         <div className="lg:col-span-7 h-full flex flex-col justify-between border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 gap-4">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
                 <HardDrive className="w-4 h-4 text-[#B98094]" />
-                <span>Google Drive Integration · Read-Only Service Account</span>
+                <span>Google Drive Integration · Original Quality Preserved</span>
               </div>
               <h2 className="font-editorial text-2xl font-medium">
                 {driveStatus.configured
-                  ? 'Connected to Google Drive API v3'
-                  : 'Setup required for live Google Drive sync'}
+                  ? 'Google Drive sync is ready'
+                  : 'Google Drive credentials pending on server'}
               </h2>
             </div>
 
             <Link
-              to="/admin/settings"
+              to="/settings"
               className="text-xs font-medium text-[#191919] dark:text-[#F5F3EF] underline underline-offset-4 hover:text-[#B98094] transition-colors whitespace-nowrap"
             >
-              Configure Drive
+              Workspace Settings
             </Link>
           </div>
 
           <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
             {driveStatus.configured
-              ? `Active service account (${driveStatus.serviceAccountEmailMasked}). Share private event folders as Viewer to import photo metadata directly without re-uploading.`
-              : 'Demo Mode is active with sample Paper Dreams Cebu galleries. To synchronize live client folders directly from private Google Drive folders, add your read-only service account credentials in server environment secrets.'}
+              ? 'Share your Google Drive event folder as Viewer with the PaperGallery reader address during Step 2 of Create Gallery. Folder ownership is verified exclusively for your account so no other user can access your folders.'
+              : 'Google Drive API credentials are not configured in this environment yet. You can still create galleries using the sample demo photography set while Drive is being set up.'}
           </p>
 
           <div className="pt-2 flex flex-wrap items-center gap-4 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-            <span>Originals stay in Drive</span>
+            <span>Originals stay in your Drive</span>
             <span aria-hidden="true">·</span>
-            <span>No Firebase Storage duplication</span>
+            <span>Per-account folder ownership check</span>
             <span aria-hidden="true">·</span>
-            <span>Manual sync ready</span>
+            <span>No re-uploading required</span>
           </div>
         </div>
 
-        {/* Upcoming Gallery Expirations */}
         <div className="lg:col-span-5 h-full border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -224,7 +214,7 @@ export function OverviewPage() {
                   <button
                     type="button"
                     onClick={() => void extendGalleryExpiration(gallery.id, 30)}
-                    className="px-3 py-1.5 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0"
+                    className="px-3 py-1.5 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     +30 days
                   </button>
@@ -235,35 +225,40 @@ export function OverviewPage() {
         </div>
       </section>
 
-      {/* Recently Modified Photography-Led Galleries */}
+      {/* Recently Modified Galleries */}
       <section className="space-y-6">
         <div className="flex items-end justify-between gap-4">
           <div>
-            <h2 className="font-editorial text-3xl font-medium">Recently modified galleries</h2>
+            <h2 className="font-editorial text-3xl font-medium">Your galleries</h2>
             <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1">
-              Open the visual editor, preview client layouts, or share QR cards.
+              Open the visual editor, customize layouts, or share links and QR cards with clients.
             </p>
           </div>
-          <Link
-            to="/admin/galleries"
-            className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-[#B98094] transition-colors whitespace-nowrap"
-          >
-            View all galleries <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
+          {recentGalleries.length > 0 && (
+            <Link
+              to="/galleries"
+              className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-[#B98094] transition-colors whitespace-nowrap"
+            >
+              View all galleries <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          )}
         </div>
 
         {recentGalleries.length === 0 ? (
-          <div className="border border-dashed border-[#191919]/20 dark:border-white/20 p-12 text-center space-y-4">
-            <h3 className="font-editorial text-2xl">No galleries yet</h3>
-            <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] max-w-md mx-auto">
-              Create your first client gallery by connecting a Google Drive folder or importing a sample photography set.
+          <div className="border border-dashed border-[#191919]/20 dark:border-white/20 bg-white dark:bg-[#1A1918] p-12 sm:p-16 text-center space-y-4">
+            <h3 className="font-editorial text-3xl font-medium">Create your first gallery</h3>
+            <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] max-w-md mx-auto leading-relaxed">
+              Connect a Google Drive folder, pick an editorial or photostrip layout, and publish a
+              shareable link or QR code for your clients in minutes.
             </p>
-            <Link
-              to="/admin/galleries/new"
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]"
-            >
-              <Plus className="w-3.5 h-3.5" /> Create Gallery
-            </Link>
+            <div className="pt-2">
+              <Link
+                to="/galleries/new"
+                className="inline-flex items-center gap-2 px-6 py-3 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 transition-opacity"
+              >
+                <Plus className="w-4 h-4" /> Create Your First Gallery
+              </Link>
+            </div>
           </div>
         ) : (
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -275,7 +270,7 @@ export function OverviewPage() {
                   className="group flex flex-col border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] overflow-hidden"
                 >
                   <Link
-                    to={`/admin/editor/${gallery.id}`}
+                    to={`/editor/${gallery.id}`}
                     className="block aspect-[4/3] overflow-hidden bg-[#EFECE6] dark:bg-[#22201E] relative"
                   >
                     <SafeImage
@@ -294,12 +289,8 @@ export function OverviewPage() {
                         <span className="capitalize font-medium text-[#191919] dark:text-[#F5F3EF]">
                           {gallery.status}
                         </span>
-                        {gallery.hasUnpublishedChanges && gallery.status === 'published' && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-[#B98094]">Draft edits</span>
-                          </>
-                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="capitalize">{gallery.accessMode}</span>
                       </div>
                       <h3 className="font-editorial text-xl font-medium leading-snug line-clamp-2">
                         {gallery.eventName}
@@ -311,41 +302,30 @@ export function OverviewPage() {
 
                     <div className="pt-3 border-t border-[#191919]/8 dark:border-white/8 flex items-center justify-between gap-2">
                       <Link
-                        to={`/admin/editor/${gallery.id}`}
+                        to={`/editor/${gallery.id}`}
                         className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-[#B98094] transition-colors whitespace-nowrap"
                       >
                         <Palette className="w-3.5 h-3.5" /> Edit Design
                       </Link>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setAccessGallery(gallery)}
-                          aria-label={`Manage client access for ${gallery.eventName}`}
-                          title="Manage client access & invitations"
-                          className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors"
-                        >
-                          <Users className="w-4 h-4" />
-                        </button>
-                        {gallery.status === 'published' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setShareGallery(gallery)}
-                              aria-label={`Share QR code for ${gallery.eventName}`}
-                              className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors"
-                            >
-                              <QrCode className="w-4 h-4" />
-                            </button>
-                            <Link
-                              to={`/g/${encodeURIComponent(gallery.slug)}`}
-                              aria-label={`Open public gallery ${gallery.eventName}`}
-                              className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors"
-                            >
-                              <ExternalLink className="w-4 h-4" />
-                            </Link>
-                          </>
-                        )}
-                      </div>
+                      {gallery.status === 'published' && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setShareGallery(gallery)}
+                            aria-label={`Share QR code for ${gallery.eventName}`}
+                            className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors cursor-pointer"
+                          >
+                            <QrCode className="w-4 h-4" />
+                          </button>
+                          <Link
+                            to={`/g/${encodeURIComponent(gallery.slug)}`}
+                            aria-label={`Open gallery ${gallery.eventName}`}
+                            className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </Link>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </article>
@@ -361,13 +341,6 @@ export function OverviewPage() {
           settings={settings}
           onClose={() => setShareGallery(null)}
           onCopySuccess={(msg) => pushToast(msg, 'success')}
-        />
-      )}
-
-      {accessGallery && (
-        <GalleryAccessModal
-          gallery={accessGallery}
-          onClose={() => setAccessGallery(null)}
         />
       )}
     </div>

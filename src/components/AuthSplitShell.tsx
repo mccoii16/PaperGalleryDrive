@@ -13,7 +13,7 @@ interface AuthSplitShellProps {
 }
 
 export function AuthSplitShell({
-  eyebrow = 'PRIVATE CLIENT PORTAL',
+  eyebrow = 'PAPERGALLERY STUDIO',
   title,
   subtitle,
   children,
@@ -28,10 +28,10 @@ export function AuthSplitShell({
         <div className="flex items-center justify-between">
           <Link to="/" className="group flex flex-col">
             <span className="font-editorial text-[25px] leading-none tracking-[-0.02em] text-[#171717]">
-              {publicSiteInfo.logoText || 'PaperGallery'}
+              {publicSiteInfo.appName || 'PaperGallery'}
             </span>
             <span className="mt-1 text-[10px] uppercase tracking-[0.22em] text-[#6A625A]">
-              By {publicSiteInfo.businessName || 'Paper Dreams Cebu'}
+              Drive-Powered Galleries
             </span>
           </Link>
 
@@ -57,7 +57,7 @@ export function AuthSplitShell({
         </div>
 
         <p className="text-[11px] text-[#6A625A]">
-          Private galleries. Original-quality photographs. Your memories, always yours.
+          Your Google Drive folders, presented as refined client photography galleries.
         </p>
       </div>
 
@@ -65,17 +65,17 @@ export function AuthSplitShell({
       <div className="hidden lg:block lg:col-span-6 xl:col-span-6 lg:sticky lg:top-0 lg:h-screen relative bg-[#171717] overflow-hidden">
         <img
           src={authEditorialImg}
-          alt="Monochrome editorial celebration photograph by Paper Dreams Cebu"
+          alt="Monochrome editorial celebration photograph"
           className="absolute inset-0 w-full h-full object-cover object-center opacity-90"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-black/15" />
         <div className="relative h-full flex flex-col justify-end p-12 xl:p-16 text-[#F7F6F2]">
           <div className="w-10 h-[1px] bg-[#D9B7C0] mb-5" aria-hidden="true" />
           <p className="font-editorial text-[30px] leading-[1.2] max-w-md font-normal">
-            Every photograph, preserved privately in original studio quality.
+            Turn Google Drive folders into editorial client galleries in minutes.
           </p>
           <p className="mt-3 text-[11px] uppercase tracking-[0.22em] text-[#D4CEC6]">
-            {publicSiteInfo.businessName || 'Paper Dreams Cebu'}
+            {publicSiteInfo.appName || 'PaperGallery'} · Early Access
           </p>
         </div>
       </div>

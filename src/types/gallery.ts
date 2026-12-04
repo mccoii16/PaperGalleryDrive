@@ -1,3 +1,11 @@
+export type GalleryStatus = 'draft' | 'published' | 'expired' | 'archived';
+
+export type AccessMode = 'unlisted' | 'password' | 'private';
+
+export type GalleryLayoutMode = 'editorial' | 'mosaic' | 'classic' | 'photostrip';
+
+export type CoverStyle = 'fullscreen' | 'split' | 'minimal';
+
 export type EventCategory =
   | 'Wedding'
   | 'Birthday'
@@ -6,30 +14,161 @@ export type EventCategory =
   | 'Studio session'
   | 'Other';
 
-export type GalleryStatus = 'draft' | 'published' | 'expired' | 'archived';
+export type UserRole = 'super_admin' | 'user';
 
-export type AccessMode = 'unlisted' | 'password';
+export type AccountStatus = 'active' | 'suspended';
 
-export type GalleryLayoutMode = 'editorial' | 'mosaic' | 'classic' | 'photostrip';
+export type SubscriptionStatus = 'active' | 'trialing' | 'past_due' | 'canceled' | 'none';
 
-export type CoverStyle = 'fullscreen' | 'split' | 'minimal';
+export type BillingInterval = 'none' | 'monthly' | 'annual';
 
-export type HeadingFont = 'Cormorant Garamond' | 'Manrope';
-export type BodyFont = 'Manrope' | 'Cormorant Garamond';
+export interface PlanEntitlements {
+  maxGalleries: number | null; // null = unlimited
+  maxPhotosPerGallery: number | null; // null = unlimited
+  allowedLayouts: GalleryLayoutMode[];
+  customBranding: boolean;
+  removePlatformAttribution: boolean;
+  advancedAnalytics: boolean;
+  customDomain: boolean;
+  videoSupport: boolean;
+  galleryExpirationControl: boolean;
+  bulkDownloads: boolean;
+}
+
+export interface PlanDefinition {
+  id: string;
+  name: string;
+  description: string;
+  active: boolean;
+  isDefault: boolean;
+  priceMonthlyUsd: number;
+  priceAnnualUsd: number;
+  entitlementVersion: number;
+  entitlements: PlanEntitlements;
+  updatedAt: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  fullName: string;
+  email: string;
+  normalizedEmail: string;
+  role: UserRole;
+  status: AccountStatus;
+  emailVerified: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt: string;
+  planId: string;
+  subscriptionStatus: SubscriptionStatus;
+  billingInterval: BillingInterval;
+  subscriptionStartDate: string;
+  subscriptionEndDate: string | null;
+  entitlementVersion: number;
+}
+
+export interface PlatformSettings {
+  appName: string;
+  brandingTagline: string;
+  earlyAccessEnabled: boolean;
+  earlyAccessBannerText: string;
+  registrationOpen: boolean;
+  defaultExpirationDays: number;
+  maxZipFiles: number;
+  maxZipMb: number;
+  supportEmail: string;
+  publicBaseUrl: string;
+}
+
+export interface DriveFolderAuthorization {
+  folderId: string;
+  ownerId: string;
+  folderName: string;
+  status: 'pending' | 'verified';
+  verificationToken: string;
+  verifiedVia?: 'drive_owner_email' | 'folder_token' | 'legacy_migration';
+  createdAt: string;
+  verifiedAt: string | null;
+}
+
+/**
+ * Legacy invitation/membership interfaces preserved non-destructively in storage
+ * so historical production records are never deleted during SaaS migration.
+ */
+export type MembershipStatus = 'active' | 'revoked';
+
+export interface GalleryMembership {
+  id: string;
+  galleryId: string;
+  userId: string;
+  status: MembershipStatus;
+  accessSource: 'invite_link' | 'access_code' | 'admin_grant' | 'email_invite';
+  invitationId?: string;
+  grantedBy: string;
+  grantedAt: string;
+  revokedAt?: string;
+  expiresAt?: string;
+}
+
+export interface GalleryInvitation {
+  id: string;
+  galleryId: string;
+  label: string;
+  tokenHash: string;
+  codeHash?: string;
+  codePreview?: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  maxUses: number;
+  usedCount: number;
+  status: 'active' | 'revoked';
+  restrictedEmail?: string;
+  lastRedeemedAt?: string;
+}
+
+export interface PendingEmailAssignment {
+  id: string;
+  galleryId: string;
+  email: string;
+  normalizedEmail: string;
+  status: 'pending' | 'claimed' | 'revoked' | 'expired';
+  createdBy: string;
+  createdAt: string;
+  expiresAt?: string;
+  claimedAt?: string;
+  claimedByUid?: string;
+}
+
+export interface PublicSiteInfo {
+  appName: string;
+  brandingTagline: string;
+  earlyAccessEnabled: boolean;
+  earlyAccessBannerText: string;
+  registrationOpen: boolean;
+  supportEmail: string;
+  businessName: string;
+  logoText: string;
+  contactEmail: string;
+  websiteUrl: string;
+  facebookUrl: string;
+  messengerUrl: string;
+  footerMessage: string;
+}
 
 export interface GalleryDesignConfig {
   // Cover
   coverMediaId: string;
   coverStyle: CoverStyle;
-  coverFocalX: number; // 0-100
-  coverFocalY: number; // 0-100
-  overlayOpacity: number; // 0-80
+  coverFocalX: number; // 0 - 100
+  coverFocalY: number; // 0 - 100
+  overlayOpacity: number; // 0 - 75
   titleAlignment: 'left' | 'center' | 'right';
   coverHeight: 'compact' | 'standard' | 'cinema';
 
   // Typography
-  headingFont: HeadingFont;
-  bodyFont: BodyFont;
+  headingFont: 'Cormorant Garamond' | 'Manrope';
+  bodyFont: 'Manrope' | 'Cormorant Garamond';
   headingSize: 'sm' | 'md' | 'lg';
   bodySize: 'sm' | 'md';
   headingWeight: 400 | 500 | 600;
@@ -50,7 +189,7 @@ export interface GalleryDesignConfig {
   // Layout
   layout: GalleryLayoutMode;
 
-  // Branding & copy
+  // Branding & Welcome
   businessName: string;
   logoText: string;
   logoUrl: string;
@@ -74,6 +213,7 @@ export interface GalleryCollection {
 export interface GalleryMediaItem {
   id: string;
   galleryId: string;
+  driveFileId?: string;
   filename: string;
   mimeType: string;
   width: number;
@@ -84,22 +224,19 @@ export interface GalleryMediaItem {
   hidden: boolean;
   isPhotostrip: boolean;
   takenAt: string;
-  /** Local asset URL in demo mode or backend proxy path in production */
   thumbUrl: string;
   previewUrl: string;
-  /** Private Drive file ID — stripped from public responses */
-  driveFileId?: string;
-  /** Optional strip frames for authentic 2x6 photobooth strip rendering */
   stripFrames?: string[];
   stripCaption?: string;
 }
 
 export interface GalleryRecord {
   id: string;
+  ownerId: string;
   slug: string;
   eventName: string;
   clientName: string;
-  eventDate: string;
+  eventDate: string; // YYYY-MM-DD
   category: EventCategory;
   description: string;
   status: GalleryStatus;
@@ -107,11 +244,11 @@ export interface GalleryRecord {
   hasPassword: boolean;
   allowIndividualDownload: boolean;
   allowBulkDownload: boolean;
-  expiresAt: string;
+  expiresAt: string; // ISO date string
   photoCount: number;
   driveFolderId: string;
-  driveFolderName?: string;
-  driveLastSyncedAt: string | null;
+  driveFolderName: string;
+  driveLastSyncedAt: string;
   isSampleDemo: boolean;
   draftConfig: GalleryDesignConfig;
   publishedConfig: GalleryDesignConfig | null;
@@ -121,6 +258,62 @@ export interface GalleryRecord {
   favoritesCount: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface FavoriteSubmission {
+  id: string;
+  galleryId: string;
+  galleryName: string;
+  sessionKey: string;
+  guestName: string;
+  guestEmail: string;
+  note: string;
+  mediaIds: string[];
+  filenames: string[];
+  isPrintInquiry: boolean;
+  createdAt: string;
+}
+
+export interface DailyAnalyticsPoint {
+  dateKey: string; // YYYY-MM-DD
+  galleryId?: string;
+  visits: number;
+  uniqueSessions: number;
+  photoDownloads: number;
+  bulkDownloads: number;
+  favoritesCount: number;
+}
+
+export interface AppSettings {
+  businessName: string;
+  logoText: string;
+  logoUrl: string;
+  contactEmail: string;
+  websiteUrl: string;
+  facebookUrl: string;
+  messengerUrl: string;
+  footerMessage: string;
+  publicBaseUrl: string;
+  defaultExpirationDays: number;
+  defaultAllowIndividualDownload: boolean;
+  defaultAllowBulkDownload: boolean;
+  defaultTheme: 'light' | 'dark';
+  defaultBackgroundColor: string;
+  defaultAccentColor: string;
+  defaultHeadingFont: 'Cormorant Garamond' | 'Manrope';
+  defaultBodyFont: 'Manrope' | 'Cormorant Garamond';
+  hidePlatformAttribution: boolean;
+  maxZipFiles: number;
+  maxZipMb: number;
+}
+
+export interface DriveProviderStatus {
+  configured: boolean;
+  mode: 'service_account' | 'unconfigured';
+  serviceAccountEmailMasked: string | null;
+  serviceAccountShareEmail?: string | null;
+  lastError: string | null;
+  setupSteps: string[];
 }
 
 export interface PublicGalleryMediaItem {
@@ -144,191 +337,84 @@ export interface PublicGalleryMediaItem {
 }
 
 export interface PublicGalleryResponse {
-  state: 'ready' | 'locked' | 'expired' | 'unavailable' | 'auth_required' | 'forbidden';
+  status: 'ready' | 'locked' | 'expired' | 'unavailable' | 'auth_required' | 'forbidden';
+  message?: string;
   gallery?: {
+    id: string;
     slug: string;
     eventName: string;
-    clientName: string;
     eventDate: string;
     category: EventCategory;
     description: string;
+    accessMode: AccessMode;
     allowIndividualDownload: boolean;
     allowBulkDownload: boolean;
     expiresAt: string;
+    photoCount: number;
     config: GalleryDesignConfig;
     collections: Array<{ id: string; name: string; sortOrder: number }>;
-    media: PublicGalleryMediaItem[];
+    coverPreviewUrl: string;
     maxZipFiles: number;
     maxZipMb: number;
+    showPlatformAttribution: boolean;
   };
+  media?: PublicGalleryMediaItem[];
   lockedPreview?: {
-    slug: string;
     eventName: string;
     eventDate: string;
-    coverUrl: string;
     businessName: string;
+    coverPreviewUrl: string;
     theme: 'light' | 'dark';
-    backgroundColor: string;
     accentColor: string;
-    footerMessage: string;
   };
-  message?: string;
 }
 
-export interface FavoriteSubmission {
-  id: string;
-  galleryId: string;
-  galleryName: string;
-  sessionKey: string;
-  guestName: string;
-  guestEmail: string;
-  note: string;
-  mediaIds: string[];
-  filenames: string[];
-  isPrintInquiry: boolean;
-  createdAt: string;
-}
-
-export interface DailyAnalyticsPoint {
-  dateKey: string;
-  visits: number;
-  uniqueSessions: number;
-  photoDownloads: number;
-  bulkDownloads: number;
-  favoritesCount: number;
-}
-
-export interface AppSettings {
-  businessName: string;
-  logoText: string;
-  logoUrl: string;
-  contactEmail: string;
-  websiteUrl: string;
-  facebookUrl: string;
-  messengerUrl: string;
-  footerMessage: string;
-  defaultTheme: 'light' | 'dark';
-  defaultExpirationDays: number;
-  defaultAllowIndividualDownload: boolean;
-  defaultAllowBulkDownload: boolean;
-  publicBaseUrl: string;
-  updatedAt: string;
-}
-
-export interface PublicSiteInfo {
-  businessName: string;
-  logoText: string;
-  contactEmail: string;
-  websiteUrl: string;
-  facebookUrl: string;
-  messengerUrl: string;
-  footerMessage: string;
-}
-
-export interface DriveProviderStatus {
-  configured: boolean;
-  mode: 'service_account' | 'unconfigured';
-  serviceAccountEmailMasked: string | null;
+export interface PersistenceStatus {
+  mode: 'redis' | 'local_file' | 'ephemeral_tmp';
+  persistent: boolean;
+  provider: string;
   lastError: string | null;
-  setupSteps: string[];
 }
 
-export interface DriveSyncResponse {
-  ok: boolean;
-  mode: 'live_drive' | 'demo_sample' | 'setup_required';
-  folderId: string;
-  folderName?: string;
-  importedCount: number;
-  unsupportedCount: number;
-  unsupportedFiles?: string[];
+export interface WorkspaceBootstrapPayload {
+  userProfile: UserProfile;
+  plan: PlanDefinition;
+  entitlements: PlanEntitlements;
+  platformSettings: PlatformSettings;
+  settings: AppSettings;
+  galleries: GalleryRecord[];
+  collections: GalleryCollection[];
   media: GalleryMediaItem[];
-  message: string;
+  favorites: FavoriteSubmission[];
+  analytics: DailyAnalyticsPoint[];
+  driveAuthorizations: DriveFolderAuthorization[];
+  driveStatus: DriveProviderStatus;
+  persistence?: PersistenceStatus;
 }
 
-export type UserRole = 'admin' | 'client';
-export type AccountStatus = 'active' | 'disabled';
+export type AdminBootstrapPayload = WorkspaceBootstrapPayload;
 
-export interface UserProfile {
-  uid: string;
-  fullName: string;
-  email: string;
-  normalizedEmail: string;
-  role: UserRole;
-  status: AccountStatus;
-  emailVerified: boolean;
-  createdAt: string;
-  updatedAt: string;
-  lastLoginAt: string;
+export interface SuperAdminOverview {
+  totalUsers: number;
+  activeUsers: number;
+  suspendedUsers: number;
+  totalGalleries: number;
+  publishedGalleries: number;
+  draftGalleries: number;
+  totalPhotos: number;
+  totalVisits: number;
+  totalDownloads: number;
+  totalFavorites: number;
+  verifiedDriveFolders: number;
+  earlyAccessEnabled: boolean;
+  registrationOpen: boolean;
 }
 
-export type MembershipStatus = 'active' | 'revoked';
-export type AccessSource = 'admin_grant' | 'email_invite' | 'invite_link' | 'invite_code';
-
-export interface GalleryMembership {
-  id: string;
-  galleryId: string;
-  userId: string;
-  status: MembershipStatus;
-  accessSource: AccessSource;
-  invitationId?: string;
-  grantedBy: string;
-  grantedAt: string;
-  revokedAt?: string;
-  expiresAt?: string;
-}
-
-export type InvitationType = 'single_use' | 'multi_use';
-export type InvitationStatus = 'active' | 'revoked' | 'exhausted' | 'expired';
-
-export interface GalleryInvitationSummary {
-  id: string;
-  galleryId: string;
-  label?: string;
-  invitationType: InvitationType;
-  restrictedEmail?: string;
-  expiresAt?: string;
-  maxRedemptions: number;
-  redemptionCount: number;
-  status: InvitationStatus;
-  codePreview: string;
-  createdBy: string;
-  createdAt: string;
-  revokedAt?: string;
-}
-
-export interface CreatedGalleryInvitationResponse {
-  invitation: GalleryInvitationSummary;
-  token: string;
-  accessCode: string;
-  invitePath: string;
-}
-
-export type PendingAssignmentStatus = 'pending' | 'claimed' | 'revoked' | 'expired';
-
-export interface PendingEmailAssignment {
-  id: string;
-  galleryId: string;
-  normalizedEmail: string;
-  status: PendingAssignmentStatus;
-  createdBy: string;
-  createdAt: string;
-  expiresAt?: string;
-  claimedAt?: string;
-  claimedByUid?: string;
-}
-
-export interface ClientGallerySummary {
-  id: string;
-  slug: string;
-  eventName: string;
-  eventDate: string;
-  category: EventCategory;
+export interface SuperAdminUserSummary {
+  profile: UserProfile;
+  galleryCount: number;
+  publishedGalleryCount: number;
   photoCount: number;
-  expiresAt: string;
-  availabilityStatus: 'available' | 'expired' | 'unavailable';
-  accessMode: AccessMode;
-  coverUrl: string;
-  membershipGrantedAt: string;
-  membershipExpiresAt?: string;
+  totalVisits: number;
+  totalDownloads: number;
 }
-

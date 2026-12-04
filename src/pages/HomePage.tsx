@@ -2,85 +2,183 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
+  Check,
   ChevronDown,
   Download,
-  FolderHeart,
-  KeyRound,
+  FolderSync,
   LayoutDashboard,
   Lock,
   LogOut,
   Mail,
   Menu,
-  ShieldCheck,
+  Palette,
+  QrCode,
+  Shield,
   Sparkles,
   User,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { sanitizeExternalUrl } from '../utils/galleryUtils';
 import heroEditorialImg from '../assets/images/homepage_hero_editorial_1796365497884.jpg';
 import memoriesStillLifeImg from '../assets/images/homepage_memories_stilllife_1796365498570.jpg';
+import weddingHeroImg from '../assets/images/wedding_cebu_hero_1796299494343.jpg';
+import weddingFloralImg from '../assets/images/wedding_floral_detail_1796299494768.jpg';
+import debutPortraitImg from '../assets/images/debut_celebration_portrait_1796299495853.jpg';
+import corporateGalaImg from '../assets/images/corporate_gala_editorial_1796299497060.jpg';
+import studioPortraitImg from '../assets/images/studio_portrait_minimal_1796299497377.jpg';
+import photoboothStripImg from '../assets/images/photobooth_strip_moment_1796299499061.jpg';
 
-const BENEFITS = [
+const FEATURES = [
   {
-    icon: Lock,
-    title: 'Private by design',
-    body: 'Every gallery is protected behind personal client accounts and explicit invitations. Never indexed, never public.',
+    icon: FolderSync,
+    title: 'Direct Google Drive Sync',
+    body: 'Connect your existing Google Drive folders without re-uploading a single file. Originals remain safely inside your own Drive.',
+  },
+  {
+    icon: Palette,
+    title: 'Editorial Presentation',
+    body: 'Switch between Editorial, Mosaic, Classic, and uncut 2×6 Photostrip layouts with refined typography and live preview controls.',
+  },
+  {
+    icon: QrCode,
+    title: 'Instant Links & QR Print Cards',
+    body: 'Share a clean gallery URL or export a print-ready QR tent card for weddings, corporate galas, and live photobooth stations.',
   },
   {
     icon: Sparkles,
-    title: 'Original quality',
-    body: 'Photographs are preserved in their original studio resolution—ready for fine art framing, albums, and archival keeping.',
-  },
-  {
-    icon: FolderHeart,
-    title: 'Effortless browsing',
-    body: 'Thoughtfully paced editorial layouts crafted to feel serene and responsive on phones, tablets, and large screens.',
+    title: 'Your Own Studio Branding',
+    body: 'Present every gallery under your studio name, custom wordmark, accent colors, booking link, and signature footer.',
   },
   {
     icon: Download,
-    title: 'Instant downloads',
-    body: 'Save favorite individual photographs or download curated sets in full resolution without installing any application.',
+    title: 'Original-Quality Downloads',
+    body: 'Guests browse smoothly on mobile or desktop, mark favorites, and download full-resolution files or ZIP sets—no app needed.',
   },
   {
-    icon: ShieldCheck,
-    title: 'Always organized',
-    body: 'Ceremonies, portraits, receptions, and photobooth moments curated into clear chapters for effortless revisiting.',
-  },
-  {
-    icon: KeyRound,
-    title: 'Crafted with care',
-    body: 'An uncluttered, ad-free space hosted exclusively by Paper Dreams Cebu—so every visit belongs purely to your story.',
+    icon: Lock,
+    title: 'Flexible Privacy Controls',
+    body: 'Publish as an unlisted link for effortless guest sharing, add a server-hashed gallery password, or keep collections owner-only.',
   },
 ] as const;
 
-const STEPS = [
+const WORKFLOW_STEPS = [
   {
     number: '01',
-    title: 'Receive your invitation',
-    body: 'Your event host or Paper Dreams Cebu shares a personal gallery invitation link, access code, or assigns your email address.',
+    title: 'Create your free account',
+    body: 'Sign up in seconds with email or Google to open your isolated studio workspace—no approval queue or invitation required.',
   },
   {
     number: '02',
-    title: 'Sign in or create an account',
-    body: 'Sign in with email or Google to open your private PaperGallery workspace directly in your browser—no app download needed.',
+    title: 'Connect Google Drive',
+    body: 'Share your event folder read-only, verify ownership in one click, and sync your photographs without duplicating storage.',
   },
   {
     number: '03',
-    title: 'Relive your memories',
-    body: 'Browse curated event chapters, select favorites for prints, and download original-quality photographs whenever you wish.',
+    title: 'Curate & brand your gallery',
+    body: 'Organize chapters, choose a cover frame, pick a layout, and match typography and colors to your studio identity.',
+  },
+  {
+    number: '04',
+    title: 'Deliver with link or QR',
+    body: 'Publish live and send clients a clean gallery link or printable QR card. Guests view and download directly in their browser.',
+  },
+] as const;
+
+type ShowcaseStyle = 'editorial' | 'mosaic' | 'classic' | 'photostrip';
+
+const STYLE_SHOWCASES: Record<
+  ShowcaseStyle,
+  {
+    label: string;
+    tagline: string;
+    description: string;
+    images: Array<{ src: string; alt: string; span?: string }>;
+  }
+> = {
+  editorial: {
+    label: 'Editorial',
+    tagline: 'Magazine spreads & unhurried pacing',
+    description:
+      'Built for weddings, elopements, and fine-art sessions. Combines full-width story plates with balanced portrait diptychs.',
+    images: [
+      { src: weddingHeroImg, alt: 'Editorial garden wedding couple portrait', span: 'col-span-2 aspect-[16/10]' },
+      { src: weddingFloralImg, alt: 'Fine art wedding floral centerpiece', span: 'col-span-1 aspect-[4/5]' },
+      { src: memoriesStillLifeImg, alt: 'Cotton rag photographic prints still life', span: 'col-span-1 aspect-[4/5]' },
+    ],
+  },
+  mosaic: {
+    label: 'Mosaic',
+    tagline: 'Natural-aspect responsive masonry',
+    description:
+      'Preserves every landscape and vertical composition without cropping—ideal for multi-photographer event coverage.',
+    images: [
+      { src: corporateGalaImg, alt: 'Corporate gala celebration photography', span: 'col-span-1 aspect-[4/3]' },
+      { src: debutPortraitImg, alt: 'Debut celebration portrait in warm light', span: 'col-span-1 aspect-[3/4]' },
+      { src: studioPortraitImg, alt: 'Minimal studio portrait session', span: 'col-span-2 aspect-[16/9]' },
+    ],
+  },
+  classic: {
+    label: 'Classic',
+    tagline: 'Calm, rhythmic studio grid',
+    description:
+      'Uniform gallery frames with generous breathing room for commercial lookbooks, portrait proofs, and family collections.',
+    images: [
+      { src: studioPortraitImg, alt: 'Studio portrait proof', span: 'col-span-1 aspect-[4/3]' },
+      { src: weddingFloralImg, alt: 'Wedding table setting detail', span: 'col-span-1 aspect-[4/3]' },
+      { src: corporateGalaImg, alt: 'Evening banquet toast', span: 'col-span-1 aspect-[4/3]' },
+      { src: weddingHeroImg, alt: 'Couple walking through courtyard', span: 'col-span-1 aspect-[4/3]' },
+    ],
+  },
+  photostrip: {
+    label: 'Photostrip',
+    tagline: 'Uncut vertical 2×6 photobooth strips',
+    description:
+      'Purpose-built for photobooth operators—displays full vertical strips edge-to-edge alongside instant QR delivery.',
+    images: [
+      { src: photoboothStripImg, alt: 'Vertical photobooth strip moment', span: 'col-span-1 aspect-[2/3]' },
+      { src: debutPortraitImg, alt: 'Event booth portrait', span: 'col-span-1 aspect-[2/3]' },
+    ],
+  },
+};
+
+const FAQ_ITEMS = [
+  {
+    q: 'Do my photographs stay in my own Google Drive?',
+    a: 'Yes. PaperGallery connects read-only to the specific Google Drive folders you share and verify. Your original high-resolution files remain in your own Drive and are never re-uploaded to third-party storage.',
+  },
+  {
+    q: 'Do my clients or event guests need to create an account?',
+    a: 'No. Guests visiting an Unlisted or Password-Protected gallery can browse, favorite, and download photographs directly in their mobile or desktop browser without registering or installing an app.',
+  },
+  {
+    q: 'How is my Google Drive folder protected from other users?',
+    a: 'Before syncing any folder, PaperGallery verifies folder ownership on the server—either automatically when your verified account email matches the Drive folder owner, or through a quick one-time verification code in the folder description. Once claimed, no other user can import your folder.',
+  },
+  {
+    q: 'Can I protect sensitive client galleries with a password?',
+    a: 'Yes. Every gallery supports three access modes: Unlisted Link, Password-Protected (with server-side scrypt password hashing), and Private (Owner Only) for works in progress.',
+  },
+  {
+    q: 'What does Early Access include?',
+    a: 'During Early Access, registered photographers and studios receive full access to every feature—unlimited galleries, Google Drive sync, all four layouts, custom studio branding, QR print cards, and analytics—at no cost and with no credit card required.',
   },
 ] as const;
 
 export function HomePage() {
   const navigate = useNavigate();
-  const { currentUser, userProfile, isAdmin, authReady, publicSiteInfo, signOutAccount } = useApp();
+  const { currentUser, userProfile, isSuperAdmin, authReady, publicSiteInfo, signOutAccount } =
+    useApp();
 
   const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [quickCode, setQuickCode] = useState('');
+  const [activeStyle, setActiveStyle] = useState<ShowcaseStyle>('editorial');
+  const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | null>(null);
+
+  useEffect(() => {
+    document.title = `${publicSiteInfo.appName || 'PaperGallery'} — Beautiful Galleries from Google Drive`;
+  }, [publicSiteInfo.appName]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
@@ -89,25 +187,10 @@ export function HomePage() {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const facebookHref = sanitizeExternalUrl(publicSiteInfo.facebookUrl);
-  const messengerHref = sanitizeExternalUrl(publicSiteInfo.messengerUrl);
-  const websiteHref = sanitizeExternalUrl(publicSiteInfo.websiteUrl);
-  const contactEmail = publicSiteInfo.contactEmail || 'hello@paperdreamscebu.com';
-
-  const handleQuickInviteSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = quickCode.trim();
-    if (!cleaned) {
-      navigate('/invite');
-      return;
-    }
-    const urlMatch = cleaned.match(/\/invite\/([A-Za-z0-9_-]+)/i);
-    if (urlMatch?.[1]) {
-      navigate(`/invite/${encodeURIComponent(urlMatch[1])}`);
-      return;
-    }
-    navigate(`/invite?code=${encodeURIComponent(cleaned)}`);
-  };
+  const appName = publicSiteInfo.appName || 'PaperGallery';
+  const supportEmail = publicSiteInfo.supportEmail || 'hello@papergallery.app';
+  const earlyAccessBanner =
+    publicSiteInfo.earlyAccessBannerText || 'Free access to all features during early access.';
 
   const handleSignOut = async () => {
     setAccountMenuOpen(false);
@@ -116,11 +199,11 @@ export function HomePage() {
     navigate('/');
   };
 
-  const primaryAccessPath = currentUser ? '/my-galleries' : '/login';
+  const currentShowcase = STYLE_SHOWCASES[activeStyle];
 
   return (
     <div className="min-h-screen bg-[#F7F6F2] text-[#171717] selection:bg-[#D9B7C0]/45 selection:text-[#171717]">
-      {/* Sticky Architectural Header (3-zone editorial layout) */}
+      {/* Sticky Architectural Navigation */}
       <header
         className={`sticky top-0 z-40 transition-colors duration-300 ${
           scrolled
@@ -129,49 +212,56 @@ export function HomePage() {
         }`}
       >
         <div className="max-w-[1360px] mx-auto px-6 sm:px-10 h-20 flex items-center justify-between gap-6">
-          {/* Left: Wordmark + Secondary Lockup */}
+          {/* Brand Wordmark */}
           <Link to="/" className="group flex flex-col shrink-0">
             <span className="font-editorial text-[26px] leading-none tracking-[-0.02em] text-[#171717]">
-              {publicSiteInfo.logoText || 'PaperGallery'}
+              {appName}
             </span>
             <span className="mt-1 text-[10px] uppercase tracking-[0.22em] text-[#6A625A] group-hover:text-[#171717] transition-colors">
-              By {publicSiteInfo.businessName || 'Paper Dreams Cebu'}
+              Drive-Powered Galleries
             </span>
           </Link>
 
-          {/* Center: Minimal Navigation Links */}
-          <nav aria-label="Primary" className="hidden md:flex items-center gap-9 text-[13px] tracking-[0.02em] text-[#4E4842]">
-            <a href="#about" className="hover:text-[#171717] transition-colors">
-              About
+          {/* Center Navigation */}
+          <nav
+            aria-label="Primary"
+            className="hidden md:flex items-center gap-8 text-[13px] tracking-[0.02em] text-[#4E4842]"
+          >
+            <a href="#features" className="hover:text-[#171717] transition-colors">
+              Features
             </a>
             <a href="#how-it-works" className="hover:text-[#171717] transition-colors">
               How It Works
             </a>
-            <a href="#help" className="hover:text-[#171717] transition-colors">
-              Help
+            <a href="#styles" className="hover:text-[#171717] transition-colors">
+              Gallery Styles
+            </a>
+            <a href="#faq" className="hover:text-[#171717] transition-colors">
+              FAQ
             </a>
           </nav>
 
-          {/* Right: Authentication / Workspace Actions */}
-          <div className="hidden md:flex items-center gap-5 shrink-0">
+          {/* Right Auth / Workspace Actions */}
+          <div className="hidden md:flex items-center gap-4 shrink-0">
             {!authReady ? (
               <div className="h-9 w-36 bg-[#E4E0DA]/60 rounded-[4px]" aria-hidden="true" />
             ) : currentUser ? (
               <>
-                {isAdmin && (
+                {isSuperAdmin && (
                   <Link
-                    to="/admin"
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-[13px] font-medium border border-[#171717] text-[#171717] rounded-[4px] hover:bg-[#171717] hover:text-[#F7F6F2] transition-colors"
+                    to="/super-admin"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[12px] font-medium border border-[#B5A89B] text-[#171717] rounded-[4px] hover:border-[#171717] transition-colors"
                   >
-                    <LayoutDashboard className="w-3.5 h-3.5" />
-                    Studio Dashboard
+                    <Shield className="w-3.5 h-3.5 text-[#7A3E48]" />
+                    Super Admin
                   </Link>
                 )}
                 <Link
-                  to="/my-galleries"
+                  to="/dashboard"
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
                 >
-                  My Galleries
+                  <LayoutDashboard className="w-3.5 h-3.5" />
+                  Dashboard
                 </Link>
                 <div className="relative">
                   <button
@@ -199,27 +289,19 @@ export function HomePage() {
                       >
                         <div className="px-4 py-2.5 border-b border-[#E4E0DA]">
                           <p className="text-[12px] font-medium text-[#171717] truncate">
-                            {userProfile?.fullName || currentUser.displayName || 'Client Account'}
+                            {userProfile?.fullName || currentUser.displayName || 'Creator Account'}
                           </p>
                           <p className="text-[11px] text-[#6A625A] truncate mt-0.5">
                             {currentUser.email}
                           </p>
                         </div>
                         <Link
-                          to="/my-galleries"
+                          to="/dashboard"
                           onClick={() => setAccountMenuOpen(false)}
                           className="flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-[#171717] hover:bg-[#EFECE6]"
                         >
-                          <FolderHeart className="w-3.5 h-3.5 text-[#6A625A]" />
-                          My Galleries
-                        </Link>
-                        <Link
-                          to="/invite"
-                          onClick={() => setAccountMenuOpen(false)}
-                          className="flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-[#171717] hover:bg-[#EFECE6]"
-                        >
-                          <KeyRound className="w-3.5 h-3.5 text-[#6A625A]" />
-                          Redeem Invitation
+                          <LayoutDashboard className="w-3.5 h-3.5 text-[#6A625A]" />
+                          Studio Dashboard
                         </Link>
                         <Link
                           to="/account"
@@ -253,10 +335,10 @@ export function HomePage() {
                   Sign In
                 </Link>
                 <Link
-                  to="/login"
+                  to="/register"
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
                 >
-                  Access My Gallery
+                  Get Started Free
                 </Link>
               </>
             )}
@@ -279,11 +361,11 @@ export function HomePage() {
           <div className="md:hidden border-t border-[#E4E0DA] bg-[#F7F6F2] px-6 py-6 space-y-5">
             <nav className="flex flex-col space-y-3 text-[15px] text-[#171717]">
               <a
-                href="#about"
+                href="#features"
                 onClick={() => setMobileMenuOpen(false)}
                 className="py-1.5 border-b border-[#E4E0DA]/70"
               >
-                About
+                Features
               </a>
               <a
                 href="#how-it-works"
@@ -293,33 +375,40 @@ export function HomePage() {
                 How It Works
               </a>
               <a
-                href="#help"
+                href="#styles"
                 onClick={() => setMobileMenuOpen(false)}
                 className="py-1.5 border-b border-[#E4E0DA]/70"
               >
-                Help
+                Gallery Styles
+              </a>
+              <a
+                href="#faq"
+                onClick={() => setMobileMenuOpen(false)}
+                className="py-1.5 border-b border-[#E4E0DA]/70"
+              >
+                FAQ
               </a>
             </nav>
 
             <div className="pt-2 flex flex-col gap-3">
               {currentUser ? (
                 <>
-                  {isAdmin && (
-                    <Link
-                      to="/admin"
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="w-full text-center px-5 py-3 text-[14px] font-medium border border-[#171717] text-[#171717] rounded-[4px]"
-                    >
-                      Studio Dashboard
-                    </Link>
-                  )}
                   <Link
-                    to="/my-galleries"
+                    to="/dashboard"
                     onClick={() => setMobileMenuOpen(false)}
                     className="w-full text-center px-5 py-3 text-[14px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px]"
                   >
-                    My Galleries
+                    Open Dashboard
                   </Link>
+                  {isSuperAdmin && (
+                    <Link
+                      to="/super-admin"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="w-full text-center px-5 py-3 text-[14px] font-medium border border-[#171717] text-[#171717] rounded-[4px]"
+                    >
+                      Super Admin Console
+                    </Link>
+                  )}
                   <div className="flex items-center justify-between pt-1">
                     <Link
                       to="/account"
@@ -331,7 +420,7 @@ export function HomePage() {
                     <button
                       type="button"
                       onClick={handleSignOut}
-                      className="text-[13px] text-[#7A3E48] font-medium"
+                      className="text-[13px] text-[#7A3E48] font-medium cursor-pointer"
                     >
                       Sign Out
                     </button>
@@ -340,28 +429,19 @@ export function HomePage() {
               ) : (
                 <>
                   <Link
-                    to="/login"
+                    to="/register"
                     onClick={() => setMobileMenuOpen(false)}
                     className="w-full text-center px-5 py-3 text-[14px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px]"
                   >
-                    Access My Gallery
+                    Start Creating for Free
                   </Link>
-                  <div className="grid grid-cols-2 gap-3">
-                    <Link
-                      to="/login"
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="text-center px-4 py-2.5 text-[13px] font-medium border border-[#E4E0DA] text-[#171717] rounded-[4px]"
-                    >
-                      Sign In
-                    </Link>
-                    <Link
-                      to="/register"
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="text-center px-4 py-2.5 text-[13px] font-medium border border-[#E4E0DA] text-[#171717] rounded-[4px]"
-                    >
-                      Create Account
-                    </Link>
-                  </div>
+                  <Link
+                    to="/login"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="w-full text-center px-4 py-2.5 text-[13px] font-medium border border-[#E4E0DA] text-[#171717] rounded-[4px]"
+                  >
+                    Sign In
+                  </Link>
                 </>
               )}
             </div>
@@ -370,74 +450,65 @@ export function HomePage() {
       </header>
 
       <main>
-        {/* Hero Section — Editorial Split Composition */}
+        {/* Hero Section — Editorial Split SaaS Composition */}
         <section className="max-w-[1360px] mx-auto px-6 sm:px-10 pt-8 pb-20 lg:pt-12 lg:pb-28">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-14 items-center">
-            {/* Left Editorial Column */}
-            <div className="lg:col-span-6 xl:col-span-6 flex flex-col justify-center">
+            <div className="lg:col-span-6 flex flex-col justify-center">
               <p className="text-[11px] font-medium uppercase tracking-[0.26em] text-[#6A625A] mb-6">
-                YOUR PRIVATE PHOTO EXPERIENCE
+                GOOGLE DRIVE PHOTOGRAPHY GALLERIES
               </p>
 
               <h1 className="font-editorial text-[50px] sm:text-[64px] xl:text-[74px] font-normal leading-[0.98] tracking-[-0.025em] text-[#171717]">
-                Beautiful moments.
+                Beautiful galleries.
                 <br />
-                <span className="italic font-normal">Timeless</span> memories.
+                <span className="italic font-normal">Effortless</span> delivery.
               </h1>
 
-              <p className="mt-7 text-[15px] sm:text-[16px] leading-[1.75] text-[#4E4842] max-w-[490px]">
-                A private space to relive, collect, and download your most meaningful moments.
-                Beautifully captured and delivered by Paper Dreams Cebu.
+              <p className="mt-7 text-[15px] sm:text-[16px] leading-[1.75] text-[#4E4842] max-w-[510px]">
+                Turn any Google Drive folder into a refined, branded client gallery in minutes.
+                Built for photographers, wedding studios, and photobooth teams—with instant QR
+                sharing, original-resolution downloads, and zero file re-uploading.
               </p>
 
               <div className="mt-10 flex flex-wrap items-center gap-4">
                 <Link
-                  to={primaryAccessPath}
+                  to={currentUser ? '/dashboard' : '/register'}
                   className="inline-flex items-center gap-2.5 px-7 py-3.5 text-[13px] font-medium tracking-[0.03em] bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
                 >
-                  Access My Gallery
+                  {currentUser ? 'Open Your Dashboard' : 'Start Creating for Free'}
                   <ArrowRight className="w-4 h-4" />
                 </Link>
 
-                {currentUser ? (
-                  <Link
-                    to="/invite"
-                    className="inline-flex items-center gap-2 px-6 py-3.5 text-[13px] font-medium tracking-[0.03em] border border-[#B5A89B] text-[#171717] rounded-[4px] hover:border-[#171717] transition-colors"
-                  >
-                    Redeem Invitation
-                  </Link>
-                ) : (
-                  <Link
-                    to="/register"
-                    className="inline-flex items-center gap-2 px-6 py-3.5 text-[13px] font-medium tracking-[0.03em] border border-[#B5A89B] text-[#171717] rounded-[4px] hover:border-[#171717] transition-colors"
-                  >
-                    Create an Account
-                  </Link>
-                )}
+                <Link
+                  to="/g/cebu-garden-wedding"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 text-[13px] font-medium tracking-[0.03em] border border-[#B5A89B] text-[#171717] rounded-[4px] hover:border-[#171717] transition-colors"
+                >
+                  View Sample Gallery
+                </Link>
               </div>
 
-              <div className="mt-12 pt-6 border-t border-[#E4E0DA] max-w-[490px]">
+              <div className="mt-12 pt-6 border-t border-[#E4E0DA] max-w-[510px]">
                 <p className="text-[12px] tracking-[0.02em] text-[#6A625A] flex items-center gap-2.5">
                   <span className="inline-block w-5 h-[1px] bg-[#D9B7C0] shrink-0" aria-hidden="true" />
-                  Private galleries. Original-quality photographs. Your memories, always yours.
+                  {earlyAccessBanner}
                 </p>
               </div>
             </div>
 
             {/* Right Photographic Plate */}
-            <div className="lg:col-span-6 xl:col-span-6">
+            <div className="lg:col-span-6">
               <div className="relative lg:pl-6">
                 <figure className="relative bg-[#EFECE6] p-3 sm:p-4 border border-[#E4E0DA] rounded-[4px]">
                   <div className="overflow-hidden aspect-[4/5] sm:aspect-[4/4.6] lg:aspect-[4/4.7] max-h-[640px] w-full bg-[#E4E0DA]">
                     <img
                       src={heroEditorialImg}
-                      alt="Editorial portrait of a couple walking through a sunlit limestone courtyard in Cebu"
+                      alt="Editorial couple portrait displayed in a warm sunlight courtyard"
                       className="w-full h-full object-cover object-center transition-transform duration-700 hover:scale-[1.015]"
                     />
                   </div>
                   <figcaption className="mt-3.5 flex items-center justify-between text-[10px] uppercase tracking-[0.22em] text-[#6A625A]">
-                    <span>Paper Dreams Cebu — Archival Edition</span>
-                    <span className="text-[#9A8E82]">Cebu, Philippines</span>
+                    <span>Synced directly from Google Drive</span>
+                    <span className="text-[#9A8E82]">Original Resolution</span>
                   </figcaption>
                 </figure>
               </div>
@@ -445,105 +516,26 @@ export function HomePage() {
           </div>
         </section>
 
-        {/* Section A — A Better Way to Relive Your Memories */}
-        <section
-          id="about"
-          className="border-t border-[#E4E0DA] bg-[#F7F6F2] py-24 lg:py-32"
-        >
-          <div className="max-w-[1360px] mx-auto px-6 sm:px-10">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-center">
-              <div className="lg:col-span-7 order-2 lg:order-1">
-                <div className="border border-[#E4E0DA] bg-[#EFECE6] p-3 sm:p-4 rounded-[4px]">
-                  <div className="overflow-hidden aspect-[4/3] w-full bg-[#E4E0DA]">
-                    <img
-                      src={memoriesStillLifeImg}
-                      alt="Fine art cotton-rag photographs resting beside a linen keepsake box on travertine stone"
-                      loading="lazy"
-                      className="w-full h-full object-cover object-center"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="lg:col-span-5 order-1 lg:order-2">
-                <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-5">
-                  PRIVATE GALLERY DELIVERY
-                </p>
-                <h2 className="font-editorial text-[38px] sm:text-[48px] font-normal leading-[1.06] tracking-[-0.02em] text-[#171717]">
-                  A better way to relive your memories.
-                </h2>
-                <div className="w-12 h-[1px] bg-[#D9B7C0] my-7" aria-hidden="true" />
-                <p className="text-[15px] leading-[1.8] text-[#4E4842]">
-                  Meaningful photographs deserve more than a crowded file folder or compressed
-                  messaging attachments. PaperGallery transforms each celebration into a quiet,
-                  editorial viewing room—designed around the photography itself.
-                </p>
-                <p className="mt-5 text-[15px] leading-[1.8] text-[#4E4842]">
-                  Every collection is private to invited clients and guests, delivered in original
-                  studio resolution, and accessible directly from any phone or computer without
-                  installing an application.
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Section B — How It Works (01 / 02 / 03) */}
-        <section
-          id="how-it-works"
-          className="border-t border-[#E4E0DA] bg-[#EFECE6]/55 py-24 lg:py-32"
-        >
-          <div className="max-w-[1360px] mx-auto px-6 sm:px-10">
-            <div className="max-w-xl mb-16">
-              <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-4">
-                HOW IT WORKS
-              </p>
-              <h2 className="font-editorial text-[38px] sm:text-[48px] font-normal leading-[1.08] tracking-[-0.02em] text-[#171717]">
-                From invitation to keepsake in three quiet steps.
-              </h2>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-0 border-t border-[#E4E0DA]">
-              {STEPS.map((step, idx) => (
-                <div
-                  key={step.number}
-                  className={`pt-10 pb-8 md:pb-4 ${
-                    idx > 0 ? 'border-t md:border-t-0 md:border-l border-[#E4E0DA] md:pl-10' : ''
-                  } ${idx < STEPS.length - 1 ? 'md:pr-10' : ''}`}
-                >
-                  <span className="font-editorial text-[42px] leading-none text-[#B5A89B] block mb-6 tabular-nums">
-                    {step.number}
-                  </span>
-                  <h3 className="text-[17px] font-medium tracking-[-0.01em] text-[#171717] mb-3">
-                    {step.title}
-                  </h3>
-                  <p className="text-[14px] leading-[1.75] text-[#4E4842]">{step.body}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Section C — Designed Around Your Memories */}
-        <section className="border-t border-[#E4E0DA] bg-[#F7F6F2] py-24 lg:py-32">
+        {/* Section 1 — Built for Photographers & Event Studios (Features) */}
+        <section id="features" className="border-t border-[#E4E0DA] bg-[#F7F6F2] py-24 lg:py-32">
           <div className="max-w-[1360px] mx-auto px-6 sm:px-10">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-16">
               <div className="max-w-xl">
                 <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-4">
-                  THE PAPER GALLERY STANDARD
+                  STUDIO-GRADE PLATFORM
                 </p>
                 <h2 className="font-editorial text-[38px] sm:text-[48px] font-normal leading-[1.08] tracking-[-0.02em] text-[#171717]">
-                  Designed around your memories.
+                  Everything you need to deliver like a luxury studio.
                 </h2>
               </div>
               <p className="text-[14px] leading-[1.7] text-[#6A625A] max-w-sm">
-                Restrained typography, enduring privacy, and archival downloads tailored for weddings,
-                celebrations, and studio portraits.
+                Keep your familiar Google Drive workflow while upgrading every client delivery into
+                a calm, fast, mobile-first editorial experience.
               </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 border-t border-l border-[#E4E0DA]">
-              {BENEFITS.map((item) => {
+              {FEATURES.map((item) => {
                 const Icon = item.icon;
                 return (
                   <div
@@ -560,119 +552,273 @@ export function HomePage() {
           </div>
         </section>
 
-        {/* Section D — Your Memories Await (Refined Dark Editorial Band + Quick Invite Redeem) */}
-        <section id="help" className="bg-[#171717] text-[#F7F6F2] py-24 lg:py-28">
+        {/* Section 2 — How It Works (4 Steps) */}
+        <section
+          id="how-it-works"
+          className="border-t border-[#E4E0DA] bg-[#EFECE6]/55 py-24 lg:py-32"
+        >
           <div className="max-w-[1360px] mx-auto px-6 sm:px-10">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-              <div className="lg:col-span-7">
-                <p className="text-[11px] uppercase tracking-[0.24em] text-[#B5A89B] mb-5">
-                  PRIVATE CLIENT ACCESS
+            <div className="max-w-xl mb-16">
+              <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-4">
+                HOW IT WORKS
+              </p>
+              <h2 className="font-editorial text-[38px] sm:text-[48px] font-normal leading-[1.08] tracking-[-0.02em] text-[#171717]">
+                From Google Drive folder to live client gallery in minutes.
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-0 border-t border-[#E4E0DA]">
+              {WORKFLOW_STEPS.map((step, idx) => (
+                <div
+                  key={step.number}
+                  className={`pt-10 pb-8 lg:pb-4 ${
+                    idx > 0 ? 'border-t sm:border-t-0 lg:border-l border-[#E4E0DA] lg:pl-8' : ''
+                  } ${idx < WORKFLOW_STEPS.length - 1 ? 'lg:pr-8' : ''}`}
+                >
+                  <span className="font-editorial text-[42px] leading-none text-[#B5A89B] block mb-6 tabular-nums">
+                    {step.number}
+                  </span>
+                  <h3 className="text-[17px] font-medium tracking-[-0.01em] text-[#171717] mb-3">
+                    {step.title}
+                  </h3>
+                  <p className="text-[14px] leading-[1.75] text-[#4E4842]">{step.body}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Section 3 — Interactive Gallery Styles Showcase */}
+        <section id="styles" className="border-t border-[#E4E0DA] bg-[#F7F6F2] py-24 lg:py-32">
+          <div className="max-w-[1360px] mx-auto px-6 sm:px-10">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-start">
+              <div className="lg:col-span-5 space-y-6">
+                <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A]">
+                  CURATED LAYOUT SYSTEMS
                 </p>
-                <h2 className="font-editorial text-[44px] sm:text-[58px] font-normal leading-[1.04] tracking-[-0.02em] text-[#F7F6F2]">
-                  Your memories await.
+                <h2 className="font-editorial text-[38px] sm:text-[48px] font-normal leading-[1.06] tracking-[-0.02em] text-[#171717]">
+                  Four editorial layouts for every kind of event.
                 </h2>
-                <p className="mt-5 text-[15px] leading-[1.75] text-[#C8C1B8] max-w-lg">
-                  Sign in to view your assigned galleries, create a client account before redeeming
-                  an event invitation, or enter your gallery access code directly.
+                <p className="text-[15px] leading-[1.8] text-[#4E4842]">
+                  {currentShowcase.description}
                 </p>
-                <div className="mt-9 flex flex-wrap items-center gap-4">
+
+                <div
+                  role="tablist"
+                  aria-label="Gallery style previews"
+                  className="grid grid-cols-2 gap-2.5 pt-2"
+                >
+                  {(Object.keys(STYLE_SHOWCASES) as ShowcaseStyle[]).map((styleKey) => {
+                    const active = activeStyle === styleKey;
+                    return (
+                      <button
+                        key={styleKey}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setActiveStyle(styleKey)}
+                        className={`px-4 py-3 text-left border rounded-[4px] transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#171717] text-[#F7F6F2] border-[#171717]'
+                            : 'bg-white border-[#E4E0DA] text-[#171717] hover:border-[#B5A89B]'
+                        }`}
+                      >
+                        <span className="block text-[13px] font-medium">
+                          {STYLE_SHOWCASES[styleKey].label}
+                        </span>
+                        <span
+                          className={`block text-[11px] mt-0.5 ${
+                            active ? 'text-[#C8C1B8]' : 'text-[#6A625A]'
+                          }`}
+                        >
+                          {STYLE_SHOWCASES[styleKey].tagline}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-2">
                   <Link
-                    to={currentUser ? '/my-galleries' : '/login'}
-                    className="inline-flex items-center gap-2 px-7 py-3.5 text-[13px] font-medium bg-[#F7F6F2] text-[#171717] rounded-[4px] hover:bg-[#E4E0DA] transition-colors"
+                    to="/g/cebu-garden-wedding"
+                    className="inline-flex items-center gap-2 text-[13px] font-medium text-[#171717] underline underline-offset-4 hover:text-[#7A3E48] transition-colors"
                   >
-                    {currentUser ? 'Open My Galleries' : 'Sign In'}
-                    <ArrowRight className="w-4 h-4" />
-                  </Link>
-                  {!currentUser && (
-                    <Link
-                      to="/register"
-                      className="inline-flex items-center gap-2 px-6 py-3.5 text-[13px] font-medium border border-[#B5A89B]/60 text-[#F7F6F2] rounded-[4px] hover:border-[#F7F6F2] transition-colors"
-                    >
-                      Create an Account
-                    </Link>
-                  )}
-                  <Link
-                    to="/invite"
-                    className="inline-flex items-center gap-2 px-4 py-3.5 text-[13px] text-[#D9B7C0] hover:text-[#F7F6F2] underline underline-offset-4 transition-colors"
-                  >
-                    Redeem Gallery Invitation
+                    Explore an interactive live sample gallery
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
                 </div>
               </div>
 
-              {/* Discreet Invitation Code Card */}
-              <div className="lg:col-span-5">
-                <form
-                  onSubmit={handleQuickInviteSubmit}
-                  className="border border-white/15 bg-white/[0.03] p-7 sm:p-8 rounded-[4px]"
-                >
-                  <p className="text-[11px] uppercase tracking-[0.22em] text-[#D9B7C0] mb-2">
-                    HAVE AN INVITATION CODE OR LINK?
-                  </p>
-                  <p className="text-[13px] leading-relaxed text-[#C8C1B8] mb-5">
-                    Enter the access code printed on your event card or paste your invitation link
-                    from Paper Dreams Cebu.
-                  </p>
-                  <label htmlFor="quick-invite-input" className="sr-only">
-                    Gallery invitation link or access code
-                  </label>
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <input
-                      id="quick-invite-input"
-                      type="text"
-                      value={quickCode}
-                      onChange={(e) => setQuickCode(e.target.value)}
-                      placeholder="XXXX-XXXX-XXXX or invite link"
-                      className="flex-1 bg-[#1F1E1C] border border-white/15 text-[#F7F6F2] placeholder:text-[#8E867E] px-4 py-3 text-[13px] rounded-[4px] focus:outline-none focus:border-[#D9B7C0]"
-                    />
-                    <button
-                      type="submit"
-                      className="px-5 py-3 text-[13px] font-medium bg-[#D9B7C0] text-[#171717] rounded-[4px] hover:bg-[#E7CCD3] transition-colors shrink-0 cursor-pointer"
-                    >
-                      Continue
-                    </button>
+              {/* Right Visual Plate Preview */}
+              <div className="lg:col-span-7">
+                <div className="border border-[#E4E0DA] bg-[#EFECE6] p-4 sm:p-6 rounded-[4px]">
+                  <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#E4E0DA] text-[11px] uppercase tracking-[0.2em] text-[#6A625A]">
+                    <span>{currentShowcase.label} Layout Preview</span>
+                    <span>Responsive · Light &amp; Dark</span>
                   </div>
-                  <p className="mt-4 text-[12px] text-[#9A9188]">
-                    Need assistance finding your gallery? Email{' '}
-                    <a
-                      href={`mailto:${contactEmail}`}
-                      className="text-[#F7F6F2] underline underline-offset-4 hover:text-[#D9B7C0]"
-                    >
-                      {contactEmail}
-                    </a>
-                    .
-                  </p>
-                </form>
+                  <div className="grid grid-cols-2 gap-3 sm:gap-4">
+                    {currentShowcase.images.map((img, i) => (
+                      <div
+                        key={`${activeStyle}-${i}`}
+                        className={`${img.span || 'col-span-1 aspect-[4/3]'} overflow-hidden bg-[#E4E0DA]`}
+                      >
+                        <img
+                          src={img.src}
+                          alt={img.alt}
+                          loading="lazy"
+                          className="w-full h-full object-cover object-center"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 4 — Early Access */}
+        <section className="border-t border-[#E4E0DA] bg-[#EFECE6]/55 py-24 lg:py-28">
+          <div className="max-w-[1100px] mx-auto px-6 sm:px-10">
+            <div className="bg-[#F7F6F2] border border-[#E4E0DA] p-8 sm:p-12 lg:p-14 rounded-[4px] grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+              <div className="lg:col-span-7 space-y-4">
+                <p className="text-[11px] uppercase tracking-[0.24em] text-[#7A3E48]">
+                  EARLY ACCESS
+                </p>
+                <h2 className="font-editorial text-[36px] sm:text-[46px] font-normal leading-[1.08] text-[#171717]">
+                  Full studio access, free during early access.
+                </h2>
+                <p className="text-[14px] leading-[1.75] text-[#4E4842]">
+                  Create your isolated photography workspace today with zero payment details
+                  required. Every layout, branding control, QR print card, and analytics metric is
+                  open while we grow alongside early studios.
+                </p>
+              </div>
+
+              <div className="lg:col-span-5 space-y-5 lg:border-l lg:border-[#E4E0DA] lg:pl-10">
+                <ul className="space-y-2.5 text-[13px] text-[#4E4842]">
+                  {[
+                    'Isolated personal workspace & studio branding',
+                    'Direct Google Drive folder verification & sync',
+                    'Editorial, Mosaic, Classic & 2×6 Photostrip layouts',
+                    'Unlisted links, password protection & printable QR cards',
+                    'Client favorites, visits & original-file downloads',
+                  ].map((line) => (
+                    <li key={line} className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-[#7A3E48] shrink-0 mt-0.5" />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                <Link
+                  to={currentUser ? '/dashboard' : '/register'}
+                  className="w-full inline-flex items-center justify-center gap-2 px-6 py-3.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
+                >
+                  {currentUser ? 'Go to Dashboard' : 'Create Your Free Account'}
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 5 — Frequently Asked Questions */}
+        <section id="faq" className="border-t border-[#E4E0DA] bg-[#F7F6F2] py-24 lg:py-28">
+          <div className="max-w-[960px] mx-auto px-6 sm:px-10">
+            <div className="mb-12">
+              <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-3">
+                FREQUENTLY ASKED QUESTIONS
+              </p>
+              <h2 className="font-editorial text-[38px] sm:text-[46px] font-normal leading-[1.08] text-[#171717]">
+                Thoughtful answers before you start.
+              </h2>
+            </div>
+
+            <div className="border-t border-[#E4E0DA] divide-y divide-[#E4E0DA]">
+              {FAQ_ITEMS.map((item, idx) => {
+                const isOpen = openFaqIdx === idx;
+                return (
+                  <div key={item.q} className="py-5">
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
+                      aria-expanded={isOpen}
+                      className="w-full flex items-center justify-between gap-4 text-left cursor-pointer"
+                    >
+                      <span className="text-[15px] font-medium text-[#171717]">{item.q}</span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#6A625A] shrink-0 transition-transform ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <p className="mt-3 text-[14px] leading-[1.75] text-[#4E4842] pr-8">{item.a}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Section 6 — Final Editorial Dark CTA */}
+        <section className="bg-[#171717] text-[#F7F6F2] py-24 lg:py-28">
+          <div className="max-w-[1160px] mx-auto px-6 sm:px-10 text-center space-y-6">
+            <p className="text-[11px] uppercase tracking-[0.26em] text-[#B5A89B]">
+              START IN MINUTES
+            </p>
+            <h2 className="font-editorial text-[44px] sm:text-[60px] font-normal leading-[1.04] tracking-[-0.02em] text-[#F7F6F2] max-w-2xl mx-auto">
+              Your photographs deserve a beautiful home.
+            </h2>
+            <p className="text-[15px] leading-[1.75] text-[#C8C1B8] max-w-lg mx-auto">
+              Register your studio account, connect your first Google Drive folder, and share an
+              unforgettable client gallery today.
+            </p>
+            <div className="pt-4 flex flex-wrap items-center justify-center gap-4">
+              <Link
+                to={currentUser ? '/dashboard' : '/register'}
+                className="inline-flex items-center gap-2 px-8 py-3.5 text-[13px] font-medium bg-[#F7F6F2] text-[#171717] rounded-[4px] hover:bg-[#E4E0DA] transition-colors"
+              >
+                {currentUser ? 'Open Dashboard' : 'Start Creating for Free'}
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              {!currentUser && (
+                <Link
+                  to="/login"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 text-[13px] font-medium border border-[#B5A89B]/60 text-[#F7F6F2] rounded-[4px] hover:border-[#F7F6F2] transition-colors"
+                >
+                  Sign In
+                </Link>
+              )}
             </div>
           </div>
         </section>
       </main>
 
-      {/* Section E — Architectural Footer */}
+      {/* Architectural Footer */}
       <footer className="border-t border-[#E4E0DA] bg-[#F7F6F2] text-[#4E4842]">
         <div className="max-w-[1360px] mx-auto px-6 sm:px-10 py-14">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-12 border-b border-[#E4E0DA]">
             <div className="md:col-span-5">
-              <p className="font-editorial text-[26px] leading-none text-[#171717]">
-                {publicSiteInfo.logoText || 'PaperGallery'}
-              </p>
+              <p className="font-editorial text-[26px] leading-none text-[#171717]">{appName}</p>
               <p className="mt-1.5 text-[11px] uppercase tracking-[0.22em] text-[#6A625A]">
-                {publicSiteInfo.businessName || 'Paper Dreams Cebu'}
+                Google Drive Photography Galleries
               </p>
               <p className="mt-4 text-[13px] leading-relaxed text-[#6A625A] max-w-sm">
-                {publicSiteInfo.footerMessage ||
-                  'Beautiful moments, captured by Paper Dreams Cebu.'}
+                {publicSiteInfo.brandingTagline ||
+                  'Editorial photography galleries powered directly by your Google Drive.'}
               </p>
             </div>
 
             <div className="md:col-span-3 space-y-2.5 text-[13px]">
               <p className="text-[11px] uppercase tracking-[0.2em] text-[#171717] font-medium mb-3">
-                Explore
+                Product
               </p>
               <div>
-                <a href="#about" className="hover:text-[#171717] transition-colors">
-                  About
+                <a href="#features" className="hover:text-[#171717] transition-colors">
+                  Features
                 </a>
               </div>
               <div>
@@ -681,61 +827,29 @@ export function HomePage() {
                 </a>
               </div>
               <div>
-                <a href="#help" className="hover:text-[#171717] transition-colors">
-                  Help and Support
+                <a href="#styles" className="hover:text-[#171717] transition-colors">
+                  Gallery Styles
                 </a>
               </div>
               <div>
-                <Link to="/invite" className="hover:text-[#171717] transition-colors">
-                  Redeem Invitation
+                <Link to="/g/cebu-garden-wedding" className="hover:text-[#171717] transition-colors">
+                  Sample Gallery
                 </Link>
               </div>
             </div>
 
             <div className="md:col-span-4 space-y-2.5 text-[13px]">
               <p className="text-[11px] uppercase tracking-[0.2em] text-[#171717] font-medium mb-3">
-                Connect & Policies
+                Support &amp; Legal
               </p>
               <div>
                 <a
-                  href={`mailto:${contactEmail}`}
+                  href={`mailto:${supportEmail}`}
                   className="inline-flex items-center gap-2 hover:text-[#171717] transition-colors"
                 >
                   <Mail className="w-3.5 h-3.5 text-[#6A625A]" />
-                  {contactEmail}
+                  {supportEmail}
                 </a>
-              </div>
-              <div className="flex flex-wrap items-center gap-5 pt-1">
-                {facebookHref && (
-                  <a
-                    href={facebookHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-[#171717] underline underline-offset-4 transition-colors"
-                  >
-                    Facebook
-                  </a>
-                )}
-                {messengerHref && (
-                  <a
-                    href={messengerHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-[#171717] underline underline-offset-4 transition-colors"
-                  >
-                    Messenger
-                  </a>
-                )}
-                {websiteHref && (
-                  <a
-                    href={websiteHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-[#171717] underline underline-offset-4 transition-colors"
-                  >
-                    Studio Website
-                  </a>
-                )}
               </div>
               <div className="flex items-center gap-5 pt-2 text-[12px] text-[#6A625A]">
                 <button
@@ -750,20 +864,22 @@ export function HomePage() {
                   onClick={() => setLegalModal('terms')}
                   className="hover:text-[#171717] underline underline-offset-4 cursor-pointer"
                 >
-                  Terms of Use
+                  Terms of Service
                 </button>
               </div>
             </div>
           </div>
 
           <div className="pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[12px] text-[#6A625A]">
-            <p>© {new Date().getFullYear()} {publicSiteInfo.businessName || 'Paper Dreams Cebu'}. All rights reserved.</p>
-            <p>Private photography delivery for clients and invited guests.</p>
+            <p>
+              © {new Date().getFullYear()} {appName}. All rights reserved.
+            </p>
+            <p>Self-service photography delivery for modern studios.</p>
           </div>
         </div>
       </footer>
 
-      {/* Privacy Policy / Terms of Use Draft Modal */}
+      {/* Privacy Policy / Terms Modal */}
       {legalModal && (
         <div
           className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
@@ -775,10 +891,10 @@ export function HomePage() {
             <div className="px-6 py-5 border-b border-[#E4E0DA] flex items-center justify-between">
               <div>
                 <p className="text-[10px] uppercase tracking-[0.2em] text-[#7A3E48]">
-                  Draft — Pending Studio Legal Review
+                  {appName} Legal Summary
                 </p>
                 <h2 id="legal-modal-title" className="font-editorial text-2xl mt-0.5">
-                  {legalModal === 'privacy' ? 'Privacy Policy' : 'Terms of Use'}
+                  {legalModal === 'privacy' ? 'Privacy Policy' : 'Terms of Service'}
                 </h2>
               </div>
               <button
@@ -794,18 +910,19 @@ export function HomePage() {
               {legalModal === 'privacy' ? (
                 <>
                   <p>
-                    PaperGallery by Paper Dreams Cebu collects only the account details required to
-                    authenticate clients and deliver private event galleries (your name, email
-                    address, verification status, and authorized gallery memberships).
+                    {appName} stores only the account profile, studio branding preferences, and
+                    gallery metadata required to authenticate creators and present galleries from
+                    your authorized Google Drive folders.
                   </p>
                   <p>
-                    Private event galleries are never publicly indexed, sold, or shared outside
-                    explicitly authorized accounts and invitations managed by Paper Dreams Cebu.
+                    Every creator workspace is strictly isolated by user ID. Original photography
+                    files remain in your Google Drive and are accessed read-only after folder
+                    ownership verification.
                   </p>
                   <p>
-                    To request account deletion or gallery removal, contact{' '}
-                    <a href={`mailto:${contactEmail}`} className="underline text-[#171717]">
-                      {contactEmail}
+                    For privacy questions or account deletion requests, email{' '}
+                    <a href={`mailto:${supportEmail}`} className="underline text-[#171717]">
+                      {supportEmail}
                     </a>
                     .
                   </p>
@@ -813,18 +930,18 @@ export function HomePage() {
               ) : (
                 <>
                   <p>
-                    Access to PaperGallery event collections is granted solely to invited clients
-                    and guests for personal viewing, favoriting, and authorized downloads.
+                    Creators are responsible for ensuring they hold the rights and permissions to
+                    connect Google Drive folders and publish photographs to their clients via{' '}
+                    {appName}.
                   </p>
                   <p>
-                    Invitation links and access codes are intended for their designated recipients.
-                    Paper Dreams Cebu reserves the right to revoke invitations or expire galleries in
-                    accordance with client service agreements.
+                    Unlisted gallery links may be opened by anyone possessing the link or QR code.
+                    Use Password-Protected or Private access modes for sensitive client collections.
                   </p>
                   <p>
-                    For commercial licensing inquiries or gallery extensions, please contact{' '}
-                    <a href={`mailto:${contactEmail}`} className="underline text-[#171717]">
-                      {contactEmail}
+                    Questions about platform policies can be directed to{' '}
+                    <a href={`mailto:${supportEmail}`} className="underline text-[#171717]">
+                      {supportEmail}
                     </a>
                     .
                   </p>

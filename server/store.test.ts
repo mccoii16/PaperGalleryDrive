@@ -71,25 +71,53 @@ test('GalleryServerStore persists deletions of template galleries and new galler
   const tmpFileB = path.join(os.tmpdir(), `pg-test-b-${Date.now()}.json`);
   const tmpFileC = path.join(os.tmpdir(), `pg-test-c-${Date.now()}.json`);
 
+  const superAdminClaims = {
+    uid: 'uid-super-admin',
+    email: 'martiligando@gmail.com',
+    emailVerified: true,
+    fullName: 'Marti Admin',
+    signInProvider: 'google.com',
+    iat: Math.floor(Date.now() / 1000) - 60,
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  };
+
   try {
     process.env.UPSTASH_REDIS_REST_URL = mockRedis.url;
     process.env.UPSTASH_REDIS_REST_TOKEN = 'test-redis-token';
 
-    // Container 1: boot with demo templates, delete all of them, create a real event gallery
+    // Container 1: boot with demo templates, claim as super_admin, delete all of them, create a real event gallery
     const storeA = new GalleryServerStore(tmpFileA);
     assert.equal(storeA.getPersistenceStatus().mode, 'redis');
     assert.equal(storeA.getPersistenceStatus().persistent, true);
 
     await storeA.ensureHydrated(false);
-    const initialIds = storeA.getAdminBootstrap().galleries.map((g) => g.id);
-    assert.ok(initialIds.length >= 5, 'Should initially contain template galleries');
+    const ownerRes = storeA.syncAuthenticatedUser(superAdminClaims);
+    assert.equal(ownerRes.ok, true);
+    if (!ownerRes.ok) return;
+    const owner = ownerRes.profile;
+    assert.equal(owner.role, 'super_admin');
+
+    const initialBootstrap = storeA.getWorkspaceBootstrapForUser(owner);
+    const initialIds = initialBootstrap.galleries.map((g) => g.id);
+    assert.ok(initialIds.length >= 3, 'Should initially contain template galleries');
 
     for (const id of initialIds) {
-      assert.equal(storeA.deleteGallery(id), true);
+      const del = storeA.deleteGallery(id, owner.uid);
+      assert.equal(del.ok, true);
     }
 
-    const settings = storeA.getAdminBootstrap().settings;
-    const created = storeA.createGallery({
+    // Verify Drive folder ownership for the new real gallery
+    storeA.verifyDriveFolderOwnership(owner, {
+      folderId: 'folder-abc-123',
+      folderName: 'Ana & Marco Folder',
+      ownerEmails: ['martiligando@gmail.com'],
+      description: '',
+      mimeType: 'application/vnd.google-apps.folder',
+      trashed: false,
+    });
+
+    const settings = initialBootstrap.settings;
+    const created = storeA.createGallery(owner, {
       gallery: {
         slug: 'real-wedding-cebu',
         eventName: 'Real Cebu Wedding',
@@ -133,26 +161,38 @@ test('GalleryServerStore persists deletions of template galleries and new galler
         },
       ],
     });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
     await storeA.flushPersistence();
 
     // Container 2 (simulated Vercel cold start with fresh /tmp): must load ONLY the real gallery, never templates
     const storeB = new GalleryServerStore(tmpFileB);
     await storeB.ensureHydrated(false);
-    const afterColdStart = storeB.getAdminBootstrap();
+    const ownerBRes = storeB.syncAuthenticatedUser(superAdminClaims);
+    assert.equal(ownerBRes.ok, true);
+    if (!ownerBRes.ok) return;
+    const ownerB = ownerBRes.profile;
+    const afterColdStart = storeB.getWorkspaceBootstrapForUser(ownerB);
     assert.equal(afterColdStart.galleries.length, 1);
     assert.equal(afterColdStart.galleries[0].id, created.gallery.id);
     assert.equal(afterColdStart.galleries[0].slug, 'real-wedding-cebu');
     assert.equal(afterColdStart.media.length, 1);
-    assert.equal(afterColdStart.persistence.lastError, null);
+    assert.equal(afterColdStart.persistence?.lastError, null);
 
     // Delete the last remaining gallery so workspace is completely empty (0 galleries)
-    assert.equal(storeB.deleteGallery(created.gallery.id), true);
+    const delLast = storeB.deleteGallery(created.gallery.id, ownerB.uid);
+    assert.equal(delLast.ok, true);
     await storeB.flushPersistence();
 
     // Container 3 (another cold start): workspace must remain empty (0 galleries), NOT revert to templates
     const storeC = new GalleryServerStore(tmpFileC);
     await storeC.ensureHydrated(false);
-    assert.equal(storeC.getAdminBootstrap().galleries.length, 0);
+    const ownerCRes = storeC.syncAuthenticatedUser(superAdminClaims);
+    assert.equal(ownerCRes.ok, true);
+    if (!ownerCRes.ok) return;
+    const ownerC = ownerCRes.profile;
+    const emptyWorkspace = storeC.getWorkspaceBootstrapForUser(ownerC);
+    assert.equal(emptyWorkspace.galleries.length, 0);
   } finally {
     if (prevUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
     else process.env.UPSTASH_REDIS_REST_URL = prevUrl;

@@ -94,6 +94,29 @@ export function slugifyEventName(name: string): string {
   return normalized.slice(0, 72) || 'untitled-gallery';
 }
 
+/**
+ * Generates a hard-to-guess shareable slug for new unlisted galleries while keeping it human-readable.
+ */
+export function generateShareableSlug(name: string, randomSuffix?: string): string {
+  const base = slugifyEventName(name).slice(0, 56);
+  let suffix = (randomSuffix || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8);
+  if (!suffix) {
+    const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const bytes = new Uint8Array(8);
+    if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    for (let i = 0; i < bytes.length; i += 1) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+  }
+  return `${base}-${suffix}`;
+}
+
 export function isValidSlug(slug: string): boolean {
   return /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/.test(slug);
 }
@@ -308,8 +331,8 @@ export function createDefaultDesignConfig(settings: AppSettings, coverMediaId = 
     titleAlignment: 'center',
     coverHeight: 'cinema',
 
-    headingFont: 'Cormorant Garamond',
-    bodyFont: 'Manrope',
+    headingFont: settings.defaultHeadingFont || 'Cormorant Garamond',
+    bodyFont: settings.defaultBodyFont || 'Manrope',
     headingSize: 'lg',
     bodySize: 'md',
     headingWeight: 500,
@@ -318,8 +341,8 @@ export function createDefaultDesignConfig(settings: AppSettings, coverMediaId = 
     bodyColor: isDark ? '#B7B2AE' : '#57534E',
 
     theme: settings.defaultTheme,
-    backgroundColor: isDark ? '#141413' : '#F9F8F5',
-    accentColor: '#B98094',
+    backgroundColor: settings.defaultBackgroundColor || (isDark ? '#141413' : '#F9F8F5'),
+    accentColor: settings.defaultAccentColor || '#B98094',
     imageSpacing: 'balanced',
     contentWidth: 'standard',
     showBranding: true,
@@ -334,7 +357,7 @@ export function createDefaultDesignConfig(settings: AppSettings, coverMediaId = 
     websiteUrl: settings.websiteUrl,
     facebookUrl: settings.facebookUrl,
     messengerUrl: settings.messengerUrl,
-    bookingCtaEnabled: true,
+    bookingCtaEnabled: Boolean(settings.messengerUrl),
     bookingCtaLabel: 'Inquire on Messenger',
     footerMessage: settings.footerMessage,
     welcomeMessage: 'Thank you for celebrating with us. Browse, favorite, and download your keepsakes below.',

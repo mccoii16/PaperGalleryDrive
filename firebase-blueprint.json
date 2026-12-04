@@ -1,278 +1,154 @@
 {
   "entities": {
-    "Admin": {
-      "title": "Admin",
-      "description": "Authorized Paper Dreams Cebu administrator profile.",
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered PaperGallery SaaS user account with server-managed role and subscription-ready plan fields.",
       "type": "object",
       "properties": {
-        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "email": { "type": "string", "format": "email", "maxLength": 254 },
-        "displayName": { "type": "string", "maxLength": 120 },
-        "role": { "type": "string", "enum": ["owner", "admin"] },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+        "uid": { "type": "string" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "normalizedEmail": { "type": "string" },
+        "role": { "type": "string", "enum": ["super_admin", "user"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "emailVerified": { "type": "boolean" },
+        "planId": { "type": "string" },
+        "subscriptionStatus": { "type": "string", "enum": ["active", "trialing", "past_due", "canceled", "none"] },
+        "billingInterval": { "type": "string", "enum": ["none", "monthly", "annual"] },
+        "subscriptionStartDate": { "type": "string", "format": "date-time" },
+        "subscriptionEndDate": { "type": ["string", "null"], "format": "date-time" },
+        "entitlementVersion": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "email", "displayName", "role", "createdAt"]
+      "required": ["uid", "fullName", "email", "role", "status", "planId", "subscriptionStatus", "createdAt"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Per-user isolated studio branding, social links, and gallery defaults.",
+      "type": "object",
+      "properties": {
+        "businessName": { "type": "string" },
+        "logoText": { "type": "string" },
+        "logoUrl": { "type": "string" },
+        "contactEmail": { "type": "string" },
+        "websiteUrl": { "type": "string" },
+        "facebookUrl": { "type": "string" },
+        "messengerUrl": { "type": "string" },
+        "footerMessage": { "type": "string" },
+        "defaultTheme": { "type": "string", "enum": ["light", "dark"] },
+        "defaultBackgroundColor": { "type": "string" },
+        "defaultAccentColor": { "type": "string" },
+        "defaultHeadingFont": { "type": "string" },
+        "defaultBodyFont": { "type": "string" },
+        "defaultExpirationDays": { "type": "number" },
+        "defaultAllowIndividualDownload": { "type": "boolean" },
+        "defaultAllowBulkDownload": { "type": "boolean" },
+        "hidePlatformAttribution": { "type": "boolean" }
+      },
+      "required": ["businessName", "defaultTheme", "defaultExpirationDays"]
     },
     "Gallery": {
       "title": "Gallery",
-      "description": "Client photo gallery record with isolated draft and published appearance configurations.",
+      "description": "Tenant-owned photography gallery with immutable ownerId, draft/published configs, and access controls.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "slug": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
-        "eventName": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "eventDate": { "type": "string", "maxLength": 32 },
-        "category": { "type": "string", "enum": ["Wedding", "Birthday", "Corporate event", "Photobooth", "Studio session", "Other"] },
-        "description": { "type": "string", "maxLength": 1000 },
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "slug": { "type": "string" },
+        "eventName": { "type": "string" },
+        "clientName": { "type": "string" },
+        "eventDate": { "type": "string" },
+        "category": { "type": "string" },
         "status": { "type": "string", "enum": ["draft", "published", "expired", "archived"] },
-        "accessMode": { "type": "string", "enum": ["unlisted", "password"] },
-        "passwordHash": { "type": "string", "maxLength": 256 },
+        "accessMode": { "type": "string", "enum": ["unlisted", "password", "private"] },
+        "hasPassword": { "type": "boolean" },
         "allowIndividualDownload": { "type": "boolean" },
         "allowBulkDownload": { "type": "boolean" },
-        "expiresAt": { "type": "string", "maxLength": 40 },
-        "photoCount": { "type": "integer" },
-        "coverMediaId": { "type": "string", "maxLength": 128 },
-        "driveFolderId": { "type": "string", "maxLength": 128 },
-        "driveLastSyncedAt": { "type": "string", "maxLength": 40 },
-        "draftConfig": { "type": "object" },
-        "publishedConfig": { "type": "object" },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
-        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "driveFolderId": { "type": "string" },
+        "photoCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "ownerUid", "slug", "eventName", "clientName", "eventDate", "category", "status", "accessMode", "allowIndividualDownload", "allowBulkDownload", "expiresAt", "photoCount", "createdAt", "updatedAt"]
+      "required": ["id", "ownerId", "slug", "eventName", "status", "accessMode", "expiresAt"]
     },
-    "GalleryMedia": {
-      "title": "GalleryMedia",
-      "description": "Internal photograph metadata record mapped to a private Google Drive file identifier.",
+    "DriveFolderAuthorization": {
+      "title": "DriveFolderAuthorization",
+      "description": "Server-verified Google Drive folder ownership binding preventing cross-tenant folder hijacking.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "driveFileId": { "type": "string", "maxLength": 128 },
-        "filename": { "type": "string", "minLength": 1, "maxLength": 255 },
-        "mimeType": { "type": "string", "maxLength": 64 },
-        "width": { "type": "integer" },
-        "height": { "type": "integer" },
-        "sizeBytes": { "type": "integer" },
-        "collectionId": { "type": "string", "maxLength": 128 },
-        "sortOrder": { "type": "integer" },
-        "hidden": { "type": "boolean" },
-        "isPhotostrip": { "type": "boolean" },
-        "takenAt": { "type": "string", "maxLength": 40 },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+        "folderId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "folderName": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "verified"] },
+        "verificationToken": { "type": "string" },
+        "verifiedVia": { "type": "string", "enum": ["drive_owner_email", "folder_token", "legacy_migration"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "verifiedAt": { "type": ["string", "null"], "format": "date-time" }
       },
-      "required": ["id", "galleryId", "ownerUid", "filename", "mimeType", "width", "height", "sortOrder", "hidden", "createdAt"]
+      "required": ["folderId", "ownerId", "status", "verificationToken", "createdAt"]
     },
-    "Collection": {
-      "title": "Collection",
-      "description": "Named chapter or collection grouping photos within a gallery.",
+    "PlanDefinition": {
+      "title": "PlanDefinition",
+      "description": "Server-side subscription plan definition and feature entitlements managed by Super Administrators.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "sortOrder": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "active": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "priceMonthlyUsd": { "type": "number" },
+        "priceAnnualUsd": { "type": "number" },
+        "entitlementVersion": { "type": "number" },
+        "entitlements": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "galleryId", "ownerUid", "name", "sortOrder", "createdAt"]
+      "required": ["id", "name", "active", "entitlements"]
     },
-    "GallerySession": {
-      "title": "GallerySession",
-      "description": "Short-lived hashed guest access session for password-protected galleries.",
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global PaperGallery SaaS configuration editable only by Super Administrators.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "tokenHash": { "type": "string", "maxLength": 128 },
-        "expiresAt": { "type": "string", "maxLength": 40 },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+        "appName": { "type": "string" },
+        "brandingTagline": { "type": "string" },
+        "earlyAccessEnabled": { "type": "boolean" },
+        "registrationOpen": { "type": "boolean" },
+        "defaultExpirationDays": { "type": "number" },
+        "maxZipFiles": { "type": "number" },
+        "maxZipMb": { "type": "number" },
+        "supportEmail": { "type": "string" }
       },
-      "required": ["id", "galleryId", "tokenHash", "expiresAt", "createdAt"]
-    },
-    "FavoriteSubmission": {
-      "title": "FavoriteSubmission",
-      "description": "Guest favorites list or named print inquiry submission.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "sessionKey": { "type": "string", "minLength": 4, "maxLength": 128 },
-        "guestName": { "type": "string", "maxLength": 120 },
-        "guestEmail": { "type": "string", "maxLength": 254 },
-        "note": { "type": "string", "maxLength": 600 },
-        "mediaIds": { "type": "array" },
-        "isPrintInquiry": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 }
-      },
-      "required": ["id", "galleryId", "sessionKey", "mediaIds", "isPrintInquiry", "createdAt"]
-    },
-    "GalleryAnalytics": {
-      "title": "GalleryAnalytics",
-      "description": "Lightweight daily aggregated analytics counters per gallery.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "dateKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
-        "visits": { "type": "integer" },
-        "uniqueSessions": { "type": "integer" },
-        "photoDownloads": { "type": "integer" },
-        "bulkDownloads": { "type": "integer" },
-        "favoritesCount": { "type": "integer" },
-        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
-      },
-      "required": ["id", "galleryId", "dateKey", "visits", "uniqueSessions", "photoDownloads", "bulkDownloads", "favoritesCount", "updatedAt"]
-    },
-    "AppSettings": {
-      "title": "AppSettings",
-      "description": "Paper Dreams Cebu global branding, defaults, and public base URL configuration.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "logoText": { "type": "string", "maxLength": 80 },
-        "contactEmail": { "type": "string", "maxLength": 254 },
-        "websiteUrl": { "type": "string", "maxLength": 300 },
-        "facebookUrl": { "type": "string", "maxLength": 300 },
-        "messengerUrl": { "type": "string", "maxLength": 300 },
-        "footerMessage": { "type": "string", "maxLength": 240 },
-        "defaultTheme": { "type": "string", "enum": ["light", "dark"] },
-        "defaultExpirationDays": { "type": "integer" },
-        "defaultAllowIndividualDownload": { "type": "boolean" },
-        "defaultAllowBulkDownload": { "type": "boolean" },
-        "publicBaseUrl": { "type": "string", "maxLength": 300 },
-        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
-      },
-      "required": ["id", "businessName", "defaultTheme", "defaultExpirationDays", "defaultAllowIndividualDownload", "defaultAllowBulkDownload", "updatedAt"]
-    },
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Authenticated PaperGallery user profile with server-controlled role and account status.",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "email": { "type": "string", "format": "email", "maxLength": 254 },
-        "normalizedEmail": { "type": "string", "format": "email", "maxLength": 254 },
-        "role": { "type": "string", "enum": ["admin", "client"] },
-        "status": { "type": "string", "enum": ["active", "disabled"] },
-        "emailVerified": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
-        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 },
-        "lastLoginAt": { "type": "string", "format": "date-time", "maxLength": 40 }
-      },
-      "required": ["uid", "fullName", "email", "normalizedEmail", "role", "status", "emailVerified", "createdAt", "updatedAt"]
-    },
-    "GalleryMembership": {
-      "title": "GalleryMembership",
-      "description": "Explicit authorization linking a user account to a private event gallery.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 260 },
-        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "status": { "type": "string", "enum": ["active", "revoked"] },
-        "accessSource": { "type": "string", "enum": ["admin_grant", "email_invite", "invite_link", "invite_code"] },
-        "invitationId": { "type": "string", "maxLength": 128 },
-        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "grantedAt": { "type": "string", "format": "date-time", "maxLength": 40 },
-        "revokedAt": { "type": "string", "maxLength": 40 },
-        "expiresAt": { "type": "string", "maxLength": 40 }
-      },
-      "required": ["id", "galleryId", "userId", "status", "accessSource", "grantedBy", "grantedAt"]
-    },
-    "GalleryInvitation": {
-      "title": "GalleryInvitation",
-      "description": "Hashed single-use or multi-use invitation token and access code for redeeming gallery membership.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "label": { "type": "string", "maxLength": 100 },
-        "invitationType": { "type": "string", "enum": ["single_use", "multi_use"] },
-        "tokenHash": { "type": "string", "minLength": 64, "maxLength": 128 },
-        "codeHash": { "type": "string", "minLength": 64, "maxLength": 128 },
-        "restrictedEmail": { "type": "string", "maxLength": 254 },
-        "expiresAt": { "type": "string", "maxLength": 40 },
-        "maxRedemptions": { "type": "integer" },
-        "redemptionCount": { "type": "integer" },
-        "status": { "type": "string", "enum": ["active", "revoked", "exhausted", "expired"] },
-        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
-        "revokedAt": { "type": "string", "maxLength": 40 }
-      },
-      "required": ["id", "galleryId", "invitationType", "tokenHash", "codeHash", "maxRedemptions", "redemptionCount", "status", "createdBy", "createdAt"]
-    },
-    "PendingEmailAssignment": {
-      "title": "PendingEmailAssignment",
-      "description": "Pre-authorized gallery assignment waiting to be claimed after email verification.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "normalizedEmail": { "type": "string", "format": "email", "maxLength": 254 },
-        "status": { "type": "string", "enum": ["pending", "claimed", "revoked", "expired"] },
-        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
-        "expiresAt": { "type": "string", "maxLength": 40 },
-        "claimedAt": { "type": "string", "maxLength": 40 },
-        "claimedByUid": { "type": "string", "maxLength": 128 }
-      },
-      "required": ["id", "galleryId", "normalizedEmail", "status", "createdBy", "createdAt"]
+      "required": ["appName", "earlyAccessEnabled", "registrationOpen"]
     }
   },
   "firestore": {
-    "/admins/{adminUid}": {
-      "schema": { "$ref": "#/entities/Admin" },
-      "description": "Authorized administrators for PaperGallery."
-    },
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Client and administrator account profiles with protected role and status fields."
+      "description": "Registered SaaS user accounts. Public creation strictly enforces role='user' and planId='early_access'."
     },
-    "/galleryMemberships/{membershipId}": {
-      "schema": { "$ref": "#/entities/GalleryMembership" },
-      "description": "Explicit user-to-gallery access permissions."
-    },
-    "/galleryInvitations/{invitationId}": {
-      "schema": { "$ref": "#/entities/GalleryInvitation" },
-      "description": "Hashed single-use and multi-use gallery invitation tokens managed by admins and server APIs."
-    },
-    "/pendingEmailAssignments/{assignmentId}": {
-      "schema": { "$ref": "#/entities/PendingEmailAssignment" },
-      "description": "Pre-assigned client emails automatically claimed after verified registration."
+    "/workspaceSettings/{uid}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "Per-user isolated branding and studio defaults."
     },
     "/galleries/{galleryId}": {
       "schema": { "$ref": "#/entities/Gallery" },
-      "description": "Private admin gallery records including Drive folder IDs and password hashes."
+      "description": "Tenant-owned photography galleries strictly scoped by immutable ownerId."
     },
-    "/galleryMedia/{mediaId}": {
-      "schema": { "$ref": "#/entities/GalleryMedia" },
-      "description": "Internal photo metadata records mapped to Google Drive file IDs."
+    "/driveAuthorizations/{folderId}": {
+      "schema": { "$ref": "#/entities/DriveFolderAuthorization" },
+      "description": "Server-verified Google Drive folder ownership bindings."
     },
-    "/collections/{collectionId}": {
-      "schema": { "$ref": "#/entities/Collection" },
-      "description": "Curated photo collections belonging to galleries."
+    "/plans/{planId}": {
+      "schema": { "$ref": "#/entities/PlanDefinition" },
+      "description": "Subscription plan definitions and entitlements (Early Access active free; future tiers configurable)."
     },
-    "/gallerySessions/{sessionId}": {
-      "schema": { "$ref": "#/entities/GallerySession" },
-      "description": "Short-lived guest password access sessions managed strictly by the server."
-    },
-    "/favorites/{favoriteId}": {
-      "schema": { "$ref": "#/entities/FavoriteSubmission" },
-      "description": "Guest photo favorite lists and optional print inquiries."
-    },
-    "/galleryAnalytics/{analyticsId}": {
-      "schema": { "$ref": "#/entities/GalleryAnalytics" },
-      "description": "Daily aggregated first-party gallery usage counters."
-    },
-    "/settings/{settingId}": {
-      "schema": { "$ref": "#/entities/AppSettings" },
-      "description": "Paper Dreams Cebu studio branding and gallery default settings."
+    "/platformSettings/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global platform configuration controlled by Super Administrators."
     }
   }
 }

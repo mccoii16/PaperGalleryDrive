@@ -1,38 +1,110 @@
 import React from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   FolderHeart,
+  Globe,
   Images,
   LayoutGrid,
+  Loader2,
+  LogOut,
   Plus,
   Settings,
+  ShieldAlert,
+  Users,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Overview', icon: LayoutGrid, end: true },
-  { to: '/galleries', label: 'Galleries', icon: Images, end: false },
-  { to: '/collections', label: 'Collections', icon: FolderHeart, end: false },
-  { to: '/analytics', label: 'Analytics', icon: BarChart3, end: false },
-  { to: '/settings', label: 'Settings', icon: Settings, end: false },
+  { to: '/admin', label: 'Overview', icon: LayoutGrid, end: true },
+  { to: '/admin/galleries', label: 'Galleries', icon: Images, end: false },
+  { to: '/admin/clients', label: 'Clients', icon: Users, end: false },
+  { to: '/admin/collections', label: 'Collections', icon: FolderHeart, end: false },
+  { to: '/admin/analytics', label: 'Analytics', icon: BarChart3, end: false },
+  { to: '/admin/settings', label: 'Settings', icon: Settings, end: false },
 ];
 
 export function AdminLayout() {
-  const { toasts, dismissToast, settings } = useApp();
+  const {
+    authReady,
+    currentUser,
+    isAdmin,
+    userProfile,
+    signOutAccount,
+    toasts,
+    dismissToast,
+    settings,
+  } = useApp();
   const location = useLocation();
-  const isEditorRoute = location.pathname.startsWith('/editor/');
+  const navigate = useNavigate();
+  const isEditorRoute = location.pathname.startsWith('/admin/editor/');
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F7F6F2] text-[#171717] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-xs text-[#6E6A67]">
+          <Loader2 className="w-5 h-5 animate-spin text-[#B5A89B]" />
+          <span>Verifying studio credentials…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    const nextPath = `${location.pathname}${location.search}`;
+    return <Navigate to={`/login?next=${encodeURIComponent(nextPath)}`} replace />;
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="min-h-screen bg-[#F7F6F2] text-[#171717] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-[#E4E0DA] p-8 sm:p-10 text-center space-y-5">
+          <div className="w-11 h-11 mx-auto rounded-full bg-[#F7F6F2] border border-[#E4E0DA] flex items-center justify-center">
+            <ShieldAlert className="w-5 h-5 text-[#B5A89B]" />
+          </div>
+          <div className="space-y-2">
+            <p className="text-[10px] uppercase tracking-[0.22em] text-[#B5A89B]">
+              Administrator Workspace
+            </p>
+            <h1 className="font-editorial text-3xl font-medium">Access Restricted</h1>
+            <p className="text-sm text-[#6E6A67] leading-relaxed">
+              Your account ({userProfile?.email || currentUser.email}) does not have studio
+              administrator permissions. Client galleries are available in your private workspace.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Link
+              to="/my-galleries"
+              className="px-5 py-2.5 text-xs font-medium bg-[#171717] text-[#F7F6F2] rounded-sm hover:opacity-90 transition-opacity"
+            >
+              Go to My Galleries
+            </Link>
+            <button
+              type="button"
+              onClick={async () => {
+                await signOutAccount();
+                navigate('/login', { replace: true });
+              }}
+              className="px-5 py-2.5 text-xs font-medium border border-[#E4E0DA] text-[#171717] rounded-sm hover:bg-[#F7F6F2] transition-colors"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F9F8F5] dark:bg-[#121211] text-[#191919] dark:text-[#F5F3EF] flex flex-col">
       {/* Compact 3-zone header with floating pill nav on desktop */}
       {!isEditorRoute && (
         <header className="sticky top-0 z-30 bg-[#F9F8F5]/90 dark:bg-[#121211]/90 backdrop-blur-md border-b border-[#191919]/8 dark:border-white/8">
-          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 lg:gap-8">
             {/* Zone 1: Single-line Wordmark */}
             <Link
-              to="/"
+              to="/admin"
               className="font-editorial text-2xl font-medium tracking-tight text-[#191919] dark:text-[#F5F3EF] whitespace-nowrap shrink-0"
             >
               {settings.logoText || 'PaperGallery'}
@@ -49,7 +121,7 @@ export function AdminLayout() {
                   to={item.to}
                   end={item.end}
                   className={({ isActive }) =>
-                    `px-4 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    `px-3.5 lg:px-4 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       isActive
                         ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
                         : 'text-[#6E6A67] dark:text-[#A9A4A0] hover:text-[#191919] dark:hover:text-[#F5F3EF]'
@@ -61,14 +133,35 @@ export function AdminLayout() {
               ))}
             </nav>
 
-            {/* Zone 3: Single Primary Action */}
-            <div className="flex items-center shrink-0">
+            {/* Zone 3: Primary Action + Discreet Site & Sign Out Controls */}
+            <div className="flex items-center gap-2 shrink-0">
               <Link
-                to="/galleries/new"
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+                to="/"
+                title="View public homepage"
+                aria-label="View public homepage"
+                className="hidden sm:inline-flex items-center justify-center w-9 h-9 border border-[#191919]/12 dark:border-white/12 text-[#6E6A67] dark:text-[#A9A4A0] hover:text-[#191919] dark:hover:text-[#F5F3EF] transition-colors"
+              >
+                <Globe className="w-4 h-4" />
+              </Link>
+              <button
+                type="button"
+                onClick={async () => {
+                  await signOutAccount();
+                  navigate('/', { replace: true });
+                }}
+                title="Sign out"
+                aria-label="Sign out of administrator workspace"
+                className="inline-flex items-center justify-center w-9 h-9 border border-[#191919]/12 dark:border-white/12 text-[#6E6A67] dark:text-[#A9A4A0] hover:text-[#191919] dark:hover:text-[#F5F3EF] transition-colors"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+              <Link
+                to="/admin/galleries/new"
+                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Create Gallery
+                <span className="hidden xs:inline">Create Gallery</span>
+                <span className="xs:hidden">New</span>
               </Link>
             </div>
           </div>
@@ -84,7 +177,7 @@ export function AdminLayout() {
       {!isEditorRoute && (
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-[#F9F8F5]/95 dark:bg-[#121211]/95 backdrop-blur-md border-t border-[#191919]/10 dark:border-white/10 grid grid-cols-5"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-[#F9F8F5]/95 dark:bg-[#121211]/95 backdrop-blur-md border-t border-[#191919]/10 dark:border-white/10 grid grid-cols-6"
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;

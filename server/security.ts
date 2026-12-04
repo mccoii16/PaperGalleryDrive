@@ -193,3 +193,187 @@ export function resolveContainedAssetPath(baseDir: string, assetRelativePath: st
   }
   return resolved;
 }
+
+// -----------------------------------------------------------------------------
+// Private Client Access, Invitation Tokens, and Media Authorization Helpers
+// -----------------------------------------------------------------------------
+
+export function normalizeEmail(email: string): string {
+  return String(email || '').trim().toLowerCase();
+}
+
+export function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+export function generateInvitationToken(): string {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+const ACCESS_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateAccessCode(): string {
+  const bytes = crypto.randomBytes(12);
+  let raw = '';
+  for (let i = 0; i < 12; i += 1) {
+    raw += ACCESS_CODE_ALPHABET[bytes[i] % ACCESS_CODE_ALPHABET.length];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+export function normalizeAccessCode(input: string): string {
+  return String(input || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+interface MediaAccessPayload {
+  kind: 'media';
+  uid: string;
+  galleryId: string;
+  slug: string;
+  exp: number;
+}
+
+export function issueMediaAccessToken(
+  input: { uid: string; galleryId: string; slug: string },
+  ttlMinutes: number = 30,
+): string {
+  const payload: MediaAccessPayload = {
+    kind: 'media',
+    uid: input.uid,
+    galleryId: input.galleryId,
+    slug: input.slug,
+    exp: Date.now() + ttlMinutes * 60 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyMediaAccessToken(
+  token: string | null | undefined,
+  expected: { slug?: string; galleryId?: string },
+): { uid: string; galleryId: string; slug: string } | null {
+  if (!token || typeof token !== 'string') return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+
+  const encoded = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!encoded || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(encoded)
+    .digest('base64url');
+
+  const providedBuf = Buffer.from(providedSig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (providedBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as MediaAccessPayload;
+    if (payload.kind !== 'media') return null;
+    if (!payload.uid || !payload.galleryId || !payload.slug) return null;
+    if (typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
+    if (expected.slug && payload.slug.toLowerCase() !== expected.slug.toLowerCase()) return null;
+    if (expected.galleryId && payload.galleryId !== expected.galleryId) return null;
+    return { uid: payload.uid, galleryId: payload.galleryId, slug: payload.slug };
+  } catch {
+    return null;
+  }
+}
+
+interface AdminMediaPayload {
+  kind: 'admin_media';
+  uid: string;
+  exp: number;
+}
+
+export function issueAdminMediaToken(uid: string, ttlMinutes: number = 60): string {
+  const payload: AdminMediaPayload = {
+    kind: 'admin_media',
+    uid,
+    exp: Date.now() + ttlMinutes * 60 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyAdminMediaToken(token: string | null | undefined): { uid: string } | null {
+  if (!token || typeof token !== 'string') return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+
+  const encoded = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!encoded || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(encoded)
+    .digest('base64url');
+
+  const providedBuf = Buffer.from(providedSig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (providedBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as AdminMediaPayload;
+    if (payload.kind !== 'admin_media' || !payload.uid) return null;
+    if (typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
+    return { uid: payload.uid };
+  } catch {
+    return null;
+  }
+}
+
+// Per-IP/user sliding-window rate limiter for invitation redemption
+const INVITE_MAX_ATTEMPTS = 10;
+const INVITE_WINDOW_MS = 15 * 60 * 1000;
+const INVITE_LOCKOUT_MS = 15 * 60 * 1000;
+const inviteRateLimitStore = new Map<string, RateLimitEntry>();
+
+export function checkInviteRateLimit(key: string, now: number = Date.now()): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  const entry = inviteRateLimitStore.get(key);
+  if (!entry) return { allowed: true, retryAfterSeconds: 0 };
+  if (entry.lockedUntil > now) {
+    return { allowed: false, retryAfterSeconds: Math.ceil((entry.lockedUntil - now) / 1000) };
+  }
+  if (now - entry.windowStart > INVITE_WINDOW_MS) {
+    inviteRateLimitStore.delete(key);
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+export function recordFailedInviteAttempt(key: string, now: number = Date.now()): {
+  locked: boolean;
+  retryAfterSeconds: number;
+} {
+  const existing = inviteRateLimitStore.get(key);
+  if (!existing || now - existing.windowStart > INVITE_WINDOW_MS) {
+    inviteRateLimitStore.set(key, { attempts: 1, windowStart: now, lockedUntil: 0 });
+    return { locked: false, retryAfterSeconds: 0 };
+  }
+  const nextAttempts = existing.attempts + 1;
+  if (nextAttempts >= INVITE_MAX_ATTEMPTS) {
+    const lockedUntil = now + INVITE_LOCKOUT_MS;
+    inviteRateLimitStore.set(key, { ...existing, attempts: nextAttempts, lockedUntil });
+    return { locked: true, retryAfterSeconds: Math.ceil(INVITE_LOCKOUT_MS / 1000) };
+  }
+  inviteRateLimitStore.set(key, { ...existing, attempts: nextAttempts });
+  return { locked: false, retryAfterSeconds: 0 };
+}
+
+export function resetInviteRateLimit(key: string): void {
+  inviteRateLimitStore.delete(key);
+}
+

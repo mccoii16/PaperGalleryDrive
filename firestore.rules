@@ -209,6 +209,96 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'fullName', 'email', 'normalizedEmail', 'role', 'status',
+          'emailVerified', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'normalizedEmail', 'role', 'status',
+          'emailVerified', 'createdAt', 'updatedAt', 'lastLoginAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidString(data.fullName, 1, 120) &&
+        isValidString(data.email, 3, 254) &&
+        isValidString(data.normalizedEmail, 3, 254) &&
+        data.role in ['admin', 'client'] &&
+        data.status in ['active', 'disabled'] &&
+        data.emailVerified is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('lastLoginAt' in data) || data.lastLoginAt is timestamp);
+    }
+
+    function isValidGalleryMembership(data, membershipId) {
+      return data.keys().hasAll([
+          'id', 'galleryId', 'userId', 'status', 'accessSource', 'grantedBy', 'grantedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'galleryId', 'userId', 'status', 'accessSource', 'invitationId',
+          'grantedBy', 'grantedAt', 'revokedAt', 'expiresAt'
+        ]) &&
+        isValidString(data.id, 3, 260) &&
+        data.id == membershipId &&
+        isValidId(data.galleryId) &&
+        isValidId(data.userId) &&
+        data.status in ['active', 'revoked'] &&
+        data.accessSource in ['admin_grant', 'email_invite', 'invite_link', 'invite_code'] &&
+        isOptionalString(data, 'invitationId', 128) &&
+        isValidId(data.grantedBy) &&
+        data.grantedAt is timestamp &&
+        isOptionalString(data, 'revokedAt', 40) &&
+        isOptionalString(data, 'expiresAt', 40);
+    }
+
+    function isValidGalleryInvitation(data, invitationId) {
+      return data.keys().hasAll([
+          'id', 'galleryId', 'invitationType', 'tokenHash', 'codeHash',
+          'maxRedemptions', 'redemptionCount', 'status', 'createdBy', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'galleryId', 'label', 'invitationType', 'tokenHash', 'codeHash',
+          'restrictedEmail', 'expiresAt', 'maxRedemptions', 'redemptionCount',
+          'status', 'createdBy', 'createdAt', 'revokedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == invitationId &&
+        isValidId(data.galleryId) &&
+        isOptionalString(data, 'label', 100) &&
+        data.invitationType in ['single_use', 'multi_use'] &&
+        isValidString(data.tokenHash, 64, 128) &&
+        isValidString(data.codeHash, 64, 128) &&
+        isOptionalString(data, 'restrictedEmail', 254) &&
+        isOptionalString(data, 'expiresAt', 40) &&
+        data.maxRedemptions is int && data.maxRedemptions >= 1 && data.maxRedemptions <= 5000 &&
+        data.redemptionCount is int && data.redemptionCount >= 0 && data.redemptionCount <= data.maxRedemptions &&
+        data.status in ['active', 'revoked', 'exhausted', 'expired'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        isOptionalString(data, 'revokedAt', 40);
+    }
+
+    function isValidPendingEmailAssignment(data, assignmentId) {
+      return data.keys().hasAll([
+          'id', 'galleryId', 'normalizedEmail', 'status', 'createdBy', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'galleryId', 'normalizedEmail', 'status', 'createdBy',
+          'createdAt', 'expiresAt', 'claimedAt', 'claimedByUid'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == assignmentId &&
+        isValidId(data.galleryId) &&
+        isValidString(data.normalizedEmail, 3, 254) &&
+        data.status in ['pending', 'claimed', 'revoked', 'expired'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        isOptionalString(data, 'expiresAt', 40) &&
+        isOptionalString(data, 'claimedAt', 40) &&
+        isOptionalString(data, 'claimedByUid', 128);
+    }
+
     // -------------------------------------------------------------------------
     // Collection Match Blocks (100% blueprint coverage)
     // -------------------------------------------------------------------------
@@ -363,6 +453,91 @@ service cloud.firestore {
           'defaultAllowBulkDownload', 'publicBaseUrl', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // 9. users (client & admin profiles; strict anti-privilege-escalation rules)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isSignedIn() &&
+        request.auth.uid == uid &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().role == 'client' &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isSignedIn() &&
+            request.auth.uid == uid &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 10. galleryMemberships (clients may only read their own memberships; writes are admin/server-only)
+    match /galleryMemberships/{membershipId} {
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAdmin() &&
+        isValidGalleryMembership(incoming(), membershipId) &&
+        incoming().grantedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidGalleryMembership(incoming(), membershipId) &&
+        incoming().id == existing().id &&
+        incoming().galleryId == existing().galleryId &&
+        incoming().userId == existing().userId &&
+        incoming().grantedAt == existing().grantedAt;
+      allow delete: if isAdmin();
+    }
+
+    // 11. galleryInvitations (hashed tokens; strictly admin/server managed, never client-readable)
+    match /galleryInvitations/{invitationId} {
+      allow get: if isValidId(invitationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(invitationId) &&
+        isAdmin() &&
+        isValidGalleryInvitation(incoming(), invitationId) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(invitationId) &&
+        isAdmin() &&
+        isValidGalleryInvitation(incoming(), invitationId) &&
+        incoming().id == existing().id &&
+        incoming().galleryId == existing().galleryId &&
+        incoming().tokenHash == existing().tokenHash &&
+        incoming().codeHash == existing().codeHash &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(invitationId) && isAdmin();
+    }
+
+    // 12. pendingEmailAssignments (strictly admin/server managed; auto-claimed server-side after email verification)
+    match /pendingEmailAssignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(assignmentId) &&
+        isAdmin() &&
+        isValidPendingEmailAssignment(incoming(), assignmentId) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(assignmentId) &&
+        isAdmin() &&
+        isValidPendingEmailAssignment(incoming(), assignmentId) &&
+        incoming().id == existing().id &&
+        incoming().galleryId == existing().galleryId &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(assignmentId) && isAdmin();
     }
   }
 }

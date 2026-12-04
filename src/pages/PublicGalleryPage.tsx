@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { Lock } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { KeyRound, Lock } from 'lucide-react';
 import { GalleryRenderer } from '../components/GalleryRenderer';
 import { SafeImage } from '../components/SafeImage';
+import { useApp } from '../context/AppContext';
 import type { PublicGalleryMediaItem, PublicGalleryResponse } from '../types/gallery';
 import { formatEventDate } from '../utils/galleryUtils';
 
 export function PublicGalleryPage() {
   const { gallerySlug } = useParams<{ gallerySlug: string }>();
+  const navigate = useNavigate();
+  const { currentUser, authReady, getAuthHeaders, publicSiteInfo } = useApp();
 
   const [loading, setLoading] = useState(true);
   const [response, setResponse] = useState<PublicGalleryResponse | null>(null);
-  // Short-lived gallery access token strictly held in React memory (never localStorage)
-  const [accessToken, setAccessToken] = useState<string | null>(null);
+  // Short-lived gallery password session token held strictly in React memory (never localStorage)
+  const [passwordSessionToken, setPasswordSessionToken] = useState<string | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
@@ -40,26 +43,52 @@ export function PublicGalleryPage() {
     }
   });
 
+  // Prevent search engine indexing of private client galleries
+  useEffect(() => {
+    const meta = document.createElement('meta');
+    meta.name = 'robots';
+    meta.content = 'noindex, nofollow';
+    document.head.appendChild(meta);
+    return () => {
+      document.head.removeChild(meta);
+    };
+  }, []);
+
   const showNotice = useCallback((msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => setToastMsg(null), 3500);
   }, []);
 
+  // Redirect unauthenticated visitors immediately to login with safe ?next= return path
+  useEffect(() => {
+    if (authReady && !currentUser && gallerySlug) {
+      const nextTarget = `/g/${encodeURIComponent(gallerySlug)}`;
+      navigate(`/login?next=${encodeURIComponent(nextTarget)}`, { replace: true });
+    }
+  }, [authReady, currentUser, gallerySlug, navigate]);
+
   const fetchGallery = useCallback(
-    async (tokenOverride?: string | null) => {
-      if (!gallerySlug) return;
+    async (pwdTokenOverride?: string | null) => {
+      if (!gallerySlug || !currentUser) return;
       setLoading(true);
       try {
-        const activeToken = tokenOverride !== undefined ? tokenOverride : accessToken;
-        const headers: Record<string, string> = {};
-        if (activeToken) {
-          headers.Authorization = `Bearer ${activeToken}`;
+        const authHeaders = await getAuthHeaders();
+        const activePwdToken =
+          pwdTokenOverride !== undefined ? pwdTokenOverride : passwordSessionToken;
+        const headers: Record<string, string> = { ...authHeaders };
+        if (activePwdToken) {
+          headers['X-Gallery-Session'] = activePwdToken;
         }
         const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}`, {
           headers,
           cache: 'no-store',
         });
         const data = (await res.json()) as PublicGalleryResponse;
+        if (res.status === 401 || data.state === 'auth_required') {
+          const nextTarget = `/g/${encodeURIComponent(gallerySlug)}`;
+          navigate(`/login?next=${encodeURIComponent(nextTarget)}`, { replace: true });
+          return;
+        }
         setResponse(data);
         if (data.gallery?.eventName) {
           document.title = `${data.gallery.eventName} · ${data.gallery.config.businessName}`;
@@ -73,12 +102,14 @@ export function PublicGalleryPage() {
         setLoading(false);
       }
     },
-    [gallerySlug, accessToken],
+    [gallerySlug, currentUser, getAuthHeaders, passwordSessionToken, navigate],
   );
 
   useEffect(() => {
-    void fetchGallery();
-  }, [fetchGallery]);
+    if (authReady && currentUser) {
+      void fetchGallery();
+    }
+  }, [authReady, currentUser, fetchGallery]);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,9 +117,10 @@ export function PublicGalleryPage() {
     setUnlockError(null);
     setUnlocking(true);
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/unlock`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ password: passwordInput }),
       });
       const data = await res.json();
@@ -96,7 +128,7 @@ export function PublicGalleryPage() {
         setUnlockError(data.error || 'Incorrect gallery password.');
         return;
       }
-      setAccessToken(data.accessToken);
+      setPasswordSessionToken(data.accessToken);
       setPasswordInput('');
       await fetchGallery(data.accessToken);
     } catch {
@@ -120,8 +152,9 @@ export function PublicGalleryPage() {
 
   const handleDownloadSingle = async (item: PublicGalleryMediaItem) => {
     try {
-      const headers: Record<string, string> = {};
-      if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+      const authHeaders = await getAuthHeaders();
+      const headers: Record<string, string> = { ...authHeaders };
+      if (passwordSessionToken) headers['X-Gallery-Session'] = passwordSessionToken;
       const res = await fetch(item.downloadUrl, { headers });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
@@ -144,8 +177,9 @@ export function PublicGalleryPage() {
   const handleDownloadZip = async (items: PublicGalleryMediaItem[], batchLabel?: string) => {
     if (!gallerySlug || items.length === 0) return;
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+      const authHeaders = await getAuthHeaders();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', ...authHeaders };
+      if (passwordSessionToken) headers['X-Gallery-Session'] = passwordSessionToken;
       const res = await fetch(
         `/api/public/galleries/${encodeURIComponent(gallerySlug)}/download-zip`,
         {
@@ -179,8 +213,9 @@ export function PublicGalleryPage() {
     isPrintInquiry: boolean;
   }) => {
     if (!gallerySlug || favoriteIds.length === 0) return;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    const authHeaders = await getAuthHeaders();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...authHeaders };
+    if (passwordSessionToken) headers['X-Gallery-Session'] = passwordSessionToken;
     const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/favorites`, {
       method: 'POST',
       headers,
@@ -224,15 +259,62 @@ export function PublicGalleryPage() {
     }
   };
 
-  if (loading) {
+  if (!authReady || loading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F9F8F5] text-[#191919] px-6">
-        <p className="font-editorial text-2xl animate-pulse">Opening gallery…</p>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F7F6F2] text-[#171717] px-6">
+        <p className="font-editorial text-2xl animate-pulse">Opening private gallery…</p>
       </div>
     );
   }
 
-  // Password-Protected Lock Screen (zero private media leaked before unlock)
+  // Generic Non-Leaky Access Restricted State (Zero private gallery details exposed)
+  if (response?.state === 'forbidden') {
+    const contactEmail = publicSiteInfo.contactEmail || 'hello@paperdreamscebu.com';
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F6F2] text-[#171717] px-6">
+        <div className="max-w-md w-full border border-[#E4E0DA] bg-white p-8 sm:p-10 rounded-[4px] text-center space-y-5">
+          <div className="w-11 h-11 mx-auto border border-[#E4E0DA] rounded-full flex items-center justify-center text-[#6A625A]">
+            <Lock className="w-4 h-4" />
+          </div>
+          <div>
+            <p className="text-[10px] uppercase tracking-[0.22em] text-[#6A625A]">
+              PRIVATE ACCESS RESTRICTED
+            </p>
+            <h1 className="font-editorial text-[34px] leading-tight mt-2">
+              You don&apos;t have access to this gallery.
+            </h1>
+          </div>
+          <p className="text-[13px] leading-relaxed text-[#4E4842]">
+            {response.message ||
+              'This private gallery is restricted to invited accounts. If you have an invitation code or link, redeem it below or verify that you are signed in with the right email address.'}
+          </p>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+            <Link
+              to="/my-galleries"
+              className="w-full sm:w-auto px-5 py-2.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px]"
+            >
+              My Galleries
+            </Link>
+            <Link
+              to="/invite"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-[13px] font-medium border border-[#D8D3CB] text-[#171717] rounded-[4px]"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Redeem Invitation
+            </Link>
+          </div>
+          <p className="text-[12px] text-[#6A625A] pt-2">
+            Need help?{' '}
+            <a href={`mailto:${contactEmail}`} className="underline underline-offset-4 text-[#171717]">
+              Contact {publicSiteInfo.businessName || 'Paper Dreams Cebu'}
+            </a>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Password-Protected Lock Screen (for authorized members when gallery also requires password)
   if (response?.state === 'locked' && response.lockedPreview) {
     const lp = response.lockedPreview;
     return (
@@ -283,7 +365,7 @@ export function PublicGalleryPage() {
                 type="submit"
                 disabled={unlocking}
                 style={{ backgroundColor: lp.accentColor, color: lp.theme === 'dark' ? '#191919' : '#FFFFFF' }}
-                className="w-full py-3 text-xs font-semibold tracking-wide uppercase hover:opacity-90 disabled:opacity-50 transition-opacity"
+                className="w-full py-3 text-xs font-semibold tracking-wide uppercase hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
               >
                 {unlocking ? 'Verifying…' : 'Open Gallery'}
               </button>
@@ -299,16 +381,24 @@ export function PublicGalleryPage() {
   // Expired or Unavailable Gallery State
   if (!response || response.state !== 'ready' || !response.gallery) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F9F8F5] text-[#191919] px-6 text-center">
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F6F2] text-[#171717] px-6 text-center">
         <div className="max-w-md space-y-4">
-          <p className="text-xs tracking-[0.2em] uppercase text-[#96918E]">Paper Dreams Cebu</p>
+          <p className="text-xs tracking-[0.2em] uppercase text-[#6A625A]">Paper Dreams Cebu</p>
           <h1 className="font-editorial text-4xl">
             {response?.state === 'expired' ? 'This gallery has expired' : 'Gallery unavailable'}
           </h1>
-          <p className="text-sm text-[#6E6A67] leading-relaxed">
+          <p className="text-sm text-[#4E4842] leading-relaxed">
             {response?.message ||
               'This link may have been archived, expired, or mistyped. Please contact your event organizer or Paper Dreams Cebu.'}
           </p>
+          <div className="pt-2">
+            <Link
+              to="/my-galleries"
+              className="inline-block px-5 py-2.5 text-xs font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px]"
+            >
+              Return to My Galleries
+            </Link>
+          </div>
         </div>
       </div>
     );

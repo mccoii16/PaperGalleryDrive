@@ -225,6 +225,38 @@ export function buildPublicGalleryUrl(publicBaseUrl: string, slug: string, fallb
   return `${rawBase}/g/${cleanSlug}`;
 }
 
+export function buildInviteUrl(publicBaseUrl: string, token: string, fallbackOrigin?: string): string {
+  const cleanToken = encodeURIComponent(token.trim());
+  const normalizedPrimary = normalizePublicBaseUrl(publicBaseUrl);
+  const rawBase = normalizedPrimary || normalizePublicBaseUrl(fallbackOrigin || '');
+  if (!rawBase) {
+    return `/invite/${cleanToken}`;
+  }
+  return `${rawBase}/invite/${cleanToken}`;
+}
+
+/**
+ * Validates that a redirect target is a strictly internal application path (blocks open redirects).
+ */
+export function isSafeInternalPath(rawPath: string | null | undefined): string | null {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith('/')) return null;
+  if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return null;
+  if (/[\r\n\0]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed, 'https://papergallery.internal');
+    if (parsed.origin !== 'https://papergallery.internal') return null;
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeEmailClient(email: string): string {
+  return String(email || '').trim().toLowerCase();
+}
+
 /**
  * Validates external URLs to block javascript: and data: schemes.
  */

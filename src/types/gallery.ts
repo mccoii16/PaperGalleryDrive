@@ -144,7 +144,7 @@ export interface PublicGalleryMediaItem {
 }
 
 export interface PublicGalleryResponse {
-  state: 'ready' | 'locked' | 'expired' | 'unavailable';
+  state: 'ready' | 'locked' | 'expired' | 'unavailable' | 'auth_required' | 'forbidden';
   gallery?: {
     slug: string;
     eventName: string;
@@ -215,6 +215,16 @@ export interface AppSettings {
   updatedAt: string;
 }
 
+export interface PublicSiteInfo {
+  businessName: string;
+  logoText: string;
+  contactEmail: string;
+  websiteUrl: string;
+  facebookUrl: string;
+  messengerUrl: string;
+  footerMessage: string;
+}
+
 export interface DriveProviderStatus {
   configured: boolean;
   mode: 'service_account' | 'unconfigured';
@@ -234,3 +244,91 @@ export interface DriveSyncResponse {
   media: GalleryMediaItem[];
   message: string;
 }
+
+export type UserRole = 'admin' | 'client';
+export type AccountStatus = 'active' | 'disabled';
+
+export interface UserProfile {
+  uid: string;
+  fullName: string;
+  email: string;
+  normalizedEmail: string;
+  role: UserRole;
+  status: AccountStatus;
+  emailVerified: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt: string;
+}
+
+export type MembershipStatus = 'active' | 'revoked';
+export type AccessSource = 'admin_grant' | 'email_invite' | 'invite_link' | 'invite_code';
+
+export interface GalleryMembership {
+  id: string;
+  galleryId: string;
+  userId: string;
+  status: MembershipStatus;
+  accessSource: AccessSource;
+  invitationId?: string;
+  grantedBy: string;
+  grantedAt: string;
+  revokedAt?: string;
+  expiresAt?: string;
+}
+
+export type InvitationType = 'single_use' | 'multi_use';
+export type InvitationStatus = 'active' | 'revoked' | 'exhausted' | 'expired';
+
+export interface GalleryInvitationSummary {
+  id: string;
+  galleryId: string;
+  label?: string;
+  invitationType: InvitationType;
+  restrictedEmail?: string;
+  expiresAt?: string;
+  maxRedemptions: number;
+  redemptionCount: number;
+  status: InvitationStatus;
+  codePreview: string;
+  createdBy: string;
+  createdAt: string;
+  revokedAt?: string;
+}
+
+export interface CreatedGalleryInvitationResponse {
+  invitation: GalleryInvitationSummary;
+  token: string;
+  accessCode: string;
+  invitePath: string;
+}
+
+export type PendingAssignmentStatus = 'pending' | 'claimed' | 'revoked' | 'expired';
+
+export interface PendingEmailAssignment {
+  id: string;
+  galleryId: string;
+  normalizedEmail: string;
+  status: PendingAssignmentStatus;
+  createdBy: string;
+  createdAt: string;
+  expiresAt?: string;
+  claimedAt?: string;
+  claimedByUid?: string;
+}
+
+export interface ClientGallerySummary {
+  id: string;
+  slug: string;
+  eventName: string;
+  eventDate: string;
+  category: EventCategory;
+  photoCount: number;
+  expiresAt: string;
+  availabilityStatus: 'available' | 'expired' | 'unavailable';
+  accessMode: AccessMode;
+  coverUrl: string;
+  membershipGrantedAt: string;
+  membershipExpiresAt?: string;
+}
+

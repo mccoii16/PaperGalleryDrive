@@ -11,10 +11,12 @@ import {
   QrCode,
   ShieldCheck,
   Sun,
+  Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SafeImage } from '../components/SafeImage';
 import { QrShareModal } from '../components/QrShareModal';
+import { GalleryAccessModal } from '../components/GalleryAccessModal';
 import type { GalleryRecord } from '../types/gallery';
 import { daysUntilExpiration, formatEventDate } from '../utils/galleryUtils';
 
@@ -35,6 +37,7 @@ export function OverviewPage() {
   } = useApp();
 
   const [shareGallery, setShareGallery] = useState<GalleryRecord | null>(null);
+  const [accessGallery, setAccessGallery] = useState<GalleryRecord | null>(null);
 
   const stats = useMemo(() => {
     const active = galleries.filter((g) => g.status !== 'archived').length;
@@ -113,7 +116,7 @@ export function OverviewPage() {
 
           {adminUser ? (
             <Link
-              to="/settings"
+              to="/admin/settings"
               className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#191919]/12 dark:border-white/12 text-[#191919] dark:text-[#F5F3EF] whitespace-nowrap"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-[#B98094]" />
@@ -172,7 +175,7 @@ export function OverviewPage() {
             </div>
 
             <Link
-              to="/settings"
+              to="/admin/settings"
               className="text-xs font-medium text-[#191919] dark:text-[#F5F3EF] underline underline-offset-4 hover:text-[#B98094] transition-colors whitespace-nowrap"
             >
               Configure Drive
@@ -242,7 +245,7 @@ export function OverviewPage() {
             </p>
           </div>
           <Link
-            to="/galleries"
+            to="/admin/galleries"
             className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-[#B98094] transition-colors whitespace-nowrap"
           >
             View all galleries <ArrowRight className="w-3.5 h-3.5" />
@@ -256,7 +259,7 @@ export function OverviewPage() {
               Create your first client gallery by connecting a Google Drive folder or importing a sample photography set.
             </p>
             <Link
-              to="/galleries/new"
+              to="/admin/galleries/new"
               className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]"
             >
               <Plus className="w-3.5 h-3.5" /> Create Gallery
@@ -272,7 +275,7 @@ export function OverviewPage() {
                   className="group flex flex-col border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] overflow-hidden"
                 >
                   <Link
-                    to={`/editor/${gallery.id}`}
+                    to={`/admin/editor/${gallery.id}`}
                     className="block aspect-[4/3] overflow-hidden bg-[#EFECE6] dark:bg-[#22201E] relative"
                   >
                     <SafeImage
@@ -308,12 +311,21 @@ export function OverviewPage() {
 
                     <div className="pt-3 border-t border-[#191919]/8 dark:border-white/8 flex items-center justify-between gap-2">
                       <Link
-                        to={`/editor/${gallery.id}`}
+                        to={`/admin/editor/${gallery.id}`}
                         className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-[#B98094] transition-colors whitespace-nowrap"
                       >
                         <Palette className="w-3.5 h-3.5" /> Edit Design
                       </Link>
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setAccessGallery(gallery)}
+                          aria-label={`Manage client access for ${gallery.eventName}`}
+                          title="Manage client access & invitations"
+                          className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors"
+                        >
+                          <Users className="w-4 h-4" />
+                        </button>
                         {gallery.status === 'published' && (
                           <>
                             <button
@@ -349,6 +361,13 @@ export function OverviewPage() {
           settings={settings}
           onClose={() => setShareGallery(null)}
           onCopySuccess={(msg) => pushToast(msg, 'success')}
+        />
+      )}
+
+      {accessGallery && (
+        <GalleryAccessModal
+          gallery={accessGallery}
+          onClose={() => setAccessGallery(null)}
         />
       )}
     </div>

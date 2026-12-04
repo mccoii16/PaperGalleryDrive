@@ -274,7 +274,7 @@ export function AnalyticsPage() {
                 <tr key={g.id}>
                   <td className="py-3 pr-4">
                     <Link
-                      to={`/editor/${g.id}`}
+                      to={`/admin/editor/${g.id}`}
                       className="font-medium hover:text-[#B98094] transition-colors"
                     >
                       {g.eventName}

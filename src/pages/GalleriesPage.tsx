@@ -12,10 +12,12 @@ import {
   QrCode,
   Search,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SafeImage } from '../components/SafeImage';
 import { QrShareModal } from '../components/QrShareModal';
+import { GalleryAccessModal } from '../components/GalleryAccessModal';
 import type { EventCategory, GalleryRecord, GalleryStatus } from '../types/gallery';
 import { daysUntilExpiration, formatEventDate } from '../utils/galleryUtils';
 
@@ -48,6 +50,7 @@ export function GalleriesPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | GalleryStatus>('all');
   const [sortBy, setSortBy] = useState<'updated' | 'date' | 'visits' | 'name'>('updated');
   const [shareGallery, setShareGallery] = useState<GalleryRecord | null>(null);
+  const [accessGallery, setAccessGallery] = useState<GalleryRecord | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<GalleryRecord | null>(null);
 
   const filtered = useMemo(() => {
@@ -199,7 +202,7 @@ export function GalleriesPage() {
               Reset filters
             </button>
             <Link
-              to="/galleries/new"
+              to="/admin/galleries/new"
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]"
             >
               <Plus className="w-3.5 h-3.5" /> Create Gallery
@@ -217,7 +220,7 @@ export function GalleriesPage() {
                 className="group border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] flex flex-col overflow-hidden"
               >
                 <Link
-                  to={`/editor/${gallery.id}`}
+                  to={`/admin/editor/${gallery.id}`}
                   className="block aspect-[16/10] bg-[#EFECE6] dark:bg-[#22201E] overflow-hidden relative"
                 >
                   <SafeImage
@@ -273,7 +276,7 @@ export function GalleriesPage() {
                   <div className="pt-4 border-t border-[#191919]/8 dark:border-white/8 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-3">
                       <Link
-                        to={`/editor/${gallery.id}`}
+                        to={`/admin/editor/${gallery.id}`}
                         className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-[#B98094] transition-colors whitespace-nowrap"
                       >
                         <Palette className="w-3.5 h-3.5" /> Live Editor
@@ -289,6 +292,15 @@ export function GalleriesPage() {
                     </div>
 
                     <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setAccessGallery(gallery)}
+                        aria-label={`Manage access for ${gallery.eventName}`}
+                        title="Manage client access & invitations"
+                        className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors"
+                      >
+                        <Users className="w-4 h-4" />
+                      </button>
                       {gallery.status === 'published' && (
                         <button
                           type="button"
@@ -381,13 +393,20 @@ export function GalleriesPage() {
                   <td className="py-3 px-4 text-xs text-right tabular-nums">{gallery.visitsCount}</td>
                   <td className="py-3 px-4 text-xs capitalize whitespace-nowrap">{gallery.status}</td>
                   <td className="py-3 px-4 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-2">
+                    <div className="inline-flex items-center gap-2.5">
                       <Link
-                        to={`/editor/${gallery.id}`}
+                        to={`/admin/editor/${gallery.id}`}
                         className="text-xs font-medium underline underline-offset-4 hover:text-[#B98094]"
                       >
                         Edit
                       </Link>
+                      <button
+                        type="button"
+                        onClick={() => setAccessGallery(gallery)}
+                        className="text-xs text-[#6E6A67] hover:text-[#191919] dark:hover:text-white"
+                      >
+                        Access
+                      </button>
                       {gallery.status === 'published' && (
                         <button
                           type="button"
@@ -420,6 +439,14 @@ export function GalleriesPage() {
           settings={settings}
           onClose={() => setShareGallery(null)}
           onCopySuccess={(msg) => pushToast(msg, 'success')}
+        />
+      )}
+
+      {/* Manage Access Modal */}
+      {accessGallery && (
+        <GalleryAccessModal
+          gallery={accessGallery}
+          onClose={() => setAccessGallery(null)}
         />
       )}
 

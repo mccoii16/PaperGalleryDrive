@@ -302,7 +302,7 @@ export function CreateGalleryWizardPage() {
         <div className="flex items-center justify-between gap-4">
           <div>
             <Link
-              to="/galleries"
+              to="/admin/galleries"
               className="inline-flex items-center gap-1.5 text-xs text-[#6E6A67] dark:text-[#A9A4A0] hover:text-[#191919] dark:hover:text-white mb-2"
             >
               <ArrowLeft className="w-3.5 h-3.5" /> Back to Galleries
@@ -985,7 +985,7 @@ export function CreateGalleryWizardPage() {
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
               type="button"
-              onClick={() => navigate(`/editor/${createdGallery.id}`)}
+              onClick={() => navigate(`/admin/editor/${createdGallery.id}`)}
               className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]"
             >
               <Palette className="w-3.5 h-3.5" /> Open Live Visual Editor

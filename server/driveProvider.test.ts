@@ -63,7 +63,7 @@ test('resizeGoogleThumbnailUrl rewrites Drive CDN size suffixes safely', () => {
   );
 });
 
-test('buildPublicGalleryResponse uses direct CDN + fallback proxy for unlisted galleries, and strict proxy for password galleries', () => {
+test('buildPublicGalleryResponse strictly uses authenticated media proxy URLs with mt and optional st tokens', () => {
   const tmpFile = path.join(os.tmpdir(), `pg-cdn-test-${Date.now()}.json`);
   try {
     const store = new GalleryServerStore(tmpFile);
@@ -144,28 +144,28 @@ test('buildPublicGalleryResponse uses direct CDN + fallback proxy for unlisted g
       media: makeMedia('m-priv-1'),
     });
 
-    const resolver = () => 'https://lh3.googleusercontent.com/drive-storage/MockSignedToken=s220';
-
-    const unlistedRes = store.buildPublicGalleryResponse(unlisted.gallery.slug, false, 50, 250, null, resolver);
+    const unlistedRes = store.buildPublicGalleryResponse(unlisted.gallery.slug, false, 50, 250, {
+      mediaToken: 'user-media-tok',
+    });
     assert.equal(unlistedRes.state, 'ready');
     assert.equal(
       unlistedRes.gallery?.media[0].thumbUrl,
-      'https://lh3.googleusercontent.com/drive-storage/MockSignedToken=s640',
+      '/api/media/fast-unlisted-test/m-fast-1/thumb?mt=user-media-tok',
     );
     assert.equal(
       unlistedRes.gallery?.media[0].previewUrl,
-      'https://lh3.googleusercontent.com/drive-storage/MockSignedToken=s1600',
+      '/api/media/fast-unlisted-test/m-fast-1/preview?mt=user-media-tok',
     );
-    assert.equal(
-      unlistedRes.gallery?.media[0].fallbackThumbUrl,
-      '/api/media/fast-unlisted-test/m-fast-1/thumb',
-    );
+    assert.equal(unlistedRes.gallery?.media[0].fallbackThumbUrl, undefined);
 
-    const unlockedRes = store.buildPublicGalleryResponse(locked.gallery.slug, true, 50, 250, 'signed-tok', resolver);
+    const unlockedRes = store.buildPublicGalleryResponse(locked.gallery.slug, true, 50, 250, {
+      mediaToken: 'user-media-tok',
+      sessionToken: 'signed-tok',
+    });
     assert.equal(unlockedRes.state, 'ready');
     assert.equal(
       unlockedRes.gallery?.media[0].thumbUrl,
-      '/api/media/private-locked-test/m-priv-1/thumb?st=signed-tok',
+      '/api/media/private-locked-test/m-priv-1/thumb?mt=user-media-tok&st=signed-tok',
     );
     assert.equal(unlockedRes.gallery?.media[0].fallbackThumbUrl, undefined);
   } finally {

@@ -2,14 +2,24 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AccountStatus,
   AppSettings,
+  ClientGallerySummary,
+  CreatedGalleryInvitationResponse,
   DailyAnalyticsPoint,
   FavoriteSubmission,
   GalleryCollection,
   GalleryDesignConfig,
+  GalleryInvitationSummary,
   GalleryMediaItem,
+  GalleryMembership,
   GalleryRecord,
+  InvitationStatus,
+  InvitationType,
+  PendingEmailAssignment,
   PublicGalleryResponse,
+  PublicSiteInfo,
+  UserProfile,
 } from '../src/types/gallery.js';
 import {
   addDaysIso,
@@ -17,8 +27,16 @@ import {
   isGalleryExpired,
   normalizePublicBaseUrl,
 } from '../src/utils/galleryUtils.js';
-import { hashGalleryPassword, verifyGalleryPassword } from './security.js';
-import { resizeGoogleThumbnailUrl } from './driveProvider.js';
+import {
+  generateAccessCode,
+  generateInvitationToken,
+  hashGalleryPassword,
+  normalizeAccessCode,
+  normalizeEmail,
+  sha256Hex,
+  verifyGalleryPassword,
+} from './security.js';
+import type { VerifiedFirebaseToken } from './firebaseAuth.js';
 
 // Generated bespoke editorial photography assets (relative to project root / Vite public resolution)
 export const DEMO_PHOTO_ASSETS = {
@@ -30,8 +48,39 @@ export const DEMO_PHOTO_ASSETS = {
   photoboothToast: '/src/assets/images/photobooth_strip_moment_1796299499061.jpg',
 } as const;
 
+const BOOTSTRAPPED_ADMIN_EMAIL = 'martiligando@gmail.com';
+
+export function isAdminEmail(email: string): boolean {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return false;
+  if (normalized === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+  const envAdmins = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((entry) => normalizeEmail(entry))
+    .filter(Boolean);
+  return envAdmins.includes(normalized);
+}
+
 interface InternalGallery extends GalleryRecord {
   passwordHash?: string;
+}
+
+export interface InternalGalleryInvitation {
+  id: string;
+  galleryId: string;
+  label?: string;
+  invitationType: InvitationType;
+  tokenHash: string;
+  codeHash: string;
+  codePreview: string;
+  restrictedEmail?: string;
+  expiresAt?: string;
+  maxRedemptions: number;
+  redemptionCount: number;
+  status: InvitationStatus;
+  createdBy: string;
+  createdAt: string;
+  revokedAt?: string;
 }
 
 export interface ServerStoreState {
@@ -41,6 +90,10 @@ export interface ServerStoreState {
   media: GalleryMediaItem[];
   favorites: FavoriteSubmission[];
   analytics: DailyAnalyticsPoint[];
+  users: UserProfile[];
+  memberships: GalleryMembership[];
+  invitations: InternalGalleryInvitation[];
+  pendingEmailAssignments: PendingEmailAssignment[];
 }
 
 function makeInitialSettings(): AppSettings {
@@ -880,6 +933,10 @@ function createInitialStore(): ServerStoreState {
     media,
     favorites,
     analytics: buildDemoAnalytics(),
+    users: [],
+    memberships: [],
+    invitations: [],
+    pendingEmailAssignments: [],
   };
 }
 
@@ -971,6 +1028,12 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
     media: parsed.media.map(hydrateMediaUrls),
     favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
     analytics: Array.isArray(parsed.analytics) ? parsed.analytics : fallback.analytics,
+    users: Array.isArray(parsed.users) ? parsed.users : [],
+    memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
+    invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
+    pendingEmailAssignments: Array.isArray(parsed.pendingEmailAssignments)
+      ? parsed.pendingEmailAssignments
+      : [],
   };
 }
 
@@ -996,6 +1059,10 @@ export class GalleryServerStore {
         media: [],
         favorites: [],
         analytics: [],
+        users: [],
+        memberships: [],
+        invitations: [],
+        pendingEmailAssignments: [],
       };
     }
     return createInitialStore();
@@ -1156,16 +1223,724 @@ export class GalleryServerStore {
     }
   }
 
-  getAdminBootstrap() {
+  getPublicSiteInfo(): PublicSiteInfo {
+    const s = this.state.settings;
+    return {
+      businessName: s.businessName || 'Paper Dreams Cebu',
+      logoText: s.logoText || 'PaperGallery',
+      contactEmail: s.contactEmail || 'hello@paperdreamscebu.com',
+      websiteUrl: s.websiteUrl || '',
+      facebookUrl: s.facebookUrl || '',
+      messengerUrl: s.messengerUrl || '',
+      footerMessage: s.footerMessage || 'Beautiful moments, captured by Paper Dreams Cebu.',
+    };
+  }
+
+  private appendAdminToken(url: string, adminMediaToken?: string): string {
+    if (!adminMediaToken || !url.startsWith('/api/admin/drive-media/')) return url;
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}at=${encodeURIComponent(adminMediaToken)}`;
+  }
+
+  getAdminBootstrap(adminMediaToken?: string) {
     return {
       settings: this.state.settings,
       galleries: this.state.galleries.map((g) => this.stripInternalGallery(g)),
       collections: this.state.collections,
-      media: this.state.media.map(hydrateMediaUrls),
+      media: this.state.media.map((raw) => {
+        const hydrated = hydrateMediaUrls(raw);
+        if (!adminMediaToken || !hydrated.driveFileId) return hydrated;
+        return {
+          ...hydrated,
+          thumbUrl: this.appendAdminToken(hydrated.thumbUrl, adminMediaToken),
+          previewUrl: this.appendAdminToken(hydrated.previewUrl, adminMediaToken),
+        };
+      }),
       favorites: this.state.favorites,
       analytics: this.state.analytics,
       persistence: this.getPersistenceStatus(),
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // User Profiles, Role Resolution, Memberships, Email Assignments & Invitations
+  // ---------------------------------------------------------------------------
+
+  getUserByUid(uid: string): UserProfile | undefined {
+    return this.state.users.find((u) => u.uid === uid);
+  }
+
+  getUserByNormalizedEmail(email: string): UserProfile | undefined {
+    const normalized = normalizeEmail(email);
+    if (!normalized) return undefined;
+    return this.state.users.find((u) => u.normalizedEmail === normalized);
+  }
+
+  syncAuthenticatedUser(
+    claims: VerifiedFirebaseToken,
+    fullNameOverride?: string,
+  ): { profile: UserProfile; claimedCount: number } {
+    const now = new Date().toISOString();
+    const normalized = normalizeEmail(claims.email);
+    const existing = this.getUserByUid(claims.uid);
+
+    // Role is strictly server-determined; public self-registration is always 'client'
+    const resolvedRole = isAdminEmail(claims.email)
+      ? 'admin'
+      : existing?.role === 'admin'
+        ? 'admin'
+        : 'client';
+
+    const cleanOverride =
+      typeof fullNameOverride === 'string' && fullNameOverride.trim().length > 0
+        ? fullNameOverride.trim().slice(0, 120)
+        : '';
+
+    let profile: UserProfile;
+    if (existing) {
+      existing.email = claims.email || existing.email;
+      existing.normalizedEmail = normalized || existing.normalizedEmail;
+      existing.emailVerified = Boolean(claims.emailVerified);
+      existing.role = resolvedRole;
+      if (cleanOverride) {
+        existing.fullName = cleanOverride;
+      } else if (!existing.fullName && claims.fullName) {
+        existing.fullName = claims.fullName.slice(0, 120);
+      }
+      existing.lastLoginAt = now;
+      existing.updatedAt = now;
+      profile = existing;
+    } else {
+      profile = {
+        uid: claims.uid,
+        fullName: cleanOverride || claims.fullName || normalized.split('@')[0] || 'Client',
+        email: claims.email,
+        normalizedEmail: normalized,
+        role: resolvedRole,
+        status: 'active',
+        emailVerified: Boolean(claims.emailVerified),
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      };
+      this.state.users.unshift(profile);
+    }
+
+    let claimedCount = 0;
+    if (profile.status === 'active' && profile.emailVerified && profile.normalizedEmail) {
+      claimedCount = this.claimPendingEmailAssignmentsForUser(profile);
+    }
+
+    this.persistState();
+    return { profile: { ...profile }, claimedCount };
+  }
+
+  private claimPendingEmailAssignmentsForUser(user: UserProfile): number {
+    if (!user.emailVerified || user.status !== 'active' || !user.normalizedEmail) return 0;
+    const now = new Date().toISOString();
+    let claimed = 0;
+
+    for (const assignment of this.state.pendingEmailAssignments) {
+      if (assignment.status !== 'pending') continue;
+      if (assignment.normalizedEmail !== user.normalizedEmail) continue;
+
+      if (assignment.expiresAt && isGalleryExpired(assignment.expiresAt)) {
+        assignment.status = 'expired';
+        continue;
+      }
+
+      const gallery = this.findGalleryById(assignment.galleryId);
+      if (!gallery) {
+        assignment.status = 'revoked';
+        continue;
+      }
+
+      this.upsertActiveMembership({
+        galleryId: assignment.galleryId,
+        userId: user.uid,
+        accessSource: 'email_invite',
+        grantedBy: assignment.createdBy,
+        expiresAt: assignment.expiresAt,
+      });
+
+      assignment.status = 'claimed';
+      assignment.claimedAt = now;
+      assignment.claimedByUid = user.uid;
+      claimed += 1;
+    }
+
+    return claimed;
+  }
+
+  private upsertActiveMembership(input: {
+    galleryId: string;
+    userId: string;
+    accessSource: GalleryMembership['accessSource'];
+    grantedBy: string;
+    invitationId?: string;
+    expiresAt?: string;
+  }): GalleryMembership {
+    const id = `${input.galleryId}__${input.userId}`;
+    const now = new Date().toISOString();
+    const existing = this.state.memberships.find(
+      (m) => m.id === id || (m.galleryId === input.galleryId && m.userId === input.userId),
+    );
+    if (existing) {
+      existing.id = id;
+      existing.status = 'active';
+      existing.accessSource = input.accessSource;
+      existing.invitationId = input.invitationId ?? existing.invitationId;
+      existing.grantedBy = input.grantedBy;
+      existing.grantedAt = now;
+      existing.revokedAt = undefined;
+      existing.expiresAt = input.expiresAt;
+      return existing;
+    }
+    const created: GalleryMembership = {
+      id,
+      galleryId: input.galleryId,
+      userId: input.userId,
+      status: 'active',
+      accessSource: input.accessSource,
+      invitationId: input.invitationId,
+      grantedBy: input.grantedBy,
+      grantedAt: now,
+      expiresAt: input.expiresAt,
+    };
+    this.state.memberships.unshift(created);
+    return created;
+  }
+
+  updateUserFullName(uid: string, fullName: string): UserProfile | null {
+    const user = this.getUserByUid(uid);
+    if (!user) return null;
+    const cleaned = fullName.trim().slice(0, 120);
+    if (!cleaned) return null;
+    user.fullName = cleaned;
+    user.updatedAt = new Date().toISOString();
+    this.persistState();
+    return { ...user };
+  }
+
+  setUserAccountStatus(uid: string, status: AccountStatus): UserProfile | null {
+    const user = this.getUserByUid(uid);
+    if (!user) return null;
+    // Prevent locking out bootstrapped owner account
+    if (user.role === 'admin' && isAdminEmail(user.email) && status === 'disabled') {
+      return null;
+    }
+    user.status = status;
+    user.updatedAt = new Date().toISOString();
+    this.persistState();
+    return { ...user };
+  }
+
+  isMembershipActive(membership: GalleryMembership): boolean {
+    if (membership.status !== 'active') return false;
+    if (membership.expiresAt && isGalleryExpired(membership.expiresAt)) return false;
+    return true;
+  }
+
+  canUserAccessGallery(user: UserProfile | null | undefined, gallery: InternalGallery): boolean {
+    if (!user || user.status !== 'active') return false;
+    if (user.role === 'admin') return true;
+    const membership = this.state.memberships.find(
+      (m) => m.galleryId === gallery.id && m.userId === user.uid,
+    );
+    return Boolean(membership && this.isMembershipActive(membership));
+  }
+
+  listAuthorizedGalleriesForUser(
+    user: UserProfile,
+    buildCoverToken: (gallery: InternalGallery) => string,
+  ): ClientGallerySummary[] {
+    if (user.status !== 'active') return [];
+
+    const activeMemberships = this.state.memberships.filter(
+      (m) => m.userId === user.uid && this.isMembershipActive(m),
+    );
+
+    const summaries: ClientGallerySummary[] = [];
+    for (const membership of activeMemberships) {
+      const gallery = this.findGalleryById(membership.galleryId);
+      if (!gallery) continue;
+      if (gallery.status === 'draft' || gallery.status === 'archived') continue;
+
+      const expired = gallery.status === 'expired' || isGalleryExpired(gallery.expiresAt);
+      const availabilityStatus: ClientGallerySummary['availabilityStatus'] = !gallery.publishedConfig
+        ? 'unavailable'
+        : expired
+          ? 'expired'
+          : 'available';
+
+      const coverToken = buildCoverToken(gallery);
+      summaries.push({
+        id: gallery.id,
+        slug: gallery.slug,
+        eventName: gallery.eventName,
+        eventDate: gallery.eventDate,
+        category: gallery.category,
+        photoCount: gallery.photoCount,
+        expiresAt: gallery.expiresAt,
+        availabilityStatus,
+        accessMode: gallery.accessMode,
+        coverUrl: `/api/client/galleries/${encodeURIComponent(gallery.id)}/cover?mt=${encodeURIComponent(coverToken)}`,
+        membershipGrantedAt: membership.grantedAt,
+        membershipExpiresAt: membership.expiresAt,
+      });
+    }
+
+    return summaries.sort((a, b) => b.membershipGrantedAt.localeCompare(a.membershipGrantedAt));
+  }
+
+  grantGalleryAccess(input: {
+    galleryId: string;
+    userId?: string;
+    email?: string;
+    grantedBy: string;
+    expiresAt?: string;
+  }):
+    | { ok: true; kind: 'membership'; membership: GalleryMembership; user: UserProfile }
+    | { ok: true; kind: 'pending_assignment'; assignment: PendingEmailAssignment }
+    | { ok: false; error: string } {
+    const gallery = this.findGalleryById(input.galleryId);
+    if (!gallery) {
+      return { ok: false, error: 'Gallery not found.' };
+    }
+
+    if (input.userId) {
+      const user = this.getUserByUid(input.userId);
+      if (!user) return { ok: false, error: 'Client account not found.' };
+      const membership = this.upsertActiveMembership({
+        galleryId: gallery.id,
+        userId: user.uid,
+        accessSource: 'admin_grant',
+        grantedBy: input.grantedBy,
+        expiresAt: input.expiresAt || undefined,
+      });
+      this.persistState();
+      return { ok: true, kind: 'membership', membership: { ...membership }, user: { ...user } };
+    }
+
+    const normalized = normalizeEmail(input.email || '');
+    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+      return { ok: false, error: 'Please enter a valid client email address.' };
+    }
+
+    const existingUser = this.getUserByNormalizedEmail(normalized);
+    if (existingUser && existingUser.emailVerified) {
+      const membership = this.upsertActiveMembership({
+        galleryId: gallery.id,
+        userId: existingUser.uid,
+        accessSource: 'admin_grant',
+        grantedBy: input.grantedBy,
+        expiresAt: input.expiresAt || undefined,
+      });
+      this.persistState();
+      return {
+        ok: true,
+        kind: 'membership',
+        membership: { ...membership },
+        user: { ...existingUser },
+      };
+    }
+
+    const now = new Date().toISOString();
+    const existingPending = this.state.pendingEmailAssignments.find(
+      (p) => p.galleryId === gallery.id && p.normalizedEmail === normalized && p.status === 'pending',
+    );
+    if (existingPending) {
+      existingPending.expiresAt = input.expiresAt || existingPending.expiresAt;
+      existingPending.createdBy = input.grantedBy;
+      this.persistState();
+      return { ok: true, kind: 'pending_assignment', assignment: { ...existingPending } };
+    }
+
+    const assignment: PendingEmailAssignment = {
+      id: `pa-${crypto.randomBytes(5).toString('hex')}`,
+      galleryId: gallery.id,
+      normalizedEmail: normalized,
+      status: 'pending',
+      createdBy: input.grantedBy,
+      createdAt: now,
+      expiresAt: input.expiresAt || undefined,
+    };
+    this.state.pendingEmailAssignments.unshift(assignment);
+    this.persistState();
+    return { ok: true, kind: 'pending_assignment', assignment: { ...assignment } };
+  }
+
+  revokeGalleryMembership(galleryId: string, userId: string): boolean {
+    const target = this.state.memberships.find(
+      (m) => m.galleryId === galleryId && m.userId === userId && m.status === 'active',
+    );
+    if (!target) return false;
+    target.status = 'revoked';
+    target.revokedAt = new Date().toISOString();
+    this.persistState();
+    return true;
+  }
+
+  revokePendingAssignment(assignmentId: string): boolean {
+    const target = this.state.pendingEmailAssignments.find((p) => p.id === assignmentId);
+    if (!target || target.status === 'revoked') return false;
+    target.status = 'revoked';
+    this.persistState();
+    return true;
+  }
+
+  private toInvitationSummary(inv: InternalGalleryInvitation): GalleryInvitationSummary {
+    const effectiveStatus: InvitationStatus =
+      inv.status === 'active' && inv.expiresAt && isGalleryExpired(inv.expiresAt)
+        ? 'expired'
+        : inv.status;
+    return {
+      id: inv.id,
+      galleryId: inv.galleryId,
+      label: inv.label,
+      invitationType: inv.invitationType,
+      restrictedEmail: inv.restrictedEmail,
+      expiresAt: inv.expiresAt,
+      maxRedemptions: inv.maxRedemptions,
+      redemptionCount: inv.redemptionCount,
+      status: effectiveStatus,
+      codePreview: inv.codePreview,
+      createdBy: inv.createdBy,
+      createdAt: inv.createdAt,
+      revokedAt: inv.revokedAt,
+    };
+  }
+
+  createGalleryInvitation(input: {
+    galleryId: string;
+    label?: string;
+    invitationType: InvitationType;
+    restrictedEmail?: string;
+    expiresAt?: string;
+    maxRedemptions?: number;
+    createdBy: string;
+  }): CreatedGalleryInvitationResponse | null {
+    const gallery = this.findGalleryById(input.galleryId);
+    if (!gallery) return null;
+
+    const token = generateInvitationToken();
+    const accessCode = generateAccessCode();
+    const normalizedCode = normalizeAccessCode(accessCode);
+    const codeParts = accessCode.split('-');
+    const codePreview = `${codeParts[0]}-••••-${codeParts[2]}`;
+
+    const maxRedemptions =
+      input.invitationType === 'single_use'
+        ? 1
+        : Math.max(2, Math.min(5000, Number(input.maxRedemptions) || 250));
+
+    const restrictedEmail = input.restrictedEmail ? normalizeEmail(input.restrictedEmail) : undefined;
+    const inv: InternalGalleryInvitation = {
+      id: `inv-${crypto.randomBytes(5).toString('hex')}`,
+      galleryId: gallery.id,
+      label: input.label?.trim().slice(0, 100) || undefined,
+      invitationType: input.invitationType,
+      tokenHash: sha256Hex(token),
+      codeHash: sha256Hex(normalizedCode),
+      codePreview,
+      restrictedEmail: restrictedEmail || undefined,
+      expiresAt: input.expiresAt || undefined,
+      maxRedemptions,
+      redemptionCount: 0,
+      status: 'active',
+      createdBy: input.createdBy,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.state.invitations.unshift(inv);
+    this.persistState();
+
+    return {
+      invitation: this.toInvitationSummary(inv),
+      token,
+      accessCode,
+      invitePath: `/invite/${token}`,
+    };
+  }
+
+  private findInvitationByTokenOrCode(
+    rawInput: string,
+  ): { invitation: InternalGalleryInvitation; matchedBy: 'token' | 'code' } | null {
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed) return null;
+
+    const tokenHash = sha256Hex(trimmed);
+    const byToken = this.state.invitations.find((inv) => inv.tokenHash === tokenHash);
+    if (byToken) return { invitation: byToken, matchedBy: 'token' };
+
+    const normalizedCode = normalizeAccessCode(trimmed);
+    if (normalizedCode.length >= 8) {
+      const codeHash = sha256Hex(normalizedCode);
+      const byCode = this.state.invitations.find((inv) => inv.codeHash === codeHash);
+      if (byCode) return { invitation: byCode, matchedBy: 'code' };
+    }
+    return null;
+  }
+
+  previewInvitation(rawTokenOrCode: string): {
+    valid: boolean;
+    status: 'active' | 'expired' | 'revoked' | 'exhausted' | 'not_found';
+    requiresEmailMatch: boolean;
+  } {
+    const found = this.findInvitationByTokenOrCode(rawTokenOrCode);
+    if (!found) {
+      return { valid: false, status: 'not_found', requiresEmailMatch: false };
+    }
+    const inv = found.invitation;
+    if (inv.status === 'revoked') {
+      return { valid: false, status: 'revoked', requiresEmailMatch: false };
+    }
+    if (inv.expiresAt && isGalleryExpired(inv.expiresAt)) {
+      return { valid: false, status: 'expired', requiresEmailMatch: false };
+    }
+    if (inv.status === 'exhausted' || inv.redemptionCount >= inv.maxRedemptions) {
+      return { valid: false, status: 'exhausted', requiresEmailMatch: false };
+    }
+    return {
+      valid: true,
+      status: 'active',
+      requiresEmailMatch: Boolean(inv.restrictedEmail),
+    };
+  }
+
+  redeemInvitation(
+    user: UserProfile,
+    rawTokenOrCode: string,
+  ):
+    | { ok: true; alreadyMember: boolean; gallerySlug: string; galleryId: string; eventName: string }
+    | {
+        ok: false;
+        code:
+          | 'account_disabled'
+          | 'not_found'
+          | 'revoked'
+          | 'expired'
+          | 'exhausted'
+          | 'email_verification_required'
+          | 'email_mismatch'
+          | 'gallery_unavailable';
+        message: string;
+      } {
+    if (user.status !== 'active') {
+      return {
+        ok: false,
+        code: 'account_disabled',
+        message: 'This account is currently disabled. Please contact Paper Dreams Cebu.',
+      };
+    }
+
+    const found = this.findInvitationByTokenOrCode(rawTokenOrCode);
+    if (!found) {
+      return {
+        ok: false,
+        code: 'not_found',
+        message: 'This invitation link or access code is not valid.',
+      };
+    }
+
+    const { invitation: inv, matchedBy } = found;
+    if (inv.status === 'revoked') {
+      return {
+        ok: false,
+        code: 'revoked',
+        message: 'This gallery invitation is no longer active.',
+      };
+    }
+
+    if (inv.expiresAt && isGalleryExpired(inv.expiresAt)) {
+      inv.status = 'expired';
+      this.persistState();
+      return {
+        ok: false,
+        code: 'expired',
+        message: 'This gallery invitation has expired. Please request a fresh invitation from Paper Dreams Cebu.',
+      };
+    }
+
+    const gallery = this.findGalleryById(inv.galleryId);
+    if (!gallery || gallery.status === 'archived') {
+      return {
+        ok: false,
+        code: 'gallery_unavailable',
+        message: 'The gallery associated with this invitation is not currently available.',
+      };
+    }
+
+    if (inv.restrictedEmail) {
+      if (!user.emailVerified) {
+        return {
+          ok: false,
+          code: 'email_verification_required',
+          message: 'Please verify your email address before redeeming this invitation.',
+        };
+      }
+      if (user.normalizedEmail !== inv.restrictedEmail) {
+        return {
+          ok: false,
+          code: 'email_mismatch',
+          message: 'This invitation is reserved for a different email address.',
+        };
+      }
+    }
+
+    // If user already holds an active membership, do not waste another redemption count
+    const existingMembership = this.state.memberships.find(
+      (m) => m.galleryId === gallery.id && m.userId === user.uid && this.isMembershipActive(m),
+    );
+    if (existingMembership) {
+      return {
+        ok: true,
+        alreadyMember: true,
+        gallerySlug: gallery.slug,
+        galleryId: gallery.id,
+        eventName: gallery.eventName,
+      };
+    }
+
+    if (inv.status === 'exhausted' || inv.redemptionCount >= inv.maxRedemptions) {
+      inv.status = 'exhausted';
+      this.persistState();
+      return {
+        ok: false,
+        code: 'exhausted',
+        message: 'This gallery invitation has reached its redemption limit.',
+      };
+    }
+
+    inv.redemptionCount += 1;
+    if (inv.redemptionCount >= inv.maxRedemptions) {
+      inv.status = 'exhausted';
+    }
+
+    this.upsertActiveMembership({
+      galleryId: gallery.id,
+      userId: user.uid,
+      accessSource: matchedBy === 'code' ? 'invite_code' : 'invite_link',
+      invitationId: inv.id,
+      grantedBy: inv.createdBy,
+    });
+
+    this.persistState();
+    return {
+      ok: true,
+      alreadyMember: false,
+      gallerySlug: gallery.slug,
+      galleryId: gallery.id,
+      eventName: gallery.eventName,
+    };
+  }
+
+  revokeInvitation(invitationId: string): boolean {
+    const inv = this.state.invitations.find((item) => item.id === invitationId);
+    if (!inv) return false;
+    inv.status = 'revoked';
+    inv.revokedAt = new Date().toISOString();
+    this.persistState();
+    return true;
+  }
+
+  revokeMembershipsByInvitation(invitationId: string): number {
+    const now = new Date().toISOString();
+    let count = 0;
+    for (const membership of this.state.memberships) {
+      if (membership.invitationId === invitationId && membership.status === 'active') {
+        membership.status = 'revoked';
+        membership.revokedAt = now;
+        count += 1;
+      }
+    }
+    if (count > 0) this.persistState();
+    return count;
+  }
+
+  getGalleryAccessDetails(galleryId: string): {
+    memberships: Array<GalleryMembership & { user: UserProfile | null }>;
+    pendingAssignments: PendingEmailAssignment[];
+    invitations: GalleryInvitationSummary[];
+  } | null {
+    const gallery = this.findGalleryById(galleryId);
+    if (!gallery) return null;
+
+    const memberships = this.state.memberships
+      .filter((m) => m.galleryId === galleryId)
+      .map((m) => ({
+        ...m,
+        user: this.getUserByUid(m.userId) || null,
+      }));
+
+    const pendingAssignments = this.state.pendingEmailAssignments
+      .filter((p) => p.galleryId === galleryId)
+      .map((p) => ({ ...p }));
+
+    const invitations = this.state.invitations
+      .filter((inv) => inv.galleryId === galleryId)
+      .map((inv) => this.toInvitationSummary(inv));
+
+    return { memberships, pendingAssignments, invitations };
+  }
+
+  listClientsWithAccess(): {
+    users: Array<
+      UserProfile & {
+        galleries: Array<{
+          galleryId: string;
+          slug: string;
+          eventName: string;
+          membershipStatus: GalleryMembership['status'];
+          accessSource: GalleryMembership['accessSource'];
+          grantedAt: string;
+        }>;
+      }
+    >;
+    pendingAssignments: Array<PendingEmailAssignment & { galleryName: string; gallerySlug: string }>;
+    invitations: Array<GalleryInvitationSummary & { galleryName: string; gallerySlug: string }>;
+  } {
+    const galleryMap = new Map(this.state.galleries.map((g) => [g.id, g]));
+
+    const users = this.state.users.map((u) => {
+      const userMemberships = this.state.memberships
+        .filter((m) => m.userId === u.uid)
+        .map((m) => {
+          const g = galleryMap.get(m.galleryId);
+          return {
+            galleryId: m.galleryId,
+            slug: g?.slug || '',
+            eventName: g?.eventName || 'Deleted gallery',
+            membershipStatus: m.status,
+            accessSource: m.accessSource,
+            grantedAt: m.grantedAt,
+          };
+        });
+      return {
+        ...u,
+        galleries: userMemberships,
+      };
+    });
+
+    const pendingAssignments = this.state.pendingEmailAssignments.map((p) => {
+      const g = galleryMap.get(p.galleryId);
+      return {
+        ...p,
+        galleryName: g?.eventName || 'Unknown gallery',
+        gallerySlug: g?.slug || '',
+      };
+    });
+
+    const invitations = this.state.invitations.map((inv) => {
+      const g = galleryMap.get(inv.galleryId);
+      return {
+        ...this.toInvitationSummary(inv),
+        galleryName: g?.eventName || 'Unknown gallery',
+        gallerySlug: g?.slug || '',
+      };
+    });
+
+    return { users, pendingAssignments, invitations };
   }
 
   private stripInternalGallery(g: InternalGallery): GalleryRecord {
@@ -1204,8 +1979,10 @@ export class GalleryServerStore {
     hasValidSession: boolean,
     maxZipFiles: number,
     maxZipMb: number,
-    sessionToken?: string | null,
-    resolveDirectThumbLink?: (driveFileId: string) => string | null,
+    options: {
+      mediaToken: string;
+      sessionToken?: string | null;
+    },
   ): PublicGalleryResponse {
     const gallery = this.findGalleryBySlug(slug);
     if (!gallery || gallery.status === 'draft' || gallery.status === 'archived' || !gallery.publishedConfig) {
@@ -1227,13 +2004,10 @@ export class GalleryServerStore {
       .filter((m) => m.galleryId === gallery.id && !m.hidden)
       .sort((a, b) => a.sortOrder - b.sortOrder);
 
-    const coverItem =
-      galleryMedia.find((m) => m.id === config.coverMediaId) || galleryMedia[0];
+    const mtParam = `mt=${encodeURIComponent(options.mediaToken)}`;
 
     if (gallery.accessMode === 'password' && !hasValidSession) {
-      const lockedCoverUrl = coverItem?.driveFileId
-        ? `/api/public/galleries/${encodeURIComponent(gallery.slug)}/cover`
-        : coverItem?.previewUrl || DEMO_PHOTO_ASSETS.corporateGala;
+      const lockedCoverUrl = `/api/public/galleries/${encodeURIComponent(gallery.slug)}/cover?${mtParam}`;
 
       return {
         state: 'locked',
@@ -1260,12 +2034,11 @@ export class GalleryServerStore {
       .sort((a, b) => a.sortOrder - b.sortOrder)
       .map((c) => ({ id: c.id, name: c.name, sortOrder: c.sortOrder }));
 
-    const mediaTokenQuery =
-      gallery.accessMode === 'password' && sessionToken
-        ? `?st=${encodeURIComponent(sessionToken)}`
-        : '';
-
-    const allowDirectCdn = gallery.accessMode === 'unlisted' && Boolean(resolveDirectThumbLink);
+    const queryParts = [mtParam];
+    if (gallery.accessMode === 'password' && options.sessionToken) {
+      queryParts.push(`st=${encodeURIComponent(options.sessionToken)}`);
+    }
+    const mediaQuery = `?${queryParts.join('&')}`;
 
     return {
       state: 'ready',
@@ -1282,12 +2055,9 @@ export class GalleryServerStore {
         config,
         collections: galleryCollections,
         media: galleryMedia.map((m) => {
-          const proxyThumb = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/thumb${mediaTokenQuery}`;
-          const proxyPreview = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/preview${mediaTokenQuery}`;
-          const directLink =
-            allowDirectCdn && m.driveFileId && resolveDirectThumbLink
-              ? resolveDirectThumbLink(m.driveFileId)
-              : null;
+          const proxyThumb = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/thumb${mediaQuery}`;
+          const proxyPreview = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/preview${mediaQuery}`;
+          const proxyDownload = `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download${mediaQuery}`;
 
           return {
             id: m.id,
@@ -1300,21 +2070,10 @@ export class GalleryServerStore {
             sortOrder: m.sortOrder,
             isPhotostrip: m.isPhotostrip,
             takenAt: m.takenAt,
-            // Direct Google edge CDN for unlisted galleries (PicSpot speed, zero serverless hop)
-            // with automatic proxy fallback if a CDN link expires or is blocked
-            thumbUrl: m.driveFileId
-              ? directLink
-                ? resizeGoogleThumbnailUrl(directLink, 640)
-                : proxyThumb
-              : m.thumbUrl,
-            previewUrl: m.driveFileId
-              ? directLink
-                ? resizeGoogleThumbnailUrl(directLink, 1600)
-                : proxyPreview
-              : m.previewUrl,
-            fallbackThumbUrl: m.driveFileId && directLink ? proxyThumb : undefined,
-            fallbackPreviewUrl: m.driveFileId && directLink ? proxyPreview : undefined,
-            downloadUrl: `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download`,
+            // Authenticated private media proxy for all galleries (no unauthenticated public CDN exposure)
+            thumbUrl: proxyThumb,
+            previewUrl: proxyPreview,
+            downloadUrl: proxyDownload,
             stripFrames: m.stripFrames,
             stripCaption: m.stripCaption,
           };
@@ -1524,6 +2283,9 @@ export class GalleryServerStore {
     this.state.collections = this.state.collections.filter((c) => c.galleryId !== id);
     this.state.media = this.state.media.filter((m) => m.galleryId !== id);
     this.state.favorites = this.state.favorites.filter((f) => f.galleryId !== id);
+    this.state.memberships = this.state.memberships.filter((m) => m.galleryId !== id);
+    this.state.invitations = this.state.invitations.filter((inv) => inv.galleryId !== id);
+    this.state.pendingEmailAssignments = this.state.pendingEmailAssignments.filter((p) => p.galleryId !== id);
     const deleted = this.state.galleries.length < before;
     if (deleted) this.persistState();
     return deleted;

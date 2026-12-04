@@ -1,9 +1,15 @@
 import { initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -115,9 +121,100 @@ export async function testFirestoreConnection(): Promise<'connected' | 'offline'
 // Run startup connectivity check
 void testFirestoreConnection();
 
-export async function signInAdminWithGoogle(): Promise<User> {
+export function formatFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email address or password. Please check your details and try again.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email address already exists. Please sign in instead.';
+    case 'auth/weak-password':
+      return 'Please choose a stronger password (at least 8 characters with letters and numbers).';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes before trying again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method. Please sign in with your original method.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in was cancelled before completing.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the sign-in window. Please allow pop-ups and try again.';
+    case 'auth/network-request-failed':
+      return 'Unable to connect right now. Please check your internet connection and try again.';
+    case 'auth/operation-not-allowed':
+      return 'This sign-in method is not enabled in Firebase Authentication yet. Please contact Paper Dreams Cebu.';
+    default:
+      return error instanceof Error && error.message
+        ? error.message
+        : 'Unable to complete authentication. Please try again.';
+  }
+}
+
+export async function registerWithEmailPassword(
+  fullName: string,
+  email: string,
+  password: string,
+): Promise<User> {
+  const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const cleanName = fullName.trim().slice(0, 120);
+  if (cleanName) {
+    await updateProfile(credential.user, { displayName: cleanName });
+  }
+  try {
+    await sendEmailVerification(credential.user);
+  } catch {
+    // Non-fatal; user can resend verification from /verify-email
+  }
+  return credential.user;
+}
+
+export async function signInWithEmailPassword(email: string, password: string): Promise<User> {
+  const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return credential.user;
+}
+
+export async function signInWithGoogleAccount(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Please sign in first to resend your verification email.');
+  }
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function reloadCurrentUser(): Promise<User | null> {
+  if (!auth.currentUser) return null;
+  await reload(auth.currentUser);
+  return auth.currentUser;
+}
+
+export async function updateCurrentUserDisplayName(fullName: string): Promise<void> {
+  if (!auth.currentUser) return;
+  await updateProfile(auth.currentUser, { displayName: fullName.trim().slice(0, 120) });
+}
+
+export async function getCurrentUserIdToken(forceRefresh: boolean = false): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  return auth.currentUser.getIdToken(forceRefresh);
+}
+
+export async function signInAdminWithGoogle(): Promise<User> {
+  return signInWithGoogleAccount();
 }
 
 export async function signOutAdmin(): Promise<void> {

@@ -148,12 +148,103 @@
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
       },
       "required": ["id", "businessName", "defaultTheme", "defaultExpirationDays", "defaultAllowIndividualDownload", "defaultAllowBulkDownload", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated PaperGallery user profile with server-controlled role and account status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "normalizedEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["admin", "client"] },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "emailVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "lastLoginAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["uid", "fullName", "email", "normalizedEmail", "role", "status", "emailVerified", "createdAt", "updatedAt"]
+    },
+    "GalleryMembership": {
+      "title": "GalleryMembership",
+      "description": "Explicit authorization linking a user account to a private event gallery.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "accessSource": { "type": "string", "enum": ["admin_grant", "email_invite", "invite_link", "invite_code"] },
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantedAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "revokedAt": { "type": "string", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "galleryId", "userId", "status", "accessSource", "grantedBy", "grantedAt"]
+    },
+    "GalleryInvitation": {
+      "title": "GalleryInvitation",
+      "description": "Hashed single-use or multi-use invitation token and access code for redeeming gallery membership.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 100 },
+        "invitationType": { "type": "string", "enum": ["single_use", "multi_use"] },
+        "tokenHash": { "type": "string", "minLength": 64, "maxLength": 128 },
+        "codeHash": { "type": "string", "minLength": 64, "maxLength": 128 },
+        "restrictedEmail": { "type": "string", "maxLength": 254 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "maxRedemptions": { "type": "integer" },
+        "redemptionCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "revoked", "exhausted", "expired"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "revokedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "galleryId", "invitationType", "tokenHash", "codeHash", "maxRedemptions", "redemptionCount", "status", "createdBy", "createdAt"]
+    },
+    "PendingEmailAssignment": {
+      "title": "PendingEmailAssignment",
+      "description": "Pre-authorized gallery assignment waiting to be claimed after email verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "galleryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "normalizedEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "status": { "type": "string", "enum": ["pending", "claimed", "revoked", "expired"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "claimedAt": { "type": "string", "maxLength": 40 },
+        "claimedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "galleryId", "normalizedEmail", "status", "createdBy", "createdAt"]
     }
   },
   "firestore": {
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/Admin" },
       "description": "Authorized administrators for PaperGallery."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Client and administrator account profiles with protected role and status fields."
+    },
+    "/galleryMemberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/GalleryMembership" },
+      "description": "Explicit user-to-gallery access permissions."
+    },
+    "/galleryInvitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/GalleryInvitation" },
+      "description": "Hashed single-use and multi-use gallery invitation tokens managed by admins and server APIs."
+    },
+    "/pendingEmailAssignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/PendingEmailAssignment" },
+      "description": "Pre-assigned client emails automatically claimed after verified registration."
     },
     "/galleries/{galleryId}": {
       "schema": { "$ref": "#/entities/Gallery" },

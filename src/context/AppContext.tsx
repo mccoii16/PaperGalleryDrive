@@ -106,6 +106,7 @@ interface AppContextValue {
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   verifyDriveFolder: (folderUrl: string) => Promise<DriveVerifyResult>;
   syncDriveFolder: (folderUrl: string, options?: { useDemoSample?: boolean }) => Promise<DriveSyncResult>;
+  syncGalleryNow: (id: string) => Promise<{ ok: boolean; addedCount: number; removedCount: number }>;
 }
 
 const DEFAULT_PUBLIC_SITE: PublicSiteInfo = {
@@ -547,6 +548,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [getAuthHeaders],
   );
 
+  const syncGalleryNow = useCallback(
+    async (id: string): Promise<{ ok: boolean; addedCount: number; removedCount: number }> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/workspace/galleries/${encodeURIComponent(id)}/sync`, {
+        method: 'POST',
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        pushToast(data.error || 'Unable to sync gallery with Google Drive.', 'error');
+        return { ok: false, addedCount: 0, removedCount: 0 };
+      }
+      await refreshBootstrap();
+      const added = Number(data.addedCount || 0);
+      const removed = Number(data.removedCount || 0);
+      if (added > 0 || removed > 0) {
+        const parts: string[] = [];
+        if (added > 0) parts.push(`${added} new photo${added === 1 ? '' : 's'} added`);
+        if (removed > 0) parts.push(`${removed} removed`);
+        pushToast(`Drive synced: ${parts.join(', ')}.`, 'success');
+      } else {
+        pushToast('Gallery is already up to date with Google Drive.', 'info');
+      }
+      return { ok: true, addedCount: added, removedCount: removed };
+    },
+    [getAuthHeaders, pushToast, refreshBootstrap],
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -589,6 +618,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateSettings,
         verifyDriveFolder,
         syncDriveFolder,
+        syncGalleryNow,
       }}
     >
       {children}

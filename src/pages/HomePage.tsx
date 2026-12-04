@@ -69,8 +69,8 @@ const WORKFLOW_STEPS = [
   },
   {
     number: '02',
-    title: 'Connect Google Drive',
-    body: 'Share your event folder read-only, verify ownership in one click, and sync your photographs without duplicating storage.',
+    title: 'Paste your Drive folder link',
+    body: 'Set your Google Drive folder to "Anyone with the link → Viewer" and paste the URL. Published galleries automatically sync new uploads.',
   },
   {
     number: '03',
@@ -144,15 +144,15 @@ const STYLE_SHOWCASES: Record<
 const FAQ_ITEMS = [
   {
     q: 'Do my photographs stay in my own Google Drive?',
-    a: 'Yes. PaperGallery connects read-only to the specific Google Drive folders you share and verify. Your original high-resolution files remain in your own Drive and are never re-uploaded to third-party storage.',
+    a: 'Yes. Simply share your event folder as "Anyone with the link → Viewer" (or share it privately with our read-only connector). Your original high-resolution files remain in your own Drive and are never re-uploaded to third-party storage.',
   },
   {
     q: 'Do my clients or event guests need to create an account?',
     a: 'No. Guests visiting an Unlisted or Password-Protected gallery can browse, favorite, and download photographs directly in their mobile or desktop browser without registering or installing an app.',
   },
   {
-    q: 'How is my Google Drive folder protected from other users?',
-    a: 'Before syncing any folder, PaperGallery verifies folder ownership on the server—either automatically when your verified account email matches the Drive folder owner, or through a quick one-time verification code in the folder description. Once claimed, no other user can import your folder.',
+    q: 'Do newly uploaded photos appear automatically after publishing?',
+    a: 'Yes. Once your gallery is published, PaperGallery automatically syncs newly added photographs from your linked Google Drive folder—ideal for live weddings, corporate events, and photobooths. Connected folders also remain bound to your workspace so other users cannot import them.',
   },
   {
     q: 'Can I protect sensitive client galleries with a password?',

@@ -401,7 +401,7 @@ export function SettingsPage() {
           {driveStatus.configured && driveStatus.serviceAccountShareEmail ? (
             <div className="space-y-2">
               <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-                Share any Google Drive folder with Viewer access to this read-only connector address:
+                Set any Google Drive folder to <strong>Anyone with the link → Viewer</strong> and paste its URL when creating a gallery. Prefer keeping folders restricted? Share as Viewer with this read-only connector email:
               </p>
               <div className="flex items-center gap-2">
                 <code className="flex-1 px-3 py-2 text-xs font-mono bg-[#F9F8F5] dark:bg-[#141413] border border-[#191919]/10 dark:border-white/10 truncate">
@@ -425,7 +425,7 @@ export function SettingsPage() {
           {verifiedFolders.length > 0 && (
             <div className="pt-2 border-t border-[#191919]/8 dark:border-white/8 space-y-2">
               <p className="text-[11px] uppercase tracking-[0.16em] text-[#6E6A67] dark:text-[#A9A4A0]">
-                Verified folders ({verifiedFolders.length})
+                Connected folders ({verifiedFolders.length})
               </p>
               <ul className="space-y-1.5 text-xs">
                 {verifiedFolders.map((folder) => (
@@ -436,10 +436,10 @@ export function SettingsPage() {
                     </span>
                     <span className="text-[11px] text-[#6E6A67] dark:text-[#A9A4A0] shrink-0">
                       {folder.verifiedVia === 'drive_owner_email'
-                        ? 'Email match'
-                        : folder.verifiedVia === 'folder_token'
-                          ? 'Token verified'
-                          : 'Verified'}
+                        ? 'Owner email'
+                        : folder.verifiedVia === 'viewer_link'
+                          ? 'Viewer link'
+                          : 'Connected'}
                     </span>
                   </li>
                 ))}

@@ -64,7 +64,6 @@ export function CreateGalleryWizardPage() {
     settings,
     driveStatus,
     driveAuthorizations,
-    verifyDriveFolder,
     syncDriveFolder,
     createGallery,
     pushToast,
@@ -88,8 +87,7 @@ export function CreateGalleryWizardPage() {
   const [driveFolderName, setDriveFolderName] = useState('');
   const [isDemoImport, setIsDemoImport] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [pendingVerificationToken, setPendingVerificationToken] = useState<string | null>(null);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
   const [syncNotice, setSyncNotice] = useState<{
     tone: 'error' | 'info' | 'success';
     text: string;
@@ -159,18 +157,9 @@ export function CreateGalleryWizardPage() {
     setSyncing(true);
     setSyncNotice(null);
     setStepError(null);
-    setPendingVerificationToken(null);
     try {
       const res = await syncDriveFolder(targetUrl, { useDemoSample });
       if (!res.ok) {
-        if (res.code === 'FOLDER_VERIFICATION_REQUIRED' && res.verificationToken) {
-          setPendingVerificationToken(res.verificationToken);
-          setSyncNotice({
-            tone: 'info',
-            text: res.message,
-          });
-          return;
-        }
         setSyncNotice({
           tone: 'error',
           text: res.message,
@@ -198,27 +187,6 @@ export function CreateGalleryWizardPage() {
       });
     } finally {
       setSyncing(false);
-    }
-  };
-
-  const handleVerifyAndSync = async () => {
-    setVerifying(true);
-    setSyncNotice(null);
-    try {
-      const result = await verifyDriveFolder(driveUrl);
-      if (!result.verified) {
-        setSyncNotice({
-          tone: 'error',
-          text:
-            result.error ||
-            'Verification token not found yet. Paste the token into the Google Drive folder Description, wait a few seconds, and try again.',
-        });
-        return;
-      }
-      setPendingVerificationToken(null);
-      await handleDriveSync(false);
-    } finally {
-      setVerifying(false);
     }
   };
 
@@ -335,6 +303,7 @@ export function CreateGalleryWizardPage() {
           driveFolderId: isDemoImport ? '' : driveFolderId,
           driveFolderName,
           driveLastSyncedAt: new Date().toISOString(),
+          autoSyncEnabled: !isDemoImport && Boolean(driveFolderId) && autoSyncEnabled,
           isSampleDemo: isDemoImport,
           draftConfig: designConfig,
           publishedConfig: status === 'published' ? structuredClone(designConfig) : null,
@@ -507,7 +476,7 @@ export function CreateGalleryWizardPage() {
             <div className="space-y-1">
               <h2 className="font-editorial text-3xl">Connect Google Drive folder</h2>
               <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-                Original photographs stay in your own Google Drive — never duplicated or re-uploaded. Folder ownership is verified to your account before syncing.
+                Original photographs stay in your own Google Drive — never duplicated or re-uploaded. Once published, new uploads to this folder sync automatically.
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
@@ -516,20 +485,21 @@ export function CreateGalleryWizardPage() {
             </span>
           </div>
 
-          {/* Clear 5-Step Guided Drive Connection Instructions */}
+          {/* Simple 3-Step Guided Drive Connection Instructions */}
           <div className="p-4 sm:p-5 border border-[#191919]/10 dark:border-white/10 bg-[#F9F8F5] dark:bg-[#141413] space-y-3">
             <p className="text-[11px] uppercase tracking-[0.18em] font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
               How to connect your Google Drive folder
             </p>
             <ol className="space-y-1.5 text-xs text-[#4E4842] dark:text-[#C8C1B8] list-decimal list-inside leading-relaxed">
-              <li>Create or open the folder containing your event photographs in Google Drive.</li>
+              <li>Open your event photo folder in Google Drive and click <strong>Share</strong>.</li>
               <li>
-                Share the folder with <strong>Viewer (read-only)</strong> access to the PaperGallery connector email
-                {driveStatus.serviceAccountShareEmail ? (
-                  <span className="inline-flex items-center gap-1.5 ml-1.5 align-middle">
-                    <code className="px-2 py-0.5 font-mono text-[11px] bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12 text-[#191919] dark:text-white">
+                Under <strong>General access</strong>, set sharing to <strong>Anyone with the link</strong> as <strong>Viewer</strong>.
+                {driveStatus.serviceAccountShareEmail && (
+                  <span className="block pl-4 mt-1 text-[11px] text-[#6E6A67] dark:text-[#A9A4A0]">
+                    Prefer keeping the link restricted? Share it privately as Viewer with{' '}
+                    <code className="px-1.5 py-0.5 font-mono text-[11px] bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12 text-[#191919] dark:text-white">
                       {driveStatus.serviceAccountShareEmail}
-                    </code>
+                    </code>{' '}
                     <button
                       type="button"
                       onClick={() =>
@@ -538,29 +508,22 @@ export function CreateGalleryWizardPage() {
                           'Connector email',
                         )
                       }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] border border-[#191919]/15 dark:border-white/15 hover:border-[#191919] dark:hover:border-white cursor-pointer"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] border border-[#191919]/15 dark:border-white/15 hover:border-[#191919] dark:hover:border-white cursor-pointer"
                     >
                       <Copy className="w-3 h-3" /> Copy
                     </button>
                   </span>
-                ) : (
-                  ' configured on your server'
                 )}
-                .
               </li>
-              <li>Copy your Google Drive folder link and paste it below.</li>
-              <li>
-                Click <strong>Sync Drive Folder</strong>. If your Drive account email matches your verified PaperGallery email, ownership verifies automatically; otherwise we&apos;ll give you a quick one-time verification code for the folder description.
-              </li>
-              <li>Organize chapters, customize the presentation, and publish your client link.</li>
+              <li>Copy your Google Drive folder link, paste it below, and click <strong>Sync Drive Folder</strong>.</li>
             </ol>
           </div>
 
-          {/* Previously Verified Folders */}
+          {/* Previously Connected Folders */}
           {verifiedFolders.length > 0 && (
             <div className="space-y-2">
               <p className="text-[11px] uppercase tracking-[0.16em] text-[#6E6A67] dark:text-[#A9A4A0]">
-                Your verified folders
+                Your connected folders
               </p>
               <div className="flex flex-wrap gap-2">
                 {verifiedFolders.map((auth) => (
@@ -592,7 +555,6 @@ export function CreateGalleryWizardPage() {
                 value={driveUrl}
                 onChange={(e) => {
                   setDriveUrl(e.target.value);
-                  setPendingVerificationToken(null);
                 }}
                 placeholder="https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz"
                 aria-label="Google Drive folder URL"
@@ -625,44 +587,18 @@ export function CreateGalleryWizardPage() {
             )}
           </div>
 
-          {/* Ownership Challenge-Response Box */}
-          {pendingVerificationToken && (
-            <div className="p-5 border border-[#B98094] bg-[#F3D5DE]/20 dark:bg-[#B98094]/10 space-y-3">
-              <div className="flex items-start gap-2.5">
-                <ShieldCheck className="w-4 h-4 text-[#9E5E73] shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold">One-time folder ownership verification</p>
-                  <p className="text-xs text-[#4E4842] dark:text-[#C8C1B8] leading-relaxed">
-                    To protect every creator&apos;s folders from unauthorized imports, paste this
-                    verification code into your Google Drive folder&apos;s <strong>Description</strong>{' '}
-                    (Folder details &rarr; Description), then click <strong>Verify &amp; Sync</strong>.
-                    You can remove it once verified.
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <code className="px-3 py-2 text-xs font-mono bg-white dark:bg-[#1E1D1B] border border-[#191919]/15 dark:border-white/15">
-                  {pendingVerificationToken}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyText(pendingVerificationToken, 'Verification token')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs border border-[#191919]/20 dark:border-white/20 hover:bg-white/60 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" /> Copy Code
-                </button>
-                <button
-                  type="button"
-                  disabled={verifying || syncing}
-                  onClick={() => void handleVerifyAndSync()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] disabled:opacity-50 cursor-pointer"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  {verifying ? 'Verifying…' : 'Verify & Sync'}
-                </button>
-              </div>
-            </div>
-          )}
+          <label className="flex items-start gap-2.5 pt-1 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoSyncEnabled}
+              onChange={(e) => setAutoSyncEnabled(e.target.checked)}
+              className="mt-0.5 accent-[#191919]"
+            />
+            <span className="text-[#4E4842] dark:text-[#C8C1B8] leading-relaxed">
+              <strong className="text-[#191919] dark:text-[#F5F3EF]">Auto-sync new uploads after publishing</strong>{' '}
+              — whenever you upload new photos to this Google Drive folder, your live gallery updates automatically.
+            </span>
+          </label>
 
           {syncNotice && (
             <div

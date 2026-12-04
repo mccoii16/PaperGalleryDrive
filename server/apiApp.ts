@@ -45,6 +45,7 @@ export interface CreateApiAppOptions {
   store?: GalleryServerStore;
   drive?: ApiDriveAdapter;
   verifyIdToken?: (token: string) => Promise<VerifiedFirebaseToken | null>;
+  autoSyncCooldownMs?: number;
 }
 
 const DEMO_ASSETS_DIR = path.resolve(process.cwd(), 'src/assets/images');
@@ -68,9 +69,75 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   const store = options.store || galleryStore;
   const drive: ApiDriveAdapter = options.drive || (driveProvider as unknown as ApiDriveAdapter);
   const verifyIdTokenFn = options.verifyIdToken || verifyFirebaseIdToken;
+  const autoSyncCooldownMs =
+    typeof options.autoSyncCooldownMs === 'number' && options.autoSyncCooldownMs >= 0
+      ? options.autoSyncCooldownMs
+      : 30_000;
 
   // Tracks Drive file IDs freshly synced by an authenticated user for Step 3 wizard previews
   const recentSyncedFilesByUser = new Map<string, Set<string>>();
+  // Deduplicates concurrent Drive auto-syncs per gallery and enforces cooldown across requests
+  const lastAutoSyncAttemptByGallery = new Map<string, number>();
+  const inFlightGallerySyncs = new Map<string, Promise<{ addedCount: number; removedCount: number; totalVisible: number; changed: boolean; syncedAt: string } | null>>();
+
+  async function maybeAutoSyncGallery(
+    galleryId: string,
+    opts: { force?: boolean } = {},
+  ): Promise<{ addedCount: number; removedCount: number; totalVisible: number; changed: boolean; syncedAt: string } | null> {
+    const gallery = store.findGalleryById(galleryId);
+    if (!gallery) return null;
+    if (!gallery.driveFolderId || gallery.isSampleDemo) return null;
+    if (!opts.force) {
+      if (gallery.status !== 'published') return null;
+      if (gallery.autoSyncEnabled === false) return null;
+      if (isGalleryExpired(gallery.expiresAt)) return null;
+    }
+    if (!drive.getStatus(false).configured) return null;
+
+    const existingFlight = inFlightGallerySyncs.get(galleryId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    if (!opts.force && autoSyncCooldownMs > 0) {
+      const nowMs = Date.now();
+      const lastAttempt = lastAutoSyncAttemptByGallery.get(galleryId) || 0;
+      const lastPersisted = Date.parse(gallery.driveLastSyncedAt || '') || 0;
+      const mostRecent = Math.max(lastAttempt, lastPersisted);
+      if (nowMs - mostRecent < autoSyncCooldownMs) {
+        return null;
+      }
+    }
+
+    lastAutoSyncAttemptByGallery.set(galleryId, Date.now());
+    const task = (async () => {
+      try {
+        const listed = await drive.validateAndListFolder(gallery.driveFolderId);
+        const reconciled = store.syncGalleryMediaFromDrive(
+          gallery.id,
+          listed.files,
+          listed.folderName,
+        );
+        if (!reconciled.ok) return null;
+        await store.flushPersistence();
+        return {
+          addedCount: reconciled.addedCount,
+          removedCount: reconciled.removedCount,
+          totalVisible: reconciled.totalVisible,
+          changed: reconciled.changed,
+          syncedAt: reconciled.syncedAt,
+        };
+      } catch {
+        // Non-fatal: serve existing cached gallery media gracefully if Drive is temporarily unreachable
+        return null;
+      }
+    })().finally(() => {
+      inFlightGallerySyncs.delete(galleryId);
+    });
+
+    inFlightGallerySyncs.set(galleryId, task);
+    return task;
+  }
 
   const app = express();
   app.use(express.json({ limit: '4mb' }));
@@ -269,6 +336,20 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     const rawPasswordToken = typeof passwordSessionHeader === 'string' ? passwordSessionHeader : '';
     const hasValidPasswordSession = verifyGallerySessionToken(rawPasswordToken, slug);
 
+    const canViewContent =
+      Boolean(gallery) &&
+      gallery!.status === 'published' &&
+      !isGalleryExpired(gallery!.expiresAt) &&
+      (gallery!.accessMode === 'unlisted' ||
+        (gallery!.accessMode === 'password' && hasValidPasswordSession) ||
+        (gallery!.accessMode === 'private' && isAuthorizedForPrivateGallery(user, gallery!.ownerId)));
+
+    // Auto-sync published Drive galleries (cooldown-protected & single-flight deduplicated)
+    // so new uploads to the linked Google Drive folder appear automatically without manual re-sync.
+    if (gallery && canViewContent) {
+      await maybeAutoSyncGallery(gallery.id);
+    }
+
     // Prime Google CDN thumbnail links in 1 fast call for published unlisted live Drive galleries
     let directThumbResolver: ((fileId: string) => string | null) | undefined;
     let directPreviewResolver: ((fileId: string) => string | null) | undefined;
@@ -307,7 +388,8 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
       resolveDirectPreviewUrl: directPreviewResolver,
     });
 
-    if (payload.status === 'ready') {
+    const isBackgroundPoll = req.query.poll === '1';
+    if (payload.status === 'ready' && !isBackgroundPoll) {
       const isNewSession = req.headers['x-pg-new-session'] === '1';
       store.recordGalleryVisit(slug, isNewSession);
       await store.flushPersistence();
@@ -995,17 +1077,57 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     const user = await requireActiveUser(req, res);
     if (!user) return;
 
-    const result = store.publishGallery(String(req.params.id || ''), user.uid);
+    const galleryId = String(req.params.id || '');
+    const result = store.publishGallery(galleryId, user.uid);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    // Pull any fresh uploads from the linked Google Drive folder right on publish
+    await maybeAutoSyncGallery(galleryId, { force: true });
     await store.flushPersistence();
-    res.json({ ok: true, gallery: result.gallery });
+    const latest = store.findGalleryById(galleryId);
+    res.json({ ok: true, gallery: latest ? { ...result.gallery, photoCount: latest.photoCount, driveLastSyncedAt: latest.driveLastSyncedAt } : result.gallery });
   }
 
   app.post('/api/workspace/galleries/:id/publish', handlePublishGallery);
   app.post('/api/admin/galleries/:id/publish', handlePublishGallery);
+
+  async function handleManualGallerySync(req: express.Request, res: express.Response) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+
+    const galleryId = String(req.params.id || '');
+    const gallery = store.findGalleryById(galleryId);
+    if (!gallery) {
+      res.status(404).json({ error: 'Gallery not found.' });
+      return;
+    }
+    if (!store.isGalleryOwner(gallery, user.uid)) {
+      res.status(403).json({ error: 'You do not have permission to sync this gallery.' });
+      return;
+    }
+    if (!gallery.driveFolderId || gallery.isSampleDemo) {
+      res.status(400).json({ error: 'This gallery is not connected to a live Google Drive folder.' });
+      return;
+    }
+    if (!drive.getStatus(false).configured) {
+      res.status(503).json({ error: 'Google Drive API credentials are not configured on the server.' });
+      return;
+    }
+
+    const synced = await maybeAutoSyncGallery(galleryId, { force: true });
+    if (!synced) {
+      res.status(502).json({
+        error: 'Unable to sync with Google Drive right now. Verify the folder is still shared as Viewer.',
+      });
+      return;
+    }
+    res.json({ ok: true, ...synced });
+  }
+
+  app.post('/api/workspace/galleries/:id/sync', handleManualGallerySync);
+  app.post('/api/admin/galleries/:id/sync', handleManualGallerySync);
 
   async function handleDuplicateGallery(req: express.Request, res: express.Response) {
     const user = await requireActiveUser(req, res);

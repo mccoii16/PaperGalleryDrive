@@ -37,8 +37,8 @@ const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const SETUP_STEPS = [
   'Create a dedicated read-only Google Cloud service account in your Google Cloud project and enable Google Drive API v3.',
   'Generate a JSON key for the service account and add GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY to server-side environment secrets.',
-  'Share only the specific client event folders in Google Drive with the service account email as "Viewer" (keep folders private).',
-  'Paste any shared folder URL in Step 2 of the Create Gallery wizard to synchronize photo metadata without re-uploading.',
+  'In Google Drive, set your event folder sharing to "Anyone with the link → Viewer" (or share it with the connector email as Viewer).',
+  'Paste the folder link in Step 2 of the Create Gallery wizard. Published galleries automatically sync newly uploaded photos.',
 ];
 
 function maskEmail(email: string): string {
@@ -635,13 +635,13 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     const rawMsg = err instanceof Error ? err.message : String(err);
 
     if (code === 404) {
-      return 'Folder not found or not shared with the PaperGallery service account. Share the folder as "Viewer" and try again.';
+      return 'Folder not found or not accessible yet. Set the Google Drive folder sharing to "Anyone with the link → Viewer" (or share it with the connector email as Viewer) and try again.';
     }
     if (code === 403) {
       if (rawMsg.toLowerCase().includes('quota') || rawMsg.toLowerCase().includes('rate')) {
         return 'Google Drive API quota limit reached temporarily. Please wait a minute and retry synchronization.';
       }
-      return 'Permission denied by Google Drive. Verify that the folder is shared with the service account email as Viewer.';
+      return 'Permission denied by Google Drive. Make sure the folder is shared as "Anyone with the link → Viewer" (or shared with the connector email as Viewer).';
     }
     if (code === 401) {
       return 'Google Drive service account authentication failed or expired. Check GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY.';

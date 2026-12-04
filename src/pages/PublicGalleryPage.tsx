@@ -53,8 +53,11 @@ export function PublicGalleryPage() {
   };
 
   const fetchGallery = useCallback(
-    async (overrideSessionToken?: string) => {
-      setLoading(true);
+    async (overrideSessionToken?: string, options?: { silentPoll?: boolean }) => {
+      const silentPoll = Boolean(options?.silentPoll);
+      if (!silentPoll) {
+        setLoading(true);
+      }
       try {
         const tokenToUse = overrideSessionToken ?? sessionToken;
         const headers: Record<string, string> = {};
@@ -64,37 +67,61 @@ export function PublicGalleryPage() {
         }
         if (tokenToUse) headers['X-Gallery-Session'] = tokenToUse;
 
-        const visitKey = `pg_visited_${gallerySlug}`;
-        let isNewSession = false;
-        try {
-          if (!sessionStorage.getItem(visitKey)) {
-            isNewSession = true;
-            sessionStorage.setItem(visitKey, '1');
+        if (!silentPoll) {
+          const visitKey = `pg_visited_${gallerySlug}`;
+          let isNewSession = false;
+          try {
+            if (!sessionStorage.getItem(visitKey)) {
+              isNewSession = true;
+              sessionStorage.setItem(visitKey, '1');
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
+          if (isNewSession) headers['X-PG-New-Session'] = '1';
         }
-        if (isNewSession) headers['X-PG-New-Session'] = '1';
 
-        const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}`, {
+        const query = silentPoll ? '?poll=1' : '';
+        const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}${query}`, {
           headers,
           cache: 'no-store',
         });
         const body = (await res.json()) as PublicGalleryResponse;
 
         if (res.status === 401 && body.status === 'auth_required') {
-          navigate(`/login?next=${encodeURIComponent(`/g/${gallerySlug}`)}`, { replace: true });
+          if (!silentPoll) {
+            navigate(`/login?next=${encodeURIComponent(`/g/${gallerySlug}`)}`, { replace: true });
+          }
           return;
         }
 
-        setData(body);
+        setData((prev) => {
+          if (
+            silentPoll &&
+            prev?.status === 'ready' &&
+            body.status === 'ready' &&
+            prev.media &&
+            body.media
+          ) {
+            const added = body.media.length - prev.media.length;
+            if (added > 0) {
+              showToast(`${added} new photograph${added === 1 ? '' : 's'} synced`);
+            }
+          }
+          return body;
+        });
+
         if (body.status === 'ready' && body.gallery) {
           document.title = `${body.gallery.eventName} · ${body.gallery.config.businessName || 'PaperGallery'}`;
         }
       } catch {
-        setData({ status: 'unavailable', message: 'Unable to load this gallery right now.' });
+        if (!silentPoll) {
+          setData({ status: 'unavailable', message: 'Unable to load this gallery right now.' });
+        }
       } finally {
-        setLoading(false);
+        if (!silentPoll) {
+          setLoading(false);
+        }
       }
     },
     [currentUser, gallerySlug, getAuthHeaders, navigate, sessionToken],
@@ -104,6 +131,31 @@ export function PublicGalleryPage() {
     if (!authReady) return;
     void fetchGallery();
   }, [authReady, fetchGallery]);
+
+  // Quietly check for newly uploaded Google Drive photos while the published gallery is open
+  useEffect(() => {
+    if (!authReady || data?.status !== 'ready' || !data.gallery?.autoSyncEnabled) {
+      return;
+    }
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchGallery(undefined, { silentPoll: true });
+      }
+    }, 35_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchGallery(undefined, { silentPoll: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [authReady, data?.status, data?.gallery?.autoSyncEnabled, fetchGallery]);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();

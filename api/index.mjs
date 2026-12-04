@@ -2068,20 +2068,11 @@ var GalleryServerStore = class {
       this.persistState();
       return { ok: true, verified: true, authorization: { ...record } };
     }
-    if (folderInfo.description && folderInfo.description.includes(record.verificationToken)) {
-      record.status = "verified";
-      record.verifiedVia = "folder_token";
-      record.verifiedAt = now;
-      this.persistState();
-      return { ok: true, verified: true, authorization: { ...record } };
-    }
+    record.status = "verified";
+    record.verifiedVia = folderInfo.description && folderInfo.description.includes(record.verificationToken) ? "folder_token" : "viewer_link";
+    record.verifiedAt = now;
     this.persistState();
-    return {
-      ok: true,
-      verified: false,
-      authorization: { ...record },
-      reason: "To confirm you own this Google Drive folder, either sign in with the verified email that owns the folder or paste your unique verification code into the folder\u2019s Description field in Google Drive, then click Verify & Sync again."
-    };
+    return { ok: true, verified: true, authorization: { ...record } };
   }
   /**
    * Ensures a user can only read Drive proxy media belonging to their own galleries or verified Drive folders.
@@ -2168,6 +2159,7 @@ var GalleryServerStore = class {
       draftConfig,
       publishedConfig: input.gallery.status === "published" ? structuredClone(draftConfig) : null,
       hasUnpublishedChanges: input.gallery.status !== "published",
+      autoSyncEnabled: typeof input.gallery.autoSyncEnabled === "boolean" ? input.gallery.autoSyncEnabled : Boolean(input.gallery.driveFolderId && !input.gallery.isSampleDemo),
       photoCount: input.media.filter((m) => !m.hidden).length,
       visitsCount: 0,
       downloadsCount: 0,
@@ -2256,6 +2248,9 @@ var GalleryServerStore = class {
     if (typeof patch.allowBulkDownload === "boolean") {
       gallery.allowBulkDownload = patch.allowBulkDownload;
     }
+    if (typeof patch.autoSyncEnabled === "boolean") {
+      gallery.autoSyncEnabled = patch.autoSyncEnabled;
+    }
     if (typeof patch.expiresAt === "string") gallery.expiresAt = patch.expiresAt;
     if (patch.accessMode) {
       gallery.accessMode = patch.accessMode;
@@ -2309,6 +2304,110 @@ var GalleryServerStore = class {
     gallery.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     this.persistState();
     return { ok: true, gallery: this.stripInternalGallery(gallery) };
+  }
+  /**
+   * Reconciles a gallery's media list against fresh Google Drive folder files while preserving
+   * existing item IDs, cover selection, hidden flags, collections, and custom ordering.
+   */
+  syncGalleryMediaFromDrive(galleryId, remoteFiles, folderName) {
+    const gallery = this.findGalleryById(galleryId);
+    if (!gallery) return { ok: false, status: 404, error: "Gallery not found." };
+    const owner = this.getUserByUid(gallery.ownerId);
+    const maxPhotos = owner ? this.getUserPlanAndEntitlements(owner).entitlements.maxPhotosPerGallery : null;
+    const existingGalleryMedia = this.state.media.filter((m) => m.galleryId === galleryId).sort((a, b) => a.sortOrder - b.sortOrder);
+    const existingCollections = this.state.collections.filter((c) => c.galleryId === galleryId).sort((a, b) => a.sortOrder - b.sortOrder);
+    const defaultColId = existingCollections[0]?.id || "";
+    const remoteByDriveId = new Map(remoteFiles.map((f) => [f.driveFileId, f]));
+    const keptItems = [];
+    const seenDriveIds = /* @__PURE__ */ new Set();
+    let removedCount = 0;
+    let metadataChanged = false;
+    for (const item of existingGalleryMedia) {
+      if (!item.driveFileId) {
+        keptItems.push(item);
+        continue;
+      }
+      const remote = remoteByDriveId.get(item.driveFileId);
+      if (!remote) {
+        removedCount += 1;
+        continue;
+      }
+      seenDriveIds.add(item.driveFileId);
+      const updatedItem = {
+        ...item,
+        filename: remote.filename || item.filename,
+        mimeType: remote.mimeType || item.mimeType,
+        width: remote.width || item.width,
+        height: remote.height || item.height,
+        sizeBytes: remote.sizeBytes || item.sizeBytes,
+        takenAt: remote.takenAt || item.takenAt
+      };
+      if (updatedItem.filename !== item.filename || updatedItem.sizeBytes !== item.sizeBytes || updatedItem.width !== item.width || updatedItem.height !== item.height) {
+        metadataChanged = true;
+      }
+      keptItems.push(updatedItem);
+    }
+    let nextSortOrder = keptItems.length > 0 ? Math.max(...keptItems.map((m) => m.sortOrder)) + 1 : 0;
+    let addedCount = 0;
+    for (const remote of remoteFiles) {
+      if (seenDriveIds.has(remote.driveFileId)) continue;
+      if (maxPhotos !== null && keptItems.length >= maxPhotos) break;
+      const encodedId = encodeURIComponent(remote.driveFileId);
+      keptItems.push({
+        id: `m-${crypto2.randomBytes(5).toString("hex")}`,
+        galleryId,
+        driveFileId: remote.driveFileId,
+        filename: remote.filename,
+        mimeType: remote.mimeType,
+        width: remote.width,
+        height: remote.height,
+        sizeBytes: remote.sizeBytes,
+        collectionId: defaultColId,
+        sortOrder: nextSortOrder,
+        hidden: false,
+        isPhotostrip: remote.height > remote.width * 2.2,
+        takenAt: remote.takenAt,
+        thumbUrl: `/api/workspace/drive-media/${encodedId}/thumb`,
+        previewUrl: `/api/workspace/drive-media/${encodedId}/preview`
+      });
+      seenDriveIds.add(remote.driveFileId);
+      nextSortOrder += 1;
+      addedCount += 1;
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const changed = addedCount > 0 || removedCount > 0 || metadataChanged;
+    if (changed) {
+      this.state.media = this.state.media.filter((m) => m.galleryId !== galleryId);
+      this.state.media.push(...keptItems);
+      const visibleAfter = keptItems.filter((m) => !m.hidden);
+      gallery.photoCount = visibleAfter.length;
+      const hasValidDraftCover = keptItems.some((m) => m.id === gallery.draftConfig.coverMediaId);
+      if (!hasValidDraftCover && visibleAfter[0]) {
+        gallery.draftConfig.coverMediaId = visibleAfter[0].id;
+      }
+      if (gallery.publishedConfig) {
+        const hasValidPubCover = keptItems.some(
+          (m) => m.id === gallery.publishedConfig?.coverMediaId
+        );
+        if (!hasValidPubCover && visibleAfter[0]) {
+          gallery.publishedConfig.coverMediaId = visibleAfter[0].id;
+        }
+      }
+      gallery.updatedAt = now;
+    }
+    if (folderName && folderName.trim()) {
+      gallery.driveFolderName = folderName.trim();
+    }
+    gallery.driveLastSyncedAt = now;
+    this.persistState();
+    return {
+      ok: true,
+      addedCount,
+      removedCount,
+      totalVisible: keptItems.filter((m) => !m.hidden).length,
+      changed,
+      syncedAt: now
+    };
   }
   duplicateGallery(id, owner) {
     const original = this.findGalleryById(id);
@@ -2482,7 +2581,9 @@ var GalleryServerStore = class {
         coverPreviewUrl: coverItem?.previewUrl || "",
         maxZipFiles: this.state.platformSettings.maxZipFiles || 50,
         maxZipMb: this.state.platformSettings.maxZipMb || 250,
-        showPlatformAttribution
+        showPlatformAttribution,
+        autoSyncEnabled: gallery.autoSyncEnabled !== false && Boolean(gallery.driveFolderId && !gallery.isSampleDemo),
+        driveLastSyncedAt: gallery.driveLastSyncedAt
       },
       media: visibleMedia
     };
@@ -2670,8 +2771,8 @@ var DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 var SETUP_STEPS = [
   "Create a dedicated read-only Google Cloud service account in your Google Cloud project and enable Google Drive API v3.",
   "Generate a JSON key for the service account and add GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY to server-side environment secrets.",
-  'Share only the specific client event folders in Google Drive with the service account email as "Viewer" (keep folders private).',
-  "Paste any shared folder URL in Step 2 of the Create Gallery wizard to synchronize photo metadata without re-uploading."
+  'In Google Drive, set your event folder sharing to "Anyone with the link \u2192 Viewer" (or share it with the connector email as Viewer).',
+  "Paste the folder link in Step 2 of the Create Gallery wizard. Published galleries automatically sync newly uploaded photos."
 ];
 function maskEmail(email) {
   const [local, domain] = email.split("@");
@@ -3128,13 +3229,13 @@ var GoogleDriveServiceAccountProvider = class {
     const code = err?.code ?? err?.status;
     const rawMsg = err instanceof Error ? err.message : String(err);
     if (code === 404) {
-      return 'Folder not found or not shared with the PaperGallery service account. Share the folder as "Viewer" and try again.';
+      return 'Folder not found or not accessible yet. Set the Google Drive folder sharing to "Anyone with the link \u2192 Viewer" (or share it with the connector email as Viewer) and try again.';
     }
     if (code === 403) {
       if (rawMsg.toLowerCase().includes("quota") || rawMsg.toLowerCase().includes("rate")) {
         return "Google Drive API quota limit reached temporarily. Please wait a minute and retry synchronization.";
       }
-      return "Permission denied by Google Drive. Verify that the folder is shared with the service account email as Viewer.";
+      return 'Permission denied by Google Drive. Make sure the folder is shared as "Anyone with the link \u2192 Viewer" (or shared with the connector email as Viewer).';
     }
     if (code === 401) {
       return "Google Drive service account authentication failed or expired. Check GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY.";
@@ -3286,7 +3387,60 @@ function createApiApp(options = {}) {
   const store = options.store || galleryStore;
   const drive = options.drive || driveProvider;
   const verifyIdTokenFn = options.verifyIdToken || verifyFirebaseIdToken;
+  const autoSyncCooldownMs = typeof options.autoSyncCooldownMs === "number" && options.autoSyncCooldownMs >= 0 ? options.autoSyncCooldownMs : 3e4;
   const recentSyncedFilesByUser = /* @__PURE__ */ new Map();
+  const lastAutoSyncAttemptByGallery = /* @__PURE__ */ new Map();
+  const inFlightGallerySyncs = /* @__PURE__ */ new Map();
+  async function maybeAutoSyncGallery(galleryId, opts = {}) {
+    const gallery = store.findGalleryById(galleryId);
+    if (!gallery) return null;
+    if (!gallery.driveFolderId || gallery.isSampleDemo) return null;
+    if (!opts.force) {
+      if (gallery.status !== "published") return null;
+      if (gallery.autoSyncEnabled === false) return null;
+      if (isGalleryExpired(gallery.expiresAt)) return null;
+    }
+    if (!drive.getStatus(false).configured) return null;
+    const existingFlight = inFlightGallerySyncs.get(galleryId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+    if (!opts.force && autoSyncCooldownMs > 0) {
+      const nowMs = Date.now();
+      const lastAttempt = lastAutoSyncAttemptByGallery.get(galleryId) || 0;
+      const lastPersisted = Date.parse(gallery.driveLastSyncedAt || "") || 0;
+      const mostRecent = Math.max(lastAttempt, lastPersisted);
+      if (nowMs - mostRecent < autoSyncCooldownMs) {
+        return null;
+      }
+    }
+    lastAutoSyncAttemptByGallery.set(galleryId, Date.now());
+    const task = (async () => {
+      try {
+        const listed = await drive.validateAndListFolder(gallery.driveFolderId);
+        const reconciled = store.syncGalleryMediaFromDrive(
+          gallery.id,
+          listed.files,
+          listed.folderName
+        );
+        if (!reconciled.ok) return null;
+        await store.flushPersistence();
+        return {
+          addedCount: reconciled.addedCount,
+          removedCount: reconciled.removedCount,
+          totalVisible: reconciled.totalVisible,
+          changed: reconciled.changed,
+          syncedAt: reconciled.syncedAt
+        };
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      inFlightGallerySyncs.delete(galleryId);
+    });
+    inFlightGallerySyncs.set(galleryId, task);
+    return task;
+  }
   const app2 = express();
   app2.use(express.json({ limit: "4mb" }));
   app2.use("/api", async (req, _res, next) => {
@@ -3435,6 +3589,10 @@ function createApiApp(options = {}) {
     const passwordSessionHeader = req.headers["x-gallery-session"];
     const rawPasswordToken = typeof passwordSessionHeader === "string" ? passwordSessionHeader : "";
     const hasValidPasswordSession = verifyGallerySessionToken(rawPasswordToken, slug);
+    const canViewContent = Boolean(gallery) && gallery.status === "published" && !isGalleryExpired(gallery.expiresAt) && (gallery.accessMode === "unlisted" || gallery.accessMode === "password" && hasValidPasswordSession || gallery.accessMode === "private" && isAuthorizedForPrivateGallery(user, gallery.ownerId));
+    if (gallery && canViewContent) {
+      await maybeAutoSyncGallery(gallery.id);
+    }
     let directThumbResolver;
     let directPreviewResolver;
     if (gallery && gallery.status === "published" && gallery.accessMode === "unlisted" && !isGalleryExpired(gallery.expiresAt) && gallery.driveFolderId && !gallery.isSampleDemo && drive.getStatus(false).configured) {
@@ -3458,7 +3616,8 @@ function createApiApp(options = {}) {
       resolveDirectThumbUrl: directThumbResolver,
       resolveDirectPreviewUrl: directPreviewResolver
     });
-    if (payload.status === "ready") {
+    const isBackgroundPoll = req.query.poll === "1";
+    if (payload.status === "ready" && !isBackgroundPoll) {
       const isNewSession = req.headers["x-pg-new-session"] === "1";
       store.recordGalleryVisit(slug, isNewSession);
       await store.flushPersistence();
@@ -4044,16 +4203,51 @@ function createApiApp(options = {}) {
   async function handlePublishGallery(req, res) {
     const user = await requireActiveUser(req, res);
     if (!user) return;
-    const result = store.publishGallery(String(req.params.id || ""), user.uid);
+    const galleryId = String(req.params.id || "");
+    const result = store.publishGallery(galleryId, user.uid);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    await maybeAutoSyncGallery(galleryId, { force: true });
     await store.flushPersistence();
-    res.json({ ok: true, gallery: result.gallery });
+    const latest = store.findGalleryById(galleryId);
+    res.json({ ok: true, gallery: latest ? { ...result.gallery, photoCount: latest.photoCount, driveLastSyncedAt: latest.driveLastSyncedAt } : result.gallery });
   }
   app2.post("/api/workspace/galleries/:id/publish", handlePublishGallery);
   app2.post("/api/admin/galleries/:id/publish", handlePublishGallery);
+  async function handleManualGallerySync(req, res) {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const galleryId = String(req.params.id || "");
+    const gallery = store.findGalleryById(galleryId);
+    if (!gallery) {
+      res.status(404).json({ error: "Gallery not found." });
+      return;
+    }
+    if (!store.isGalleryOwner(gallery, user.uid)) {
+      res.status(403).json({ error: "You do not have permission to sync this gallery." });
+      return;
+    }
+    if (!gallery.driveFolderId || gallery.isSampleDemo) {
+      res.status(400).json({ error: "This gallery is not connected to a live Google Drive folder." });
+      return;
+    }
+    if (!drive.getStatus(false).configured) {
+      res.status(503).json({ error: "Google Drive API credentials are not configured on the server." });
+      return;
+    }
+    const synced = await maybeAutoSyncGallery(galleryId, { force: true });
+    if (!synced) {
+      res.status(502).json({
+        error: "Unable to sync with Google Drive right now. Verify the folder is still shared as Viewer."
+      });
+      return;
+    }
+    res.json({ ok: true, ...synced });
+  }
+  app2.post("/api/workspace/galleries/:id/sync", handleManualGallerySync);
+  app2.post("/api/admin/galleries/:id/sync", handleManualGallerySync);
   async function handleDuplicateGallery(req, res) {
     const user = await requireActiveUser(req, res);
     if (!user) return;

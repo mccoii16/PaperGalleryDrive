@@ -18,6 +18,7 @@ import {
   Plus,
   QrCode,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Sliders,
   Smartphone,
@@ -50,6 +51,7 @@ export function GalleryEditorPage() {
     settings,
     updateGallery,
     publishGallery,
+    syncGalleryNow,
     pushToast,
   } = useApp();
 
@@ -83,6 +85,7 @@ export function GalleryEditorPage() {
   const [activeTab, setActiveTab] = useState<InspectorTab>('layout');
   const [autosaveState, setAutosaveState] = useState<'saved' | 'saving' | 'unsaved'>('saved');
   const [publishing, setPublishing] = useState(false);
+  const [syncingDrive, setSyncingDrive] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
@@ -173,6 +176,16 @@ export function GalleryEditorPage() {
       setAutosaveState('saved');
     } finally {
       setPublishing(false);
+    }
+  };
+
+  const handleSyncDriveNow = async () => {
+    if (!gallery || !gallery.driveFolderId || gallery.isSampleDemo) return;
+    setSyncingDrive(true);
+    try {
+      await syncGalleryNow(gallery.id);
+    } finally {
+      setSyncingDrive(false);
     }
   };
 
@@ -427,22 +440,36 @@ export function GalleryEditorPage() {
                 </span>
               </button>
 
-              <form onSubmit={handleAddCollection} className="hidden sm:flex items-center gap-2">
-                <input
-                  type="text"
-                  value={newCollectionName}
-                  onChange={(e) => setNewCollectionName(e.target.value)}
-                  placeholder="New chapter name…"
-                  aria-label="New collection chapter name"
-                  className="px-2.5 py-1 text-xs bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12 w-40"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5"
-                >
-                  <Plus className="w-3 h-3" /> Add Chapter
-                </button>
-              </form>
+              <div className="flex items-center gap-2">
+                {gallery.driveFolderId && !gallery.isSampleDemo && (
+                  <button
+                    type="button"
+                    disabled={syncingDrive}
+                    onClick={() => void handleSyncDriveNow()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${syncingDrive ? 'animate-spin' : ''}`} />
+                    {syncingDrive ? 'Syncing…' : 'Sync Drive'}
+                  </button>
+                )}
+
+                <form onSubmit={handleAddCollection} className="hidden sm:flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newCollectionName}
+                    onChange={(e) => setNewCollectionName(e.target.value)}
+                    placeholder="New chapter name…"
+                    aria-label="New collection chapter name"
+                    className="px-2.5 py-1 text-xs bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12 w-40"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5"
+                  >
+                    <Plus className="w-3 h-3" /> Add Chapter
+                  </button>
+                </form>
+              </div>
             </div>
 
             {bottomPanelOpen && (
@@ -1117,6 +1144,36 @@ export function GalleryEditorPage() {
                       Note: Disabling downloads removes download controls and blocks server download endpoints, though no web app can prevent device screenshots.
                     </p>
                   </div>
+
+                  {gallery.driveFolderId && !gallery.isSampleDemo && (
+                    <div className="pt-4 mt-2 border-t border-[#191919]/10 dark:border-white/10 space-y-2.5">
+                      <p className="font-semibold text-xs">Google Drive Live Auto-Sync</p>
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={gallery.autoSyncEnabled !== false}
+                          onChange={(e) =>
+                            void updateGallery(gallery.id, {
+                              autoSyncEnabled: e.target.checked,
+                            })
+                          }
+                          className="mt-0.5 accent-[#191919]"
+                        />
+                        <span className="leading-relaxed">
+                          Automatically sync new photos uploaded to this Google Drive folder when published
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={syncingDrive}
+                        onClick={() => void handleSyncDriveNow()}
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 border border-[#191919]/20 dark:border-white/20 hover:bg-[#191919]/5 disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${syncingDrive ? 'animate-spin' : ''}`} />
+                        {syncingDrive ? 'Syncing with Google Drive…' : 'Sync New Drive Uploads Now'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

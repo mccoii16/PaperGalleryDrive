@@ -25,7 +25,7 @@ interface TestHarness {
   close: () => Promise<void>;
 }
 
-async function createTestServer(): Promise<TestHarness> {
+async function createTestServer(options: { autoSyncCooldownMs?: number } = {}): Promise<TestHarness> {
   const tmpFile = path.join(
     os.tmpdir(),
     `pg-saas-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
@@ -154,6 +154,7 @@ async function createTestServer(): Promise<TestHarness> {
     store,
     drive: mockDrive,
     verifyIdToken: async (raw) => (raw && tokens[raw] ? tokens[raw] : null),
+    autoSyncCooldownMs: options.autoSyncCooldownMs,
   });
 
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
@@ -357,35 +358,28 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
     );
     assert.equal(bobDriveProxyIdor.res.status, 403);
 
-    // 12. Challenge-Response Drive Verification (when Drive owner email differs from Firebase email)
+    // 12. Viewer-link Drive Connection (NO description token required even when Drive email differs)
     await apiJson(baseUrl, '/api/auth/session', { method: 'POST', token: 'tok-user-c-unmatched' });
-    const claraChallenge = await apiJson(baseUrl, '/api/drive/sync', {
+    const claraSync = await apiJson(baseUrl, '/api/drive/sync', {
       method: 'POST',
       token: 'tok-user-c-unmatched',
       body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByClara1234567890abcd' },
     });
-    assert.equal(claraChallenge.res.status, 403);
-    assert.equal(claraChallenge.json?.code, 'FOLDER_VERIFICATION_REQUIRED');
-    const tokenCode = claraChallenge.json?.verificationToken as string;
-    assert.ok(tokenCode?.startsWith('PG-VERIFY-'));
+    assert.equal(claraSync.res.status, 200);
+    assert.equal(claraSync.json?.ok, true);
+    assert.equal(
+      (claraSync.json?.authorization as { verifiedVia?: string })?.verifiedVia,
+      'viewer_link',
+    );
 
-    // Clara places token in Drive folder description -> Verify succeeds -> Sync succeeds
-    mockFolders['1FolderOwnedByClara1234567890abcd'].description = `Portfolio ${tokenCode}`;
-    const claraVerify = await apiJson(baseUrl, '/api/drive/verify-folder', {
+    // Multi-tenant protection remains active: Bob STILL cannot claim Clara's already-connected folder
+    const bobHijackClara = await apiJson(baseUrl, '/api/drive/sync', {
       method: 'POST',
-      token: 'tok-user-c-unmatched',
+      token: 'tok-user-b',
       body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByClara1234567890abcd' },
     });
-    assert.equal(claraVerify.res.status, 200);
-    assert.equal(claraVerify.json?.verified, true);
-
-    const claraSyncAfter = await apiJson(baseUrl, '/api/drive/sync', {
-      method: 'POST',
-      token: 'tok-user-c-unmatched',
-      body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByClara1234567890abcd' },
-    });
-    assert.equal(claraSyncAfter.res.status, 200);
-    assert.equal(claraSyncAfter.json?.ok, true);
+    assert.equal(bobHijackClara.res.status, 403);
+    assert.equal(bobHijackClara.json?.code, 'FOLDER_OWNED_BY_OTHER');
 
     // 13. User A creates a Private gallery and an Unlisted gallery; User B cannot view/edit/publish/delete them
     const aliceSettings = (userABootstrap.json?.settings || {}) as Parameters<
@@ -563,6 +557,179 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
       (updatePlatform.json?.settings as { earlyAccessBannerText: string }).earlyAccessBannerText,
       'Welcome Early Access Photographers.',
     );
+  } finally {
+    await harness.close();
+  }
+});
+
+test('Published Drive gallery auto-syncs new uploads, preserves state, avoids poll visit inflation, and enforces owner manual sync', async () => {
+  const harness = await createTestServer({ autoSyncCooldownMs: 0 });
+  try {
+    const { baseUrl, mockFolders, store } = harness;
+
+    // Sign in Alice and Bob
+    await apiJson(baseUrl, '/api/auth/session', { method: 'POST', token: 'tok-user-a' });
+    await apiJson(baseUrl, '/api/auth/session', { method: 'POST', token: 'tok-user-b' });
+
+    const bootstrapRes = await apiJson(baseUrl, '/api/workspace/bootstrap', { token: 'tok-user-a' });
+    const aliceSettings = (bootstrapRes.json?.settings || {}) as Parameters<
+      typeof createDefaultDesignConfig
+    >[0];
+
+    // Connect Alice's Drive folder
+    const syncRes = await apiJson(baseUrl, '/api/drive/sync', {
+      method: 'POST',
+      token: 'tok-user-a',
+      body: { folderUrl: 'https://drive.google.com/drive/folders/1FolderOwnedByAlice1234567890abcd' },
+    });
+    assert.equal(syncRes.res.status, 200);
+
+    // Create a draft gallery with 1 photo and autoSyncEnabled: true
+    const createRes = await apiJson(baseUrl, '/api/workspace/galleries', {
+      method: 'POST',
+      token: 'tok-user-a',
+      body: {
+        gallery: {
+          slug: 'alice-live-event',
+          eventName: 'Alice Live Event',
+          clientName: 'Live Client',
+          eventDate: '2026-12-22',
+          category: 'Wedding',
+          description: 'Live auto-syncing event gallery',
+          status: 'draft',
+          accessMode: 'unlisted',
+          hasPassword: false,
+          allowIndividualDownload: true,
+          allowBulkDownload: true,
+          expiresAt: new Date(Date.now() + 86400000 * 30).toISOString(),
+          photoCount: 1,
+          driveFolderId: '1FolderOwnedByAlice1234567890abcd',
+          driveFolderName: 'Alice Wedding Folder',
+          driveLastSyncedAt: new Date(Date.now() - 120_000).toISOString(),
+          autoSyncEnabled: true,
+          isSampleDemo: false,
+          draftConfig: createDefaultDesignConfig(aliceSettings, 'm-live-1'),
+          publishedConfig: null,
+          hasUnpublishedChanges: true,
+        },
+        collections: [],
+        media: [
+          {
+            id: 'm-live-1',
+            galleryId: 'pending',
+            driveFileId: 'driveFileAlice00001',
+            filename: 'ALICE_001.jpg',
+            mimeType: 'image/jpeg',
+            width: 1600,
+            height: 1200,
+            sizeBytes: 1_500_000,
+            collectionId: '',
+            sortOrder: 0,
+            hidden: false,
+            isPhotostrip: false,
+            takenAt: new Date().toISOString(),
+            thumbUrl: '',
+            previewUrl: '',
+          },
+        ],
+      },
+    });
+    assert.equal(createRes.res.status, 201);
+    const galleryId = (createRes.json?.gallery as { id: string }).id;
+    const initialMediaId = (createRes.json?.media as Array<{ id: string }>)[0].id;
+    assert.ok(initialMediaId);
+
+    // Upload photo #2 to Drive BEFORE publishing -> Publish triggers a fresh sync automatically
+    mockFolders['1FolderOwnedByAlice1234567890abcd'].files.push({
+      id: 'driveFileAlice00002',
+      filename: 'ALICE_002.jpg',
+    });
+
+    const pubRes = await apiJson(baseUrl, `/api/workspace/galleries/${encodeURIComponent(galleryId)}/publish`, {
+      method: 'POST',
+      token: 'tok-user-a',
+    });
+    assert.equal(pubRes.res.status, 200);
+    assert.equal((pubRes.json?.gallery as { photoCount: number }).photoCount, 2);
+
+    // Public visitor loads gallery (counts 1 visit) and sees both photos with original media ID preserved
+    const firstVisit = await apiJson(baseUrl, '/api/public/galleries/alice-live-event');
+    assert.equal(firstVisit.res.status, 200);
+    assert.equal(firstVisit.json?.status, 'ready');
+    const firstMedia = firstVisit.json?.media as Array<{ id: string; filename: string }>;
+    assert.equal(firstMedia.length, 2);
+    assert.equal(firstMedia[0].id, initialMediaId);
+    assert.equal(firstMedia[1].filename, 'ALICE_002.jpg');
+    assert.equal(store.findGalleryById(galleryId)?.visitsCount, 1);
+
+    // Photographer uploads photo #3 to Google Drive while gallery is live
+    mockFolders['1FolderOwnedByAlice1234567890abcd'].files.push({
+      id: 'driveFileAlice00003',
+      filename: 'ALICE_003.jpg',
+    });
+
+    // Background silent poll (?poll=1) auto-syncs photo #3 WITHOUT inflating visitsCount
+    const pollRes = await apiJson(baseUrl, '/api/public/galleries/alice-live-event?poll=1');
+    assert.equal(pollRes.res.status, 200);
+    const pollMedia = pollRes.json?.media as Array<{ id: string; filename: string }>;
+    assert.equal(pollMedia.length, 3);
+    assert.equal(pollMedia[2].filename, 'ALICE_003.jpg');
+    assert.equal(store.findGalleryById(galleryId)?.visitsCount, 1, 'Background poll must not inflate visitsCount');
+
+    // Photographer deletes photo #1 from Drive -> auto-sync removes it and repairs cover photo
+    mockFolders['1FolderOwnedByAlice1234567890abcd'].files = mockFolders[
+      '1FolderOwnedByAlice1234567890abcd'
+    ].files.filter((f) => f.id !== 'driveFileAlice00001');
+
+    const afterDeleteRes = await apiJson(baseUrl, '/api/public/galleries/alice-live-event?poll=1');
+    assert.equal(afterDeleteRes.res.status, 200);
+    const afterDeleteMedia = afterDeleteRes.json?.media as Array<{ id: string; filename: string }>;
+    assert.equal(afterDeleteMedia.length, 2);
+    assert.deepEqual(
+      afterDeleteMedia.map((m) => m.filename),
+      ['ALICE_002.jpg', 'ALICE_003.jpg'],
+    );
+    const repairedCoverId = (
+      afterDeleteRes.json?.gallery as { config: { coverMediaId: string } }
+    )?.config?.coverMediaId;
+    assert.equal(repairedCoverId, afterDeleteMedia[0].id);
+
+    // Disable autoSyncEnabled -> adding photo #4 is NOT auto-synced on public GET
+    const disableRes = await apiJson(baseUrl, `/api/workspace/galleries/${encodeURIComponent(galleryId)}`, {
+      method: 'PATCH',
+      token: 'tok-user-a',
+      body: { autoSyncEnabled: false },
+    });
+    assert.equal(disableRes.res.status, 200);
+
+    mockFolders['1FolderOwnedByAlice1234567890abcd'].files.push({
+      id: 'driveFileAlice00004',
+      filename: 'ALICE_004.jpg',
+    });
+
+    const pausedRes = await apiJson(baseUrl, '/api/public/galleries/alice-live-event?poll=1');
+    assert.equal((pausedRes.json?.media as unknown[]).length, 2);
+
+    // Non-owner Bob cannot trigger manual sync on Alice's gallery (403)
+    const bobManualSync = await apiJson(
+      baseUrl,
+      `/api/workspace/galleries/${encodeURIComponent(galleryId)}/sync`,
+      { method: 'POST', token: 'tok-user-b' },
+    );
+    assert.equal(bobManualSync.res.status, 403);
+
+    // Owner Alice triggers manual sync -> photo #4 is imported cleanly
+    const aliceManualSync = await apiJson(
+      baseUrl,
+      `/api/workspace/galleries/${encodeURIComponent(galleryId)}/sync`,
+      { method: 'POST', token: 'tok-user-a' },
+    );
+    assert.equal(aliceManualSync.res.status, 200);
+    assert.equal(aliceManualSync.json?.addedCount, 1);
+    assert.equal(aliceManualSync.json?.totalVisible, 3);
+
+    const afterManualRes = await apiJson(baseUrl, '/api/public/galleries/alice-live-event?poll=1');
+    assert.equal((afterManualRes.json?.media as unknown[]).length, 3);
   } finally {
     await harness.close();
   }

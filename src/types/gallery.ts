@@ -86,7 +86,7 @@ export interface DriveFolderAuthorization {
   folderName: string;
   status: 'pending' | 'verified';
   verificationToken: string;
-  verifiedVia?: 'drive_owner_email' | 'folder_token' | 'legacy_migration';
+  verifiedVia?: 'viewer_link' | 'drive_owner_email' | 'folder_token' | 'legacy_migration';
   createdAt: string;
   verifiedAt: string | null;
 }
@@ -249,6 +249,7 @@ export interface GalleryRecord {
   driveFolderId: string;
   driveFolderName: string;
   driveLastSyncedAt: string;
+  autoSyncEnabled?: boolean;
   isSampleDemo: boolean;
   draftConfig: GalleryDesignConfig;
   publishedConfig: GalleryDesignConfig | null;
@@ -357,6 +358,8 @@ export interface PublicGalleryResponse {
     maxZipFiles: number;
     maxZipMb: number;
     showPlatformAttribution: boolean;
+    autoSyncEnabled?: boolean;
+    driveLastSyncedAt?: string;
   };
   media?: PublicGalleryMediaItem[];
   lockedPreview?: {

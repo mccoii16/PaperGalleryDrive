@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -19,6 +19,13 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import {
+  useHeroParallaxVars,
+  useIsCompactViewport,
+  usePrefersReducedMotion,
+  useRevealOnce,
+} from '../hooks/useMotion';
+import { computeStaggerDelayMs } from '../utils/motionUtils';
 import heroEditorialImg from '../assets/images/homepage_hero_editorial_1796365497884.jpg';
 import memoriesStillLifeImg from '../assets/images/homepage_memories_stilllife_1796365498570.jpg';
 import weddingHeroImg from '../assets/images/wedding_cebu_hero_1796299494343.jpg';
@@ -176,12 +183,20 @@ export function HomePage() {
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | null>(null);
 
+  const heroRef = useRef<HTMLElement | null>(null);
+  const workflowRef = useRef<HTMLElement | null>(null);
+
+  const reducedMotion = usePrefersReducedMotion();
+  const isCompactViewport = useIsCompactViewport();
+  useHeroParallaxVars(heroRef, reducedMotion, isCompactViewport);
+  const workflowVisible = useRevealOnce(workflowRef, reducedMotion);
+
   useEffect(() => {
     document.title = `${publicSiteInfo.appName || 'PaperGallery'} — Beautiful Galleries from Google Drive`;
   }, [publicSiteInfo.appName]);
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 24);
+    const onScroll = () => setScrolled(window.scrollY > 18);
     onScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
@@ -201,64 +216,85 @@ export function HomePage() {
 
   const currentShowcase = STYLE_SHOWCASES[activeStyle];
 
+  const heroRevealStyle = (stepIdx: number): React.CSSProperties | undefined => {
+    if (reducedMotion) return undefined;
+    const delay = computeStaggerDelayMs(stepIdx, {
+      stepMs: 60,
+      durationMs: 280,
+      maxSequenceMs: 460,
+      reducedMotion,
+    });
+    return { animationDelay: `${delay}ms` };
+  };
+
+  const heroRevealClass = reducedMotion ? '' : 'pg-hero-reveal';
+
   return (
-    <div className="min-h-screen bg-[#F7F6F2] text-[#171717] selection:bg-[#D9B7C0]/45 selection:text-[#171717]">
-      {/* Sticky Architectural Navigation */}
+    <div className="min-h-screen bg-[#F3ECDF] text-[#142D2B] selection:bg-[#195451] selection:text-[#FFFAF6] overflow-x-clip">
+      {/* Top Navigation — 30% Deep Teal Structural Band */}
       <header
-        className={`sticky top-0 z-40 transition-colors duration-300 ${
-          scrolled
-            ? 'bg-[#F7F6F2]/95 backdrop-blur-md border-b border-[#E4E0DA]'
-            : 'bg-[#F7F6F2] border-b border-transparent'
+        className={`sticky top-0 z-40 transition-shadow duration-200 bg-[#195451] text-[#FFFAF6] border-b border-[#FFFAF6]/14 ${
+          scrolled ? 'shadow-md shadow-[#142D2B]/15' : ''
         }`}
       >
-        <div className="max-w-[1360px] mx-auto px-6 sm:px-10 h-20 flex items-center justify-between gap-6">
-          {/* Brand Wordmark */}
-          <Link to="/" className="group flex flex-col shrink-0">
-            <span className="font-editorial text-[26px] leading-none tracking-[-0.02em] text-[#171717]">
-              {appName}
-            </span>
-            <span className="mt-1 text-[10px] uppercase tracking-[0.22em] text-[#6A625A] group-hover:text-[#171717] transition-colors">
-              Drive-Powered Galleries
-            </span>
+        <div className="max-w-[1280px] mx-auto px-5 sm:px-10 h-16 sm:h-[72px] flex items-center justify-between gap-8">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <Link
+            to="/"
+            className="font-editorial text-[26px] leading-none tracking-[-0.015em] text-[#FFFAF6] whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
+          >
+            {appName}
           </Link>
 
-          {/* Center Navigation */}
+          {/* Zone 2: Clean Single-Line Navigation Links */}
           <nav
             aria-label="Primary"
-            className="hidden md:flex items-center gap-8 text-[13px] tracking-[0.02em] text-[#4E4842]"
+            className="hidden md:flex items-center gap-7 text-[14px] font-medium text-[#FFFAF6]/85"
           >
-            <a href="#features" className="hover:text-[#171717] transition-colors">
-              Features
-            </a>
-            <a href="#how-it-works" className="hover:text-[#171717] transition-colors">
+            <a
+              href="#how-it-works"
+              className="hover:text-[#FFFAF6] underline-offset-4 hover:underline transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
+            >
               How It Works
             </a>
-            <a href="#styles" className="hover:text-[#171717] transition-colors">
+            <a
+              href="#styles"
+              className="hover:text-[#FFFAF6] underline-offset-4 hover:underline transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
+            >
               Gallery Styles
             </a>
-            <a href="#faq" className="hover:text-[#171717] transition-colors">
+            <a
+              href="#features"
+              className="hover:text-[#FFFAF6] underline-offset-4 hover:underline transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
+            >
+              Features
+            </a>
+            <a
+              href="#faq"
+              className="hover:text-[#FFFAF6] underline-offset-4 hover:underline transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
+            >
               FAQ
             </a>
           </nav>
 
-          {/* Right Auth / Workspace Actions */}
+          {/* Zone 3: Right Auth / Primary Action */}
           <div className="hidden md:flex items-center gap-4 shrink-0">
             {!authReady ? (
-              <div className="h-9 w-36 bg-[#E4E0DA]/60 rounded-[4px]" aria-hidden="true" />
+              <div className="h-9 w-36 bg-[#FFFAF6]/15 rounded-full" aria-hidden="true" />
             ) : currentUser ? (
               <>
                 {isSuperAdmin && (
                   <Link
                     to="/super-admin"
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[12px] font-medium border border-[#B5A89B] text-[#171717] rounded-[4px] hover:border-[#171717] transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium border border-[#FFFAF6]/30 text-[#FFFAF6] rounded-full hover:bg-[#FFFAF6]/10 transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
                   >
-                    <Shield className="w-3.5 h-3.5 text-[#7A3E48]" />
+                    <Shield className="w-3.5 h-3.5" />
                     Super Admin
                   </Link>
                 )}
                 <Link
                   to="/dashboard"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
+                  className="inline-flex items-center gap-2 px-5 py-2 text-[13px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full hover:bg-[#9E3929] transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
                 >
                   <LayoutDashboard className="w-3.5 h-3.5" />
                   Dashboard
@@ -267,15 +303,15 @@ export function HomePage() {
                   <button
                     type="button"
                     onClick={() => setAccountMenuOpen((o) => !o)}
-                    className="inline-flex items-center gap-2 px-3 py-2 text-[13px] text-[#4E4842] hover:text-[#171717] border border-[#E4E0DA] rounded-[4px] bg-white/60 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-2 px-3 py-2 text-[13px] text-[#FFFAF6]/90 hover:text-[#FFFAF6] border border-[#FFFAF6]/25 rounded-full hover:bg-[#FFFAF6]/10 transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
                     aria-expanded={accountMenuOpen}
                     aria-haspopup="menu"
                   >
                     <User className="w-3.5 h-3.5" />
-                    <span className="max-w-[120px] truncate">
+                    <span className="max-w-[110px] truncate">
                       {userProfile?.fullName || currentUser.displayName || 'Account'}
                     </span>
-                    <ChevronDown className="w-3.5 h-3.5 opacity-60" />
+                    <ChevronDown className="w-3.5 h-3.5 opacity-75" />
                   </button>
                   {accountMenuOpen && (
                     <>
@@ -285,37 +321,37 @@ export function HomePage() {
                       />
                       <div
                         role="menu"
-                        className="absolute right-0 mt-2 w-56 bg-[#F7F6F2] border border-[#E4E0DA] rounded-[4px] shadow-lg py-1.5 z-20"
+                        className="absolute right-0 mt-2 w-56 bg-[#FAF6EE] text-[#142D2B] border border-[#142D2B]/14 rounded-xl shadow-lg py-1.5 z-20"
                       >
-                        <div className="px-4 py-2.5 border-b border-[#E4E0DA]">
-                          <p className="text-[12px] font-medium text-[#171717] truncate">
+                        <div className="px-4 py-2.5 border-b border-[#142D2B]/12">
+                          <p className="text-[13px] font-medium text-[#142D2B] truncate">
                             {userProfile?.fullName || currentUser.displayName || 'Creator Account'}
                           </p>
-                          <p className="text-[11px] text-[#6A625A] truncate mt-0.5">
+                          <p className="text-[12px] text-[#3B5754] truncate mt-0.5">
                             {currentUser.email}
                           </p>
                         </div>
                         <Link
                           to="/dashboard"
                           onClick={() => setAccountMenuOpen(false)}
-                          className="flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-[#171717] hover:bg-[#EFECE6]"
+                          className="flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-[#142D2B] hover:bg-[#F3ECDF] transition-colors duration-150"
                         >
-                          <LayoutDashboard className="w-3.5 h-3.5 text-[#6A625A]" />
+                          <LayoutDashboard className="w-3.5 h-3.5 text-[#195451]" />
                           Studio Dashboard
                         </Link>
                         <Link
                           to="/account"
                           onClick={() => setAccountMenuOpen(false)}
-                          className="flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-[#171717] hover:bg-[#EFECE6]"
+                          className="flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-[#142D2B] hover:bg-[#F3ECDF] transition-colors duration-150"
                         >
-                          <User className="w-3.5 h-3.5 text-[#6A625A]" />
+                          <User className="w-3.5 h-3.5 text-[#195451]" />
                           Account Settings
                         </Link>
-                        <div className="border-t border-[#E4E0DA] mt-1 pt-1">
+                        <div className="border-t border-[#142D2B]/12 mt-1 pt-1">
                           <button
                             type="button"
                             onClick={handleSignOut}
-                            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-[#7A3E48] hover:bg-[#EFECE6] cursor-pointer text-left"
+                            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-[#9E3929] hover:bg-[#F3ECDF] transition-colors duration-150 cursor-pointer text-left"
                           >
                             <LogOut className="w-3.5 h-3.5" />
                             Sign Out
@@ -330,15 +366,15 @@ export function HomePage() {
               <>
                 <Link
                   to="/login"
-                  className="text-[13px] font-medium text-[#4E4842] hover:text-[#171717] transition-colors px-2 py-2"
+                  className="text-[14px] font-medium text-[#FFFAF6]/90 hover:text-[#FFFAF6] transition-colors duration-150 px-2 py-1.5 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
                 >
                   Sign In
                 </Link>
                 <Link
                   to="/register"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-[13px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full hover:bg-[#9E3929] transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
                 >
-                  Get Started Free
+                  Start Free
                 </Link>
               </>
             )}
@@ -348,7 +384,7 @@ export function HomePage() {
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="md:hidden inline-flex items-center justify-center w-11 h-11 border border-[#E4E0DA] rounded-[4px] text-[#171717] cursor-pointer"
+            className="md:hidden inline-flex items-center justify-center w-11 h-11 rounded-full border border-[#FFFAF6]/25 text-[#FFFAF6] hover:bg-[#FFFAF6]/10 transition-colors duration-150 cursor-pointer focus-visible:outline-[#FFFAF6]"
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={mobileMenuOpen}
           >
@@ -358,33 +394,33 @@ export function HomePage() {
 
         {/* Mobile Drawer */}
         {mobileMenuOpen && (
-          <div className="md:hidden border-t border-[#E4E0DA] bg-[#F7F6F2] px-6 py-6 space-y-5">
-            <nav className="flex flex-col space-y-3 text-[15px] text-[#171717]">
-              <a
-                href="#features"
-                onClick={() => setMobileMenuOpen(false)}
-                className="py-1.5 border-b border-[#E4E0DA]/70"
-              >
-                Features
-              </a>
+          <div className="md:hidden border-t border-[#FFFAF6]/15 bg-[#195451] text-[#FFFAF6] px-6 py-6 space-y-5">
+            <nav className="flex flex-col space-y-3 text-[15px]">
               <a
                 href="#how-it-works"
                 onClick={() => setMobileMenuOpen(false)}
-                className="py-1.5 border-b border-[#E4E0DA]/70"
+                className="py-2 border-b border-[#FFFAF6]/12"
               >
                 How It Works
               </a>
               <a
                 href="#styles"
                 onClick={() => setMobileMenuOpen(false)}
-                className="py-1.5 border-b border-[#E4E0DA]/70"
+                className="py-2 border-b border-[#FFFAF6]/12"
               >
                 Gallery Styles
               </a>
               <a
+                href="#features"
+                onClick={() => setMobileMenuOpen(false)}
+                className="py-2 border-b border-[#FFFAF6]/12"
+              >
+                Features
+              </a>
+              <a
                 href="#faq"
                 onClick={() => setMobileMenuOpen(false)}
-                className="py-1.5 border-b border-[#E4E0DA]/70"
+                className="py-2 border-b border-[#FFFAF6]/12"
               >
                 FAQ
               </a>
@@ -396,7 +432,7 @@ export function HomePage() {
                   <Link
                     to="/dashboard"
                     onClick={() => setMobileMenuOpen(false)}
-                    className="w-full text-center px-5 py-3 text-[14px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px]"
+                    className="w-full text-center px-5 py-3 text-[14px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full"
                   >
                     Open Dashboard
                   </Link>
@@ -404,7 +440,7 @@ export function HomePage() {
                     <Link
                       to="/super-admin"
                       onClick={() => setMobileMenuOpen(false)}
-                      className="w-full text-center px-5 py-3 text-[14px] font-medium border border-[#171717] text-[#171717] rounded-[4px]"
+                      className="w-full text-center px-5 py-3 text-[14px] font-medium border border-[#FFFAF6]/35 text-[#FFFAF6] rounded-full"
                     >
                       Super Admin Console
                     </Link>
@@ -413,14 +449,14 @@ export function HomePage() {
                     <Link
                       to="/account"
                       onClick={() => setMobileMenuOpen(false)}
-                      className="text-[13px] text-[#4E4842] underline underline-offset-4"
+                      className="text-[13px] text-[#E3DDD3] underline underline-offset-4"
                     >
                       Account Settings
                     </Link>
                     <button
                       type="button"
                       onClick={handleSignOut}
-                      className="text-[13px] text-[#7A3E48] font-medium cursor-pointer"
+                      className="text-[13px] text-[#FFFAF6] font-medium cursor-pointer"
                     >
                       Sign Out
                     </button>
@@ -431,14 +467,14 @@ export function HomePage() {
                   <Link
                     to="/register"
                     onClick={() => setMobileMenuOpen(false)}
-                    className="w-full text-center px-5 py-3 text-[14px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px]"
+                    className="w-full text-center px-5 py-3 text-[14px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full"
                   >
-                    Start Creating for Free
+                    Create your first gallery
                   </Link>
                   <Link
                     to="/login"
                     onClick={() => setMobileMenuOpen(false)}
-                    className="w-full text-center px-4 py-2.5 text-[13px] font-medium border border-[#E4E0DA] text-[#171717] rounded-[4px]"
+                    className="w-full text-center px-4 py-2.5 text-[14px] font-medium border border-[#FFFAF6]/30 text-[#FFFAF6] rounded-full"
                   >
                     Sign In
                   </Link>
@@ -450,156 +486,319 @@ export function HomePage() {
       </header>
 
       <main>
-        {/* Hero Section — Editorial Split SaaS Composition */}
-        <section className="max-w-[1360px] mx-auto px-6 sm:px-10 pt-8 pb-20 lg:pt-12 lg:pb-28">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-14 items-center">
-            <div className="lg:col-span-6 flex flex-col justify-center">
-              <p className="text-[11px] font-medium uppercase tracking-[0.26em] text-[#6A625A] mb-6">
-                GOOGLE DRIVE PHOTOGRAPHY GALLERIES
+        {/* Centered Hero Section with Faint Orbit Pattern & Layered Gallery Preview */}
+        <section
+          ref={heroRef}
+          data-testid="homepage-hero"
+          className="relative bg-[#F3ECDF] pt-14 pb-20 sm:pt-20 sm:pb-28 overflow-hidden"
+        >
+          {/* Faint Concentric Orbit Pattern (subtle scroll parallax, capped at 24px) */}
+          <div
+            aria-hidden="true"
+            data-testid="hero-orbit"
+            className="pointer-events-none absolute inset-x-0 -top-24 flex justify-center select-none will-change-transform"
+            style={{ transform: 'translate3d(0, var(--pg-orbit-y, 0px), 0)' }}
+          >
+            <svg
+              viewBox="0 0 1120 760"
+              fill="none"
+              className="w-[980px] sm:w-[1160px] max-w-none h-auto text-[#195451]"
+            >
+              <circle cx="560" cy="360" r="190" stroke="currentColor" strokeOpacity="0.09" strokeWidth="1" />
+              <circle
+                cx="560"
+                cy="360"
+                r="295"
+                stroke="currentColor"
+                strokeOpacity="0.08"
+                strokeWidth="1"
+                strokeDasharray="4 8"
+              />
+              <circle cx="560" cy="360" r="410" stroke="currentColor" strokeOpacity="0.065" strokeWidth="1" />
+              <circle cx="560" cy="360" r="520" stroke="currentColor" strokeOpacity="0.045" strokeWidth="1" />
+              <ellipse
+                cx="560"
+                cy="360"
+                rx="485"
+                ry="190"
+                transform="rotate(-11 560 360)"
+                stroke="currentColor"
+                strokeOpacity="0.06"
+                strokeWidth="1"
+              />
+              <circle cx="290" cy="240" r="3" fill="#B84634" fillOpacity="0.32" />
+              <circle cx="855" cy="282" r="3.5" fill="#195451" fillOpacity="0.22" />
+              <circle cx="784" cy="512" r="2.5" fill="#B84634" fillOpacity="0.26" />
+            </svg>
+          </div>
+
+          <div className="relative z-10 max-w-[1200px] mx-auto px-5 sm:px-10">
+            {/* Centered Hero Copy — Staggered 60ms Fade + 10px Rise (< 500ms total) */}
+            <div className="max-w-[760px] mx-auto text-center">
+              <p
+                style={heroRevealStyle(0)}
+                className={`${heroRevealClass} text-[13px] font-medium tracking-[0.04em] text-[#195451] mb-5`}
+              >
+                Google Drive photography galleries
               </p>
 
-              <h1 className="font-editorial text-[50px] sm:text-[64px] xl:text-[74px] font-normal leading-[0.98] tracking-[-0.025em] text-[#171717]">
-                Beautiful galleries.
-                <br />
-                <span className="italic font-normal">Effortless</span> delivery.
+              <h1
+                style={heroRevealStyle(1)}
+                className={`${heroRevealClass} font-sans-display text-[40px] sm:text-[58px] lg:text-[66px] font-semibold leading-[1.06] tracking-[-0.03em] text-[#142D2B]`}
+              >
+                Deliver every story with{' '}
+                <span className="font-serif-accent text-[46px] sm:text-[66px] lg:text-[74px] leading-[0.98] text-[#195451] font-normal">
+                  effortless
+                </span>{' '}
+                editorial grace.
               </h1>
 
-              <p className="mt-7 text-[15px] sm:text-[16px] leading-[1.75] text-[#4E4842] max-w-[510px]">
-                Turn any Google Drive folder into a refined, branded client gallery in minutes.
-                Built for photographers, wedding studios, and photobooth teams—with instant QR
-                sharing, original-resolution downloads, and zero file re-uploading.
+              <p
+                style={heroRevealStyle(2)}
+                className={`${heroRevealClass} mt-6 text-[16px] sm:text-[18px] leading-[1.65] text-[#3B5754] max-w-[580px] mx-auto`}
+              >
+                Turn any Google Drive folder into a quiet, branded client gallery in minutes.
+                Built for photographers, wedding studios, and photobooth teams—with live auto-sync,
+                instant QR cards, and original-resolution downloads.
               </p>
 
-              <div className="mt-10 flex flex-wrap items-center gap-4">
+              <div
+                style={heroRevealStyle(3)}
+                className={`${heroRevealClass} mt-9 flex flex-wrap items-center justify-center gap-3.5`}
+              >
                 <Link
                   to={currentUser ? '/dashboard' : '/register'}
-                  className="inline-flex items-center gap-2.5 px-7 py-3.5 text-[13px] font-medium tracking-[0.03em] bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
+                  className="inline-flex items-center gap-2.5 px-7 py-3.5 text-[15px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full hover:bg-[#9E3929] shadow-sm transition-colors duration-200 whitespace-nowrap"
                 >
-                  {currentUser ? 'Open Your Dashboard' : 'Start Creating for Free'}
+                  {currentUser ? 'Open your dashboard' : 'Create your first gallery'}
                   <ArrowRight className="w-4 h-4" />
                 </Link>
 
                 <Link
                   to="/g/cebu-garden-wedding"
-                  className="inline-flex items-center gap-2 px-6 py-3.5 text-[13px] font-medium tracking-[0.03em] border border-[#B5A89B] text-[#171717] rounded-[4px] hover:border-[#171717] transition-colors"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 text-[15px] font-medium border border-[#195451]/30 bg-[#FAF6EE]/80 text-[#142D2B] rounded-full hover:border-[#195451] hover:bg-[#FAF6EE] transition-colors duration-200 whitespace-nowrap"
                 >
-                  View Sample Gallery
+                  View sample gallery
                 </Link>
               </div>
 
-              <div className="mt-12 pt-6 border-t border-[#E4E0DA] max-w-[510px]">
-                <p className="text-[12px] tracking-[0.02em] text-[#6A625A] flex items-center gap-2.5">
-                  <span className="inline-block w-5 h-[1px] bg-[#D9B7C0] shrink-0" aria-hidden="true" />
-                  {earlyAccessBanner}
-                </p>
-              </div>
+              <p className="mt-6 text-[13px] text-[#3B5754]">{earlyAccessBanner}</p>
             </div>
 
-            {/* Right Photographic Plate */}
-            <div className="lg:col-span-6">
-              <div className="relative lg:pl-6">
-                <figure className="relative bg-[#EFECE6] p-3 sm:p-4 border border-[#E4E0DA] rounded-[4px]">
-                  <div className="overflow-hidden aspect-[4/5] sm:aspect-[4/4.6] lg:aspect-[4/4.7] max-h-[640px] w-full bg-[#E4E0DA]">
+            {/* Layered Gallery Preview — Main Frame Steady, Flanking Cards Drift Subtly */}
+            <div className="relative mt-14 sm:mt-16 max-w-[1160px] mx-auto">
+              {/* Left Floating Accent Card (Desktop parallax, simplified/hidden below xl so it never overlaps text) */}
+              <aside
+                aria-hidden="true"
+                data-testid="hero-floating-left"
+                className="hidden xl:block absolute left-0 top-16 z-20 w-[184px] bg-[#FAF6EE] border border-[#142D2B]/14 rounded-xl p-2.5 shadow-md shadow-[#142D2B]/8 will-change-transform"
+                style={{ transform: 'translate3d(0, var(--pg-card-left-y, 0px), 0)' }}
+              >
+                <div className="aspect-[4/5] w-full overflow-hidden rounded-lg bg-[#E8DFCE]">
+                  <img
+                    src={weddingFloralImg}
+                    alt="Fine-art floral centerpiece detail"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="mt-2.5 px-1 flex items-center justify-between text-[11px] text-[#3B5754]">
+                  <span className="font-medium text-[#142D2B]">Auto-sync</span>
+                  <span>Drive Viewer</span>
+                </div>
+              </aside>
+
+              {/* Right Floating Accent Card (Desktop parallax at contrasting speed) */}
+              <aside
+                aria-hidden="true"
+                data-testid="hero-floating-right"
+                className="hidden xl:block absolute right-0 bottom-10 z-20 w-[190px] bg-[#195451] text-[#FFFAF6] border border-[#FFFAF6]/15 rounded-xl p-2.5 shadow-md shadow-[#142D2B]/14 will-change-transform"
+                style={{ transform: 'translate3d(0, var(--pg-card-right-y, 0px), 0)' }}
+              >
+                <div className="aspect-[4/3] w-full overflow-hidden rounded-lg bg-[#13413E]">
+                  <img
+                    src={debutPortraitImg}
+                    alt="Evening portrait preview"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="mt-2.5 px-1 space-y-0.5">
+                  <p className="text-[12px] font-medium text-[#FFFAF6]">Instant QR &amp; link</p>
+                  <p className="text-[11px] text-[#E3DDD3]">Original files · No app</p>
+                </div>
+              </aside>
+
+              {/* Steady Main Layered Gallery Preview */}
+              <div
+                data-testid="hero-main-preview"
+                className="relative z-10 mx-auto max-w-[790px] bg-[#FAF6EE] border border-[#142D2B]/14 rounded-2xl shadow-lg shadow-[#142D2B]/8 overflow-hidden"
+              >
+                {/* Mini Client Gallery Top Bar */}
+                <div className="bg-[#195451] text-[#FFFAF6] px-5 py-3 flex items-center justify-between gap-4 border-b border-[#FFFAF6]/12">
+                  <span className="font-editorial text-[18px] tracking-tight text-[#FFFAF6]">
+                    Paper Dreams Studio
+                  </span>
+                  <div className="flex items-center gap-4 text-[12px] text-[#E3DDD3]">
+                    <span className="hidden sm:inline">Favorites (6)</span>
+                    <span>Share</span>
+                  </div>
+                </div>
+
+                {/* Mini Split Cover Inside Preview */}
+                <div className="grid grid-cols-1 md:grid-cols-12 items-stretch border-b border-[#142D2B]/10">
+                  <div className="md:col-span-5 p-6 sm:p-8 flex flex-col justify-center bg-[#F3ECDF]">
+                    <p className="text-[12px] text-[#3B5754]">November 18, 2026 · Mactan, Cebu</p>
+                    <p className="mt-2 font-editorial italic text-[30px] sm:text-[34px] leading-[1.05] text-[#142D2B]">
+                      Isabella &amp; Mateo
+                    </p>
+                    <p className="mt-2.5 text-[13px] leading-relaxed text-[#3B5754]">
+                      Garden ceremony and candlelit reception, synced directly from Google Drive.
+                    </p>
+                    <div className="mt-5 flex items-center gap-3">
+                      <Link
+                        to="/g/cebu-garden-wedding"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-[12px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full hover:bg-[#9E3929] transition-colors duration-200 whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download collection
+                      </Link>
+                    </div>
+                  </div>
+                  <div className="md:col-span-7 min-h-[220px] sm:min-h-[280px] bg-[#E8DFCE] overflow-hidden">
                     <img
                       src={heroEditorialImg}
-                      alt="Editorial couple portrait displayed in a warm sunlight courtyard"
-                      className="w-full h-full object-cover object-center transition-transform duration-700 hover:scale-[1.015]"
+                      alt="Editorial couple portrait displayed inside the PaperGallery split cover"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-center"
                     />
                   </div>
-                  <figcaption className="mt-3.5 flex items-center justify-between text-[10px] uppercase tracking-[0.22em] text-[#6A625A]">
-                    <span>Synced directly from Google Drive</span>
-                    <span className="text-[#9A8E82]">Original Resolution</span>
-                  </figcaption>
-                </figure>
-              </div>
-            </div>
-          </div>
-        </section>
+                </div>
 
-        {/* Section 1 — Built for Photographers & Event Studios (Features) */}
-        <section id="features" className="border-t border-[#E4E0DA] bg-[#F7F6F2] py-24 lg:py-32">
-          <div className="max-w-[1360px] mx-auto px-6 sm:px-10">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-16">
-              <div className="max-w-xl">
-                <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-4">
-                  STUDIO-GRADE PLATFORM
-                </p>
-                <h2 className="font-editorial text-[38px] sm:text-[48px] font-normal leading-[1.08] tracking-[-0.02em] text-[#171717]">
-                  Everything you need to deliver like a luxury studio.
-                </h2>
-              </div>
-              <p className="text-[14px] leading-[1.7] text-[#6A625A] max-w-sm">
-                Keep your familiar Google Drive workflow while upgrading every client delivery into
-                a calm, fast, mobile-first editorial experience.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 border-t border-l border-[#E4E0DA]">
-              {FEATURES.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <div
-                    key={item.title}
-                    className="p-8 sm:p-10 border-r border-b border-[#E4E0DA] bg-[#F7F6F2] hover:bg-[#EFECE6]/45 transition-colors"
-                  >
-                    <Icon className="w-5 h-5 text-[#6A625A] mb-6" strokeWidth={1.4} />
-                    <h3 className="text-[16px] font-medium text-[#171717] mb-3">{item.title}</h3>
-                    <p className="text-[14px] leading-[1.75] text-[#4E4842]">{item.body}</p>
+                {/* Mini Chapter Strip & Quiet Thumbnail Strip */}
+                <div className="px-5 py-3 bg-[#FAF6EE] border-b border-[#142D2B]/10 flex items-center justify-between gap-4 text-[12px]">
+                  <div className="flex items-center gap-2 overflow-x-auto">
+                    <span className="px-3 py-1 rounded-full bg-[#195451] text-[#FFFAF6] font-medium whitespace-nowrap">
+                      All Photos
+                    </span>
+                    <span className="px-3 py-1 text-[#3B5754] whitespace-nowrap">Ceremony</span>
+                    <span className="px-3 py-1 text-[#3B5754] whitespace-nowrap">Portraits</span>
+                    <span className="px-3 py-1 text-[#3B5754] whitespace-nowrap">Reception</span>
                   </div>
-                );
-              })}
+                  <span className="hidden sm:inline text-[#3B5754] tabular-nums whitespace-nowrap">
+                    48 originals
+                  </span>
+                </div>
+
+                <div className="p-4 sm:p-5 bg-[#F3ECDF]/75 grid grid-cols-3 gap-3 sm:gap-4">
+                  <div className="aspect-[4/3] overflow-hidden rounded-lg bg-[#E8DFCE]">
+                    <img
+                      src={weddingHeroImg}
+                      alt="Garden wedding portrait"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="aspect-[4/3] overflow-hidden rounded-lg bg-[#E8DFCE]">
+                    <img
+                      src={memoriesStillLifeImg}
+                      alt="Printed gallery keepsakes"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="aspect-[4/3] overflow-hidden rounded-lg bg-[#E8DFCE]">
+                    <img
+                      src={corporateGalaImg}
+                      alt="Candlelit evening reception"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
 
-        {/* Section 2 — How It Works (4 Steps) */}
+        {/* Workflow Section — Deep Teal Band with Reveal-Once Stagger */}
         <section
           id="how-it-works"
-          className="border-t border-[#E4E0DA] bg-[#EFECE6]/55 py-24 lg:py-32"
+          ref={workflowRef}
+          data-testid="workflow-section"
+          className="bg-[#195451] text-[#FFFAF6] py-20 sm:py-28 border-t border-[#FFFAF6]/12"
         >
-          <div className="max-w-[1360px] mx-auto px-6 sm:px-10">
-            <div className="max-w-xl mb-16">
-              <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-4">
-                HOW IT WORKS
+          <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
+            <div
+              className="max-w-2xl mb-14 transition-[opacity,transform] duration-300 ease-out"
+              style={
+                reducedMotion || workflowVisible
+                  ? { opacity: 1, transform: 'translate3d(0, 0, 0)' }
+                  : { opacity: 0, transform: 'translate3d(0, 12px, 0)' }
+              }
+            >
+              <p className="text-[13px] font-medium tracking-[0.04em] text-[#E3DDD3] mb-3">
+                How it works
               </p>
-              <h2 className="font-editorial text-[38px] sm:text-[48px] font-normal leading-[1.08] tracking-[-0.02em] text-[#171717]">
-                From Google Drive folder to live client gallery in minutes.
+              <h2 className="font-sans-display text-[32px] sm:text-[44px] font-semibold leading-[1.1] tracking-[-0.025em] text-[#FFFAF6]">
+                From Google Drive folder to{' '}
+                <span className="font-serif-accent text-[38px] sm:text-[50px] font-normal text-[#F3ECDF]">
+                  live client gallery
+                </span>{' '}
+                in minutes.
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-0 border-t border-[#E4E0DA]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-0 border-t border-[#FFFAF6]/18">
               {WORKFLOW_STEPS.map((step, idx) => (
-                <div
+                <article
                   key={step.number}
-                  className={`pt-10 pb-8 lg:pb-4 ${
-                    idx > 0 ? 'border-t sm:border-t-0 lg:border-l border-[#E4E0DA] lg:pl-8' : ''
+                  data-testid={`workflow-card-${step.number}`}
+                  className={`pt-8 pb-4 transition-[opacity,transform] duration-300 ease-out ${
+                    idx > 0 ? 'sm:border-t-0 lg:border-l border-[#FFFAF6]/16 lg:pl-8' : ''
                   } ${idx < WORKFLOW_STEPS.length - 1 ? 'lg:pr-8' : ''}`}
+                  style={
+                    reducedMotion || workflowVisible
+                      ? {
+                          opacity: 1,
+                          transform: 'translate3d(0, 0, 0)',
+                          transitionDelay: reducedMotion ? '0ms' : `${idx * 65}ms`,
+                        }
+                      : {
+                          opacity: 0,
+                          transform: 'translate3d(0, 12px, 0)',
+                        }
+                  }
                 >
-                  <span className="font-editorial text-[42px] leading-none text-[#B5A89B] block mb-6 tabular-nums">
-                    {step.number}
+                  <span className="font-editorial italic text-[38px] leading-none text-[#F3ECDF]/70 block mb-5 tabular-nums">
+                    {step.number}.
                   </span>
-                  <h3 className="text-[17px] font-medium tracking-[-0.01em] text-[#171717] mb-3">
+                  <h3 className="text-[17px] font-semibold tracking-[-0.01em] text-[#FFFAF6] mb-2.5">
                     {step.title}
                   </h3>
-                  <p className="text-[14px] leading-[1.75] text-[#4E4842]">{step.body}</p>
-                </div>
+                  <p className="text-[14px] leading-[1.7] text-[#E3DDD3]">{step.body}</p>
+                </article>
               ))}
             </div>
           </div>
         </section>
 
-        {/* Section 3 — Interactive Gallery Styles Showcase */}
-        <section id="styles" className="border-t border-[#E4E0DA] bg-[#F7F6F2] py-24 lg:py-32">
-          <div className="max-w-[1360px] mx-auto px-6 sm:px-10">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-start">
-              <div className="lg:col-span-5 space-y-6">
-                <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A]">
-                  CURATED LAYOUT SYSTEMS
+        {/* Interactive Gallery Styles Showcase — Warm Cream Canvas */}
+        <section id="styles" className="bg-[#F3ECDF] py-20 sm:py-28 border-t border-[#142D2B]/10">
+          <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-14 items-start">
+              <div className="lg:col-span-5 space-y-5">
+                <p className="text-[13px] font-medium tracking-[0.04em] text-[#195451]">
+                  Curated layout systems
                 </p>
-                <h2 className="font-editorial text-[38px] sm:text-[48px] font-normal leading-[1.06] tracking-[-0.02em] text-[#171717]">
-                  Four editorial layouts for every kind of event.
+                <h2 className="font-sans-display text-[32px] sm:text-[42px] font-semibold leading-[1.1] tracking-[-0.025em] text-[#142D2B]">
+                  Four editorial layouts for{' '}
+                  <span className="font-serif-accent text-[38px] sm:text-[48px] text-[#195451] font-normal">
+                    every
+                  </span>{' '}
+                  occasion.
                 </h2>
-                <p className="text-[15px] leading-[1.8] text-[#4E4842]">
+                <p className="text-[15px] leading-[1.7] text-[#3B5754]">
                   {currentShowcase.description}
                 </p>
 
@@ -617,18 +816,18 @@ export function HomePage() {
                         role="tab"
                         aria-selected={active}
                         onClick={() => setActiveStyle(styleKey)}
-                        className={`px-4 py-3 text-left border rounded-[4px] transition-colors cursor-pointer ${
+                        className={`px-4 py-3 text-left border rounded-xl transition-colors duration-200 cursor-pointer ${
                           active
-                            ? 'bg-[#171717] text-[#F7F6F2] border-[#171717]'
-                            : 'bg-white border-[#E4E0DA] text-[#171717] hover:border-[#B5A89B]'
+                            ? 'bg-[#195451] text-[#FFFAF6] border-[#195451] shadow-xs'
+                            : 'bg-[#FAF6EE] border-[#142D2B]/14 text-[#142D2B] hover:border-[#195451]/50'
                         }`}
                       >
-                        <span className="block text-[13px] font-medium">
+                        <span className="block text-[14px] font-semibold">
                           {STYLE_SHOWCASES[styleKey].label}
                         </span>
                         <span
-                          className={`block text-[11px] mt-0.5 ${
-                            active ? 'text-[#C8C1B8]' : 'text-[#6A625A]'
+                          className={`block text-[12px] mt-0.5 ${
+                            active ? 'text-[#E3DDD3]' : 'text-[#3B5754]'
                           }`}
                         >
                           {STYLE_SHOWCASES[styleKey].tagline}
@@ -641,31 +840,37 @@ export function HomePage() {
                 <div className="pt-2">
                   <Link
                     to="/g/cebu-garden-wedding"
-                    className="inline-flex items-center gap-2 text-[13px] font-medium text-[#171717] underline underline-offset-4 hover:text-[#7A3E48] transition-colors"
+                    className="inline-flex items-center gap-2 text-[14px] font-medium text-[#9E3929] underline underline-offset-4 hover:text-[#142D2B] transition-colors duration-150"
                   >
-                    Explore an interactive live sample gallery
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    Explore the live sample gallery
+                    <ArrowRight className="w-4 h-4" />
                   </Link>
                 </div>
               </div>
 
               {/* Right Visual Plate Preview */}
               <div className="lg:col-span-7">
-                <div className="border border-[#E4E0DA] bg-[#EFECE6] p-4 sm:p-6 rounded-[4px]">
-                  <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#E4E0DA] text-[11px] uppercase tracking-[0.2em] text-[#6A625A]">
-                    <span>{currentShowcase.label} Layout Preview</span>
+                <div className="border border-[#142D2B]/14 bg-[#FAF6EE] p-4 sm:p-6 rounded-2xl shadow-sm">
+                  <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#142D2B]/12 text-[12px] text-[#3B5754]">
+                    <span className="font-medium text-[#142D2B]">
+                      {currentShowcase.label} Layout Preview
+                    </span>
                     <span>Responsive · Light &amp; Dark</span>
                   </div>
-                  <div className="grid grid-cols-2 gap-3 sm:gap-4">
+                  <div
+                    key={activeStyle}
+                    className={`grid grid-cols-2 gap-3 sm:gap-4 ${reducedMotion ? '' : 'pg-grid-switch'}`}
+                  >
                     {currentShowcase.images.map((img, i) => (
                       <div
                         key={`${activeStyle}-${i}`}
-                        className={`${img.span || 'col-span-1 aspect-[4/3]'} overflow-hidden bg-[#E4E0DA]`}
+                        className={`${img.span || 'col-span-1 aspect-[4/3]'} overflow-hidden rounded-lg bg-[#E8DFCE]`}
                       >
                         <img
                           src={img.src}
                           alt={img.alt}
                           loading="lazy"
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover object-center"
                         />
                       </div>
@@ -677,35 +882,81 @@ export function HomePage() {
           </div>
         </section>
 
-        {/* Section 4 — Early Access */}
-        <section className="border-t border-[#E4E0DA] bg-[#EFECE6]/55 py-24 lg:py-28">
-          <div className="max-w-[1100px] mx-auto px-6 sm:px-10">
-            <div className="bg-[#F7F6F2] border border-[#E4E0DA] p-8 sm:p-12 lg:p-14 rounded-[4px] grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-              <div className="lg:col-span-7 space-y-4">
-                <p className="text-[11px] uppercase tracking-[0.24em] text-[#7A3E48]">
-                  EARLY ACCESS
+        {/* Features Section — Soft Warm Cream Surface */}
+        <section id="features" className="bg-[#FAF6EE] py-20 sm:py-28 border-t border-[#142D2B]/10">
+          <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-14">
+              <div className="max-w-xl">
+                <p className="text-[13px] font-medium tracking-[0.04em] text-[#195451] mb-3">
+                  Studio-grade platform
                 </p>
-                <h2 className="font-editorial text-[36px] sm:text-[46px] font-normal leading-[1.08] text-[#171717]">
-                  Full studio access, free during early access.
+                <h2 className="font-sans-display text-[32px] sm:text-[42px] font-semibold leading-[1.1] tracking-[-0.025em] text-[#142D2B]">
+                  Everything you need to deliver like a{' '}
+                  <span className="font-serif-accent text-[38px] sm:text-[48px] text-[#195451] font-normal">
+                    luxury
+                  </span>{' '}
+                  studio.
                 </h2>
-                <p className="text-[14px] leading-[1.75] text-[#4E4842]">
+              </div>
+              <p className="text-[15px] leading-[1.65] text-[#3B5754] max-w-sm">
+                Keep your familiar Google Drive workflow while upgrading every client delivery into
+                a calm, fast, mobile-first editorial experience.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 border-t border-l border-[#142D2B]/12">
+              {FEATURES.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.title}
+                    className="p-7 sm:p-9 border-r border-b border-[#142D2B]/12 bg-[#FAF6EE] hover:bg-[#F3ECDF]/75 transition-colors duration-200"
+                  >
+                    <Icon className="w-5 h-5 text-[#195451] mb-5" strokeWidth={1.6} />
+                    <h3 className="text-[16px] font-semibold text-[#142D2B] mb-2.5">
+                      {item.title}
+                    </h3>
+                    <p className="text-[14px] leading-[1.7] text-[#3B5754]">{item.body}</p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Early Access Section — Warm Cream Canvas */}
+        <section className="bg-[#F3ECDF] py-20 sm:py-24 border-t border-[#142D2B]/10">
+          <div className="max-w-[1080px] mx-auto px-5 sm:px-10">
+            <div className="bg-[#FAF6EE] border border-[#142D2B]/14 p-8 sm:p-12 rounded-2xl shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+              <div className="lg:col-span-7 space-y-4">
+                <p className="text-[13px] font-medium tracking-[0.04em] text-[#9E3929]">
+                  Early access
+                </p>
+                <h2 className="font-sans-display text-[30px] sm:text-[40px] font-semibold leading-[1.1] tracking-[-0.02em] text-[#142D2B]">
+                  Full studio access,{' '}
+                  <span className="font-serif-accent text-[36px] sm:text-[46px] text-[#195451] font-normal">
+                    free
+                  </span>{' '}
+                  during early access.
+                </h2>
+                <p className="text-[15px] leading-[1.7] text-[#3B5754]">
                   Create your isolated photography workspace today with zero payment details
                   required. Every layout, branding control, QR print card, and analytics metric is
                   open while we grow alongside early studios.
                 </p>
               </div>
 
-              <div className="lg:col-span-5 space-y-5 lg:border-l lg:border-[#E4E0DA] lg:pl-10">
-                <ul className="space-y-2.5 text-[13px] text-[#4E4842]">
+              <div className="lg:col-span-5 space-y-5 lg:border-l lg:border-[#142D2B]/12 lg:pl-10">
+                <ul className="space-y-2.5 text-[14px] text-[#142D2B]">
                   {[
                     'Isolated personal workspace & studio branding',
-                    'Direct Google Drive folder verification & sync',
+                    'Direct Google Drive Viewer-link sync & auto-updates',
                     'Editorial, Mosaic, Classic & 2×6 Photostrip layouts',
                     'Unlisted links, password protection & printable QR cards',
                     'Client favorites, visits & original-file downloads',
                   ].map((line) => (
                     <li key={line} className="flex items-start gap-2.5">
-                      <Check className="w-4 h-4 text-[#7A3E48] shrink-0 mt-0.5" />
+                      <Check className="w-4 h-4 text-[#B84634] shrink-0 mt-1" />
                       <span>{line}</span>
                     </li>
                   ))}
@@ -713,9 +964,9 @@ export function HomePage() {
 
                 <Link
                   to={currentUser ? '/dashboard' : '/register'}
-                  className="w-full inline-flex items-center justify-center gap-2 px-6 py-3.5 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] hover:bg-[#2B2927] transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-2 px-6 py-3.5 text-[14px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full hover:bg-[#9E3929] transition-colors duration-200"
                 >
-                  {currentUser ? 'Go to Dashboard' : 'Create Your Free Account'}
+                  {currentUser ? 'Go to dashboard' : 'Create your first gallery'}
                   <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
@@ -723,19 +974,19 @@ export function HomePage() {
           </div>
         </section>
 
-        {/* Section 5 — Frequently Asked Questions */}
-        <section id="faq" className="border-t border-[#E4E0DA] bg-[#F7F6F2] py-24 lg:py-28">
-          <div className="max-w-[960px] mx-auto px-6 sm:px-10">
+        {/* FAQ Section — Soft Cream Surface */}
+        <section id="faq" className="bg-[#FAF6EE] py-20 sm:py-24 border-t border-[#142D2B]/10">
+          <div className="max-w-[900px] mx-auto px-5 sm:px-10">
             <div className="mb-12">
-              <p className="text-[11px] uppercase tracking-[0.24em] text-[#6A625A] mb-3">
-                FREQUENTLY ASKED QUESTIONS
+              <p className="text-[13px] font-medium tracking-[0.04em] text-[#195451] mb-3">
+                Frequently asked questions
               </p>
-              <h2 className="font-editorial text-[38px] sm:text-[46px] font-normal leading-[1.08] text-[#171717]">
+              <h2 className="font-sans-display text-[30px] sm:text-[40px] font-semibold leading-[1.1] tracking-[-0.02em] text-[#142D2B]">
                 Thoughtful answers before you start.
               </h2>
             </div>
 
-            <div className="border-t border-[#E4E0DA] divide-y divide-[#E4E0DA]">
+            <div className="border-t border-[#142D2B]/14 divide-y divide-[#142D2B]/14">
               {FAQ_ITEMS.map((item, idx) => {
                 const isOpen = openFaqIdx === idx;
                 return (
@@ -744,17 +995,17 @@ export function HomePage() {
                       type="button"
                       onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
                       aria-expanded={isOpen}
-                      className="w-full flex items-center justify-between gap-4 text-left cursor-pointer"
+                      className="w-full flex items-center justify-between gap-4 text-left cursor-pointer py-1"
                     >
-                      <span className="text-[15px] font-medium text-[#171717]">{item.q}</span>
+                      <span className="text-[16px] font-medium text-[#142D2B]">{item.q}</span>
                       <ChevronDown
-                        className={`w-4 h-4 text-[#6A625A] shrink-0 transition-transform ${
+                        className={`w-4 h-4 text-[#195451] shrink-0 transition-transform duration-200 ${
                           isOpen ? 'rotate-180' : ''
                         }`}
                       />
                     </button>
                     {isOpen && (
-                      <p className="mt-3 text-[14px] leading-[1.75] text-[#4E4842] pr-8">{item.a}</p>
+                      <p className="mt-3 text-[15px] leading-[1.7] text-[#3B5754] pr-8">{item.a}</p>
                     )}
                   </div>
                 );
@@ -763,31 +1014,35 @@ export function HomePage() {
           </div>
         </section>
 
-        {/* Section 6 — Final Editorial Dark CTA */}
-        <section className="bg-[#171717] text-[#F7F6F2] py-24 lg:py-28">
-          <div className="max-w-[1160px] mx-auto px-6 sm:px-10 text-center space-y-6">
-            <p className="text-[11px] uppercase tracking-[0.26em] text-[#B5A89B]">
-              START IN MINUTES
+        {/* Final Deep Teal CTA Band */}
+        <section className="bg-[#195451] text-[#FFFAF6] py-20 sm:py-24 border-t border-[#FFFAF6]/12">
+          <div className="max-w-[1000px] mx-auto px-5 sm:px-10 text-center space-y-5">
+            <p className="text-[13px] font-medium tracking-[0.04em] text-[#E3DDD3]">
+              Start in minutes
             </p>
-            <h2 className="font-editorial text-[44px] sm:text-[60px] font-normal leading-[1.04] tracking-[-0.02em] text-[#F7F6F2] max-w-2xl mx-auto">
-              Your photographs deserve a beautiful home.
+            <h2 className="font-sans-display text-[34px] sm:text-[50px] font-semibold leading-[1.08] tracking-[-0.025em] text-[#FFFAF6] max-w-2xl mx-auto">
+              Your photographs deserve a{' '}
+              <span className="font-serif-accent text-[42px] sm:text-[58px] font-normal text-[#F3ECDF]">
+                timeless
+              </span>{' '}
+              home.
             </h2>
-            <p className="text-[15px] leading-[1.75] text-[#C8C1B8] max-w-lg mx-auto">
-              Register your studio account, connect your first Google Drive folder, and share an
+            <p className="text-[15px] sm:text-[16px] leading-[1.7] text-[#E3DDD3] max-w-lg mx-auto">
+              Register your studio account, connect your first Google Drive folder, and deliver an
               unforgettable client gallery today.
             </p>
-            <div className="pt-4 flex flex-wrap items-center justify-center gap-4">
+            <div className="pt-4 flex flex-wrap items-center justify-center gap-3.5">
               <Link
                 to={currentUser ? '/dashboard' : '/register'}
-                className="inline-flex items-center gap-2 px-8 py-3.5 text-[13px] font-medium bg-[#F7F6F2] text-[#171717] rounded-[4px] hover:bg-[#E4E0DA] transition-colors"
+                className="inline-flex items-center gap-2 px-8 py-3.5 text-[15px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full hover:bg-[#9E3929] transition-colors duration-200 focus-visible:outline-[#FFFAF6]"
               >
-                {currentUser ? 'Open Dashboard' : 'Start Creating for Free'}
+                {currentUser ? 'Open dashboard' : 'Create your first gallery'}
                 <ArrowRight className="w-4 h-4" />
               </Link>
               {!currentUser && (
                 <Link
                   to="/login"
-                  className="inline-flex items-center gap-2 px-6 py-3.5 text-[13px] font-medium border border-[#B5A89B]/60 text-[#F7F6F2] rounded-[4px] hover:border-[#F7F6F2] transition-colors"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 text-[15px] font-medium border border-[#FFFAF6]/35 text-[#FFFAF6] rounded-full hover:border-[#FFFAF6] hover:bg-[#FFFAF6]/10 transition-colors duration-200 focus-visible:outline-[#FFFAF6]"
                 >
                   Sign In
                 </Link>
@@ -797,72 +1052,72 @@ export function HomePage() {
         </section>
       </main>
 
-      {/* Architectural Footer */}
-      <footer className="border-t border-[#E4E0DA] bg-[#F7F6F2] text-[#4E4842]">
-        <div className="max-w-[1360px] mx-auto px-6 sm:px-10 py-14">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-12 border-b border-[#E4E0DA]">
+      {/* Architectural Deep Teal Footer */}
+      <footer className="border-t border-[#FFFAF6]/16 bg-[#13413E] text-[#E3DDD3]">
+        <div className="max-w-[1200px] mx-auto px-5 sm:px-10 py-14">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-10 border-b border-[#FFFAF6]/14">
             <div className="md:col-span-5">
-              <p className="font-editorial text-[26px] leading-none text-[#171717]">{appName}</p>
-              <p className="mt-1.5 text-[11px] uppercase tracking-[0.22em] text-[#6A625A]">
-                Google Drive Photography Galleries
-              </p>
-              <p className="mt-4 text-[13px] leading-relaxed text-[#6A625A] max-w-sm">
+              <p className="font-editorial text-[28px] leading-none text-[#FFFAF6]">{appName}</p>
+              <p className="mt-3 text-[14px] leading-relaxed text-[#E3DDD3] max-w-sm">
                 {publicSiteInfo.brandingTagline ||
                   'Editorial photography galleries powered directly by your Google Drive.'}
               </p>
             </div>
 
-            <div className="md:col-span-3 space-y-2.5 text-[13px]">
-              <p className="text-[11px] uppercase tracking-[0.2em] text-[#171717] font-medium mb-3">
+            <div className="md:col-span-3 space-y-2.5 text-[14px]">
+              <p className="text-[12px] font-semibold tracking-[0.04em] text-[#FFFAF6] mb-3">
                 Product
               </p>
               <div>
-                <a href="#features" className="hover:text-[#171717] transition-colors">
-                  Features
-                </a>
-              </div>
-              <div>
-                <a href="#how-it-works" className="hover:text-[#171717] transition-colors">
+                <a href="#how-it-works" className="hover:text-[#FFFAF6] transition-colors duration-150">
                   How It Works
                 </a>
               </div>
               <div>
-                <a href="#styles" className="hover:text-[#171717] transition-colors">
+                <a href="#styles" className="hover:text-[#FFFAF6] transition-colors duration-150">
                   Gallery Styles
                 </a>
               </div>
               <div>
-                <Link to="/g/cebu-garden-wedding" className="hover:text-[#171717] transition-colors">
+                <a href="#features" className="hover:text-[#FFFAF6] transition-colors duration-150">
+                  Features
+                </a>
+              </div>
+              <div>
+                <Link
+                  to="/g/cebu-garden-wedding"
+                  className="hover:text-[#FFFAF6] transition-colors duration-150"
+                >
                   Sample Gallery
                 </Link>
               </div>
             </div>
 
-            <div className="md:col-span-4 space-y-2.5 text-[13px]">
-              <p className="text-[11px] uppercase tracking-[0.2em] text-[#171717] font-medium mb-3">
+            <div className="md:col-span-4 space-y-2.5 text-[14px]">
+              <p className="text-[12px] font-semibold tracking-[0.04em] text-[#FFFAF6] mb-3">
                 Support &amp; Legal
               </p>
               <div>
                 <a
                   href={`mailto:${supportEmail}`}
-                  className="inline-flex items-center gap-2 hover:text-[#171717] transition-colors"
+                  className="inline-flex items-center gap-2 hover:text-[#FFFAF6] transition-colors duration-150"
                 >
-                  <Mail className="w-3.5 h-3.5 text-[#6A625A]" />
+                  <Mail className="w-4 h-4 text-[#E3DDD3]" />
                   {supportEmail}
                 </a>
               </div>
-              <div className="flex items-center gap-5 pt-2 text-[12px] text-[#6A625A]">
+              <div className="flex items-center gap-5 pt-2 text-[13px]">
                 <button
                   type="button"
                   onClick={() => setLegalModal('privacy')}
-                  className="hover:text-[#171717] underline underline-offset-4 cursor-pointer"
+                  className="hover:text-[#FFFAF6] underline underline-offset-4 cursor-pointer"
                 >
                   Privacy Policy
                 </button>
                 <button
                   type="button"
                   onClick={() => setLegalModal('terms')}
-                  className="hover:text-[#171717] underline underline-offset-4 cursor-pointer"
+                  className="hover:text-[#FFFAF6] underline underline-offset-4 cursor-pointer"
                 >
                   Terms of Service
                 </button>
@@ -870,7 +1125,7 @@ export function HomePage() {
             </div>
           </div>
 
-          <div className="pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[12px] text-[#6A625A]">
+          <div className="pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[13px] text-[#E3DDD3]/85">
             <p>
               © {new Date().getFullYear()} {appName}. All rights reserved.
             </p>
@@ -882,46 +1137,43 @@ export function HomePage() {
       {/* Privacy Policy / Terms Modal */}
       {legalModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#142D2B]/60 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="legal-modal-title"
         >
-          <div className="bg-[#F7F6F2] text-[#171717] border border-[#E4E0DA] rounded-[4px] max-w-xl w-full max-h-[85vh] flex flex-col shadow-xl">
-            <div className="px-6 py-5 border-b border-[#E4E0DA] flex items-center justify-between">
+          <div className="bg-[#F3ECDF] text-[#142D2B] border border-[#142D2B]/16 rounded-2xl max-w-xl w-full max-h-[85vh] flex flex-col shadow-xl">
+            <div className="px-6 py-5 border-b border-[#142D2B]/14 flex items-center justify-between">
               <div>
-                <p className="text-[10px] uppercase tracking-[0.2em] text-[#7A3E48]">
-                  {appName} Legal Summary
-                </p>
-                <h2 id="legal-modal-title" className="font-editorial text-2xl mt-0.5">
+                <p className="text-[12px] font-medium text-[#9E3929]">{appName} Legal Summary</p>
+                <h2 id="legal-modal-title" className="font-editorial text-3xl mt-0.5 text-[#142D2B]">
                   {legalModal === 'privacy' ? 'Privacy Policy' : 'Terms of Service'}
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setLegalModal(null)}
-                className="p-2 text-[#6A625A] hover:text-[#171717] cursor-pointer"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-[#3B5754] hover:text-[#142D2B] hover:bg-[#142D2B]/8 cursor-pointer transition-colors duration-150"
                 aria-label="Close modal"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="px-6 py-5 overflow-y-auto space-y-4 text-[13px] leading-relaxed text-[#4E4842]">
+            <div className="px-6 py-5 overflow-y-auto space-y-4 text-[14px] leading-relaxed text-[#3B5754]">
               {legalModal === 'privacy' ? (
                 <>
                   <p>
                     {appName} stores only the account profile, studio branding preferences, and
                     gallery metadata required to authenticate creators and present galleries from
-                    your authorized Google Drive folders.
+                    your connected Google Drive folders.
                   </p>
                   <p>
                     Every creator workspace is strictly isolated by user ID. Original photography
-                    files remain in your Google Drive and are accessed read-only after folder
-                    ownership verification.
+                    files remain in your Google Drive and are accessed read-only.
                   </p>
                   <p>
                     For privacy questions or account deletion requests, email{' '}
-                    <a href={`mailto:${supportEmail}`} className="underline text-[#171717]">
+                    <a href={`mailto:${supportEmail}`} className="underline text-[#142D2B]">
                       {supportEmail}
                     </a>
                     .
@@ -940,7 +1192,7 @@ export function HomePage() {
                   </p>
                   <p>
                     Questions about platform policies can be directed to{' '}
-                    <a href={`mailto:${supportEmail}`} className="underline text-[#171717]">
+                    <a href={`mailto:${supportEmail}`} className="underline text-[#142D2B]">
                       {supportEmail}
                     </a>
                     .
@@ -948,11 +1200,11 @@ export function HomePage() {
                 </>
               )}
             </div>
-            <div className="px-6 py-4 border-t border-[#E4E0DA] flex justify-end">
+            <div className="px-6 py-4 border-t border-[#142D2B]/14 flex justify-end">
               <button
                 type="button"
                 onClick={() => setLegalModal(null)}
-                className="px-5 py-2 text-[13px] font-medium bg-[#171717] text-[#F7F6F2] rounded-[4px] cursor-pointer"
+                className="px-6 py-2.5 text-[13px] font-medium bg-[#195451] text-[#FFFAF6] rounded-full hover:bg-[#13413E] transition-colors duration-150 cursor-pointer"
               >
                 Close
               </button>

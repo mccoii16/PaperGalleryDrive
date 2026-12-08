@@ -2,15 +2,28 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Cormorant Garamond", Georgia, "Times New Roman", serif;
-  --font-sans: "Manrope", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --font-serif-editorial: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
+  /* Teal & Coral Palette (60 / 30 / 10) */
+  --color-cream: #F3ECDF;
+  --color-cream-soft: #FAF6EE;
+  --color-cream-deep: #E8DFCE;
+  --color-teal: #195451;
+  --color-teal-dark: #13413E;
+  --color-coral: #B84634;
+  --color-coral-hover: #9E3929;
+  --color-ink: #142D2B;
+  --color-ink-muted: #3B5754;
+  --color-warm-white: #FFFAF6;
+
+  /* Legacy tokens retained for studio dashboard compatibility */
   --color-blush: #F3D5DE;
-  --color-paper: #F9F8F5;
-  --color-ink: #191919;
-  --color-stone-warm: #96918E;
-  --color-rose-muted: #B98094;
+  --color-paper: #F3ECDF;
+  --color-stone-warm: #7B746C;
+  --color-rose-muted: #B84634;
 }
 
 @layer base {
@@ -24,12 +37,28 @@
     text-wrap: balance;
   }
 
+  .font-sans-display {
+    font-family: var(--font-sans);
+    text-wrap: balance;
+  }
+
+  .font-serif-accent {
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 400;
+  }
+
   .dark body {
     letter-spacing: 0.008em;
   }
 
-  button, a, input, select, textarea {
-    outline-color: #B98094;
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #B84634;
+    outline-offset: 2px;
   }
 }
 
@@ -37,7 +66,94 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom restrained scrollbars for studio panels */
+/* Compositor-only editorial entrance & transition animations */
+@keyframes pgFadeRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pgGalleryFade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pgLightboxIn {
+  from {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pgLightboxOut {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+}
+
+.pg-hero-reveal {
+  opacity: 0;
+  transform: translate3d(0, 10px, 0);
+  animation: pgFadeRise 300ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pg-row-reveal {
+  opacity: 0;
+  transform: translate3d(0, 9px, 0);
+  animation: pgGalleryFade 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pg-grid-switch {
+  animation: pgGalleryFade 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.pg-lightbox-backdrop-in {
+  animation: pgFadeOnly 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pg-lightbox-backdrop-out {
+  animation: pgFadeOutOnly 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pg-lightbox-stage-in {
+  animation: pgLightboxIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pg-lightbox-stage-out {
+  animation: pgLightboxOut 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes pgFadeOnly {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pgFadeOutOnly {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* Custom restrained scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -46,14 +162,28 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(150, 145, 142, 0.3);
+  background: rgba(25, 84, 81, 0.28);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(150, 145, 142, 0.55);
+  background: rgba(25, 84, 81, 0.5);
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
+  .pg-hero-reveal,
+  .pg-row-reveal,
+  .pg-grid-switch,
+  .pg-lightbox-backdrop-in,
+  .pg-lightbox-stage-in {
+    opacity: 1 !important;
+    transform: none !important;
+    animation: none !important;
+  }
+
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

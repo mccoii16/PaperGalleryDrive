@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
-  Check,
   ChevronDown,
   Download,
   FolderSync,
@@ -26,6 +25,7 @@ import {
   useRevealOnce,
 } from '../hooks/useMotion';
 import { computeStaggerDelayMs } from '../utils/motionUtils';
+import { PricingSection } from '../components/PricingSection';
 import heroEditorialImg from '../assets/images/homepage_hero_editorial_1796365497884.jpg';
 import memoriesStillLifeImg from '../assets/images/homepage_memories_stilllife_1796365498570.jpg';
 import weddingHeroImg from '../assets/images/wedding_cebu_hero_1796299494343.jpg';
@@ -167,7 +167,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'What does Early Access include?',
-    a: 'During Early Access, registered photographers and studios receive full access to every feature—unlimited galleries, Google Drive sync, all four layouts, custom studio branding, QR print cards, and analytics—at no cost and with no credit card required.',
+    a: 'During Early Access, registered photographers and studios can use all currently live features—Google Drive sync, all four layouts, custom studio branding, QR sharing, and original downloads—at ₱0 with no credit card required. The packages shown above are proposed tiers as additional workflow features roll out.',
   },
 ] as const;
 
@@ -268,6 +268,12 @@ export function HomePage() {
               className="hover:text-[#FFFAF6] underline-offset-4 hover:underline transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
             >
               Features
+            </a>
+            <a
+              href="#pricing"
+              className="hover:text-[#FFFAF6] underline-offset-4 hover:underline transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-[#FFFAF6]"
+            >
+              Packages
             </a>
             <a
               href="#faq"
@@ -416,6 +422,13 @@ export function HomePage() {
                 className="py-2 border-b border-[#FFFAF6]/12"
               >
                 Features
+              </a>
+              <a
+                href="#pricing"
+                onClick={() => setMobileMenuOpen(false)}
+                className="py-2 border-b border-[#FFFAF6]/12"
+              >
+                Packages
               </a>
               <a
                 href="#faq"
@@ -924,55 +937,8 @@ export function HomePage() {
           </div>
         </section>
 
-        {/* Early Access Section — Warm Cream Canvas */}
-        <section className="bg-[#F3ECDF] py-20 sm:py-24 border-t border-[#142D2B]/10">
-          <div className="max-w-[1080px] mx-auto px-5 sm:px-10">
-            <div className="bg-[#FAF6EE] border border-[#142D2B]/14 p-8 sm:p-12 rounded-2xl shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-              <div className="lg:col-span-7 space-y-4">
-                <p className="text-[13px] font-medium tracking-[0.04em] text-[#9E3929]">
-                  Early access
-                </p>
-                <h2 className="font-sans-display text-[30px] sm:text-[40px] font-semibold leading-[1.1] tracking-[-0.02em] text-[#142D2B]">
-                  Full studio access,{' '}
-                  <span className="font-serif-accent text-[36px] sm:text-[46px] text-[#195451] font-normal">
-                    free
-                  </span>{' '}
-                  during early access.
-                </h2>
-                <p className="text-[15px] leading-[1.7] text-[#3B5754]">
-                  Create your isolated photography workspace today with zero payment details
-                  required. Every layout, branding control, QR print card, and analytics metric is
-                  open while we grow alongside early studios.
-                </p>
-              </div>
-
-              <div className="lg:col-span-5 space-y-5 lg:border-l lg:border-[#142D2B]/12 lg:pl-10">
-                <ul className="space-y-2.5 text-[14px] text-[#142D2B]">
-                  {[
-                    'Isolated personal workspace & studio branding',
-                    'Direct Google Drive Viewer-link sync & auto-updates',
-                    'Editorial, Mosaic, Classic & 2×6 Photostrip layouts',
-                    'Unlisted links, password protection & printable QR cards',
-                    'Client favorites, visits & original-file downloads',
-                  ].map((line) => (
-                    <li key={line} className="flex items-start gap-2.5">
-                      <Check className="w-4 h-4 text-[#B84634] shrink-0 mt-1" />
-                      <span>{line}</span>
-                    </li>
-                  ))}
-                </ul>
-
-                <Link
-                  to={currentUser ? '/dashboard' : '/register'}
-                  className="w-full inline-flex items-center justify-center gap-2 px-6 py-3.5 text-[14px] font-medium bg-[#B84634] text-[#FFFAF6] rounded-full hover:bg-[#9E3929] transition-colors duration-200"
-                >
-                  {currentUser ? 'Go to dashboard' : 'Create your first gallery'}
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-              </div>
-            </div>
-          </div>
-        </section>
+        {/* Pricing & Packages Section — Warm Cream Canvas */}
+        <PricingSection reducedMotion={reducedMotion} isSignedIn={Boolean(currentUser)} />
 
         {/* FAQ Section — Soft Cream Surface */}
         <section id="faq" className="bg-[#FAF6EE] py-20 sm:py-24 border-t border-[#142D2B]/10">
@@ -1081,6 +1047,11 @@ export function HomePage() {
               <div>
                 <a href="#features" className="hover:text-[#FFFAF6] transition-colors duration-150">
                   Features
+                </a>
+              </div>
+              <div>
+                <a href="#pricing" className="hover:text-[#FFFAF6] transition-colors duration-150">
+                  Packages
                 </a>
               </div>
               <div>

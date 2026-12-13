@@ -9,7 +9,6 @@ import {
   EyeOff,
   ExternalLink,
   Image as ImageIcon,
-  Layers,
   Lock,
   Monitor,
   Palette,
@@ -35,13 +34,12 @@ import { SafeImage } from '../components/SafeImage';
 import type {
   CoverStyle,
   GalleryDesignConfig,
-  GalleryLayoutMode,
   GalleryMediaItem,
   PublicGalleryMediaItem,
 } from '../types/gallery';
 import { createDefaultDesignConfig } from '../utils/galleryUtils';
 
-type InspectorTab = 'cover' | 'typography' | 'appearance' | 'layout' | 'branding' | 'privacy';
+type InspectorTab = 'cover' | 'typography' | 'appearance' | 'branding' | 'privacy';
 
 export function GalleryEditorPage() {
   const { galleryId } = useParams<{ galleryId: string }>();
@@ -93,7 +91,7 @@ export function GalleryEditorPage() {
       initialTabParam === 'appearance' ||
       initialTabParam === 'privacy'
       ? initialTabParam
-      : 'layout',
+      : 'cover',
   );
   const [autosaveState, setAutosaveState] = useState<'saved' | 'saving' | 'unsaved'>('saved');
   const [publishing, setPublishing] = useState(false);
@@ -600,9 +598,8 @@ export function GalleryEditorPage() {
             className="w-[330px] max-w-[90vw] bg-[#F9F8F5] dark:bg-[#161514] border-l border-[#191919]/10 dark:border-white/10 flex flex-col shrink-0"
           >
             {/* Inspector Section Tabs */}
-            <div className="grid grid-cols-6 border-b border-[#191919]/10 dark:border-white/10">
+            <div className="grid grid-cols-5 border-b border-[#191919]/10 dark:border-white/10">
               {[
-                { id: 'layout' as InspectorTab, icon: Layers, label: 'Layout' },
                 { id: 'cover' as InspectorTab, icon: ImageIcon, label: 'Cover' },
                 { id: 'typography' as InspectorTab, icon: Type, label: 'Type' },
                 { id: 'appearance' as InspectorTab, icon: Palette, label: 'Style' },
@@ -632,61 +629,6 @@ export function GalleryEditorPage() {
 
             {/* Inspector Controls Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
-              {activeTab === 'layout' && (
-                <div className="space-y-3">
-                  <p className="font-semibold text-sm">Gallery Layout System</p>
-                  <p className="text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-                    Choose how guest photographs flow on desktop and mobile.
-                  </p>
-
-                  {(
-                    [
-                      {
-                        id: 'editorial',
-                        name: 'Editorial',
-                        desc: 'Cinematic full spreads, portrait diptychs, and asymmetric magazine chapters.',
-                      },
-                      {
-                        id: 'mosaic',
-                        name: 'Mosaic',
-                        desc: 'Responsive masonry grid preserving every photo’s natural aspect ratio.',
-                      },
-                      {
-                        id: 'classic',
-                        name: 'Classic',
-                        desc: 'Balanced uniform photography grid with calm rhythmic alignment.',
-                      },
-                      {
-                        id: 'photostrip',
-                        name: 'Photostrip (2×6)',
-                        desc: 'Dedicated vertical 2×6 photobooth strip presentation with zero cropping.',
-                      },
-                    ] as Array<{ id: GalleryLayoutMode; name: string; desc: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => applyConfigPatch({ layout: opt.id })}
-                      className={`w-full text-left p-3.5 border transition-colors ${
-                        draftConfig.layout === opt.id
-                          ? 'border-[#191919] dark:border-[#F5F3EF] bg-white dark:bg-[#22201E]'
-                          : 'border-[#191919]/10 dark:border-white/10 hover:bg-white/60 dark:hover:bg-white/5'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-sm">{opt.name}</span>
-                        {draftConfig.layout === opt.id && (
-                          <Check className="w-4 h-4 text-[#B98094]" />
-                        )}
-                      </div>
-                      <p className="text-[#6E6A67] dark:text-[#A9A4A0] mt-1 leading-relaxed">
-                        {opt.desc}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {activeTab === 'cover' && (
                 <div className="space-y-4">
                   <p className="font-semibold text-sm">Cover Presentation</p>

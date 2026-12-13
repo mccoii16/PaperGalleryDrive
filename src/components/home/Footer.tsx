@@ -38,7 +38,7 @@ export function Footer({ supportEmail, onOpenLegal }: FooterProps) {
               </li>
               <li>
                 <a href="#gallery-styles" className="hover:text-[#111114] transition-colors">
-                  Gallery styles
+                  Gallery preview
                 </a>
               </li>
               <li>

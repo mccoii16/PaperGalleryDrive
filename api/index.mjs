@@ -124,7 +124,7 @@ function createDefaultDesignConfig(settings, coverMediaId = "") {
     showBranding: true,
     showHeader: true,
     showFooter: true,
-    layout: "editorial",
+    layout: "masonry",
     businessName: settings.businessName,
     logoText: settings.logoText,
     logoUrl: settings.logoUrl,
@@ -593,7 +593,7 @@ function makeDefaultPlatformSettings() {
 }
 function makeDefaultPlans() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const allLayouts = ["editorial", "mosaic", "classic", "photostrip"];
+  const allLayouts = ["masonry", "editorial", "mosaic", "classic", "photostrip"];
   return [
     {
       id: FREE_PLAN_ID,

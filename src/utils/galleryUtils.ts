@@ -349,7 +349,7 @@ export function createDefaultDesignConfig(settings: AppSettings, coverMediaId = 
     showHeader: true,
     showFooter: true,
 
-    layout: 'editorial',
+    layout: 'masonry',
 
     businessName: settings.businessName,
     logoText: settings.logoText,

@@ -144,7 +144,7 @@ export function makeDefaultPlatformSettings(): PlatformSettings {
 
 export function makeDefaultPlans(): PlanDefinition[] {
   const now = new Date().toISOString();
-  const allLayouts: PlanEntitlements['allowedLayouts'] = ['editorial', 'mosaic', 'classic', 'photostrip'];
+  const allLayouts: PlanEntitlements['allowedLayouts'] = ['masonry', 'editorial', 'mosaic', 'classic', 'photostrip'];
   return [
     {
       id: FREE_PLAN_ID,

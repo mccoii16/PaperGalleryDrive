@@ -28,7 +28,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'Can I customize my gallery?',
-    a: 'Yes. You can pick from Editorial, Mosaic, Classic, or Photostrip layouts, add your studio name and logo, adjust cover framing and accent colors, and customize your footer and booking link.',
+    a: 'Yes. Every gallery uses responsive masonry that preserves each photo’s original shape, and you can add your studio name and logo, adjust cover framing, typography, light or dark themes, accent colors, and your footer booking link.',
   },
   {
     q: 'Can I protect my gallery with a password?',
@@ -40,7 +40,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'Can I use Piclaya for my photobooth business?',
-    a: 'Yes. Piclaya includes a dedicated Photostrip layout that displays full uncut 2×6 strips alongside instant QR sharing so guests can scan and save their strips on the spot.',
+    a: 'Yes. Piclaya’s responsive masonry displays full uncut 2×6 strips alongside standard photos with instant QR sharing so guests can scan and save their strips on the spot.',
   },
   {
     q: 'Is Piclaya free?',

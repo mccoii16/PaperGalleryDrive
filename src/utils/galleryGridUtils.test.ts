@@ -72,18 +72,15 @@ function makeConfig(overrides: Partial<GalleryDesignConfig> = {}): GalleryDesign
   };
 }
 
-test('computeGridColumns enforces exact 5/4/3/2 responsive column defaults', () => {
+test('computeGridColumns enforces exact 5/3/2 responsive masonry column defaults', () => {
   assert.equal(computeGridColumns(2560, 0), 5);
   assert.equal(computeGridColumns(1448, 0), 5);
   assert.equal(computeGridColumns(1280, 0), 5);
   assert.equal(computeGridColumns(1200, 0), 5);
-  assert.equal(computeGridColumns(1199, 0), 4);
-  assert.equal(computeGridColumns(1024, 0), 4);
-  assert.equal(computeGridColumns(900, 0), 4);
-  assert.equal(computeGridColumns(899, 0), 3);
+  assert.equal(computeGridColumns(1199, 0), 3);
+  assert.equal(computeGridColumns(1024, 0), 3);
   assert.equal(computeGridColumns(768, 0), 3);
-  assert.equal(computeGridColumns(640, 0), 3);
-  assert.equal(computeGridColumns(639, 0), 2);
+  assert.equal(computeGridColumns(767, 0), 2);
   assert.equal(computeGridColumns(390, 0), 2);
   assert.equal(computeGridColumns(360, 0), 2);
 });
@@ -96,17 +93,17 @@ test('computeGridColumns applies explicit density adjustments cleanly', () => {
   assert.equal(computeGridColumns(390, 2), 1);
 });
 
-test('resolveInitialGuestLayout opens standard/masonry galleries in 5-col grid while preserving photostrips', () => {
-  assert.equal(resolveInitialGuestLayout('classic', false), 'grid');
-  assert.equal(resolveInitialGuestLayout('mosaic', false), 'grid');
-  assert.equal(resolveInitialGuestLayout('editorial', false), 'grid');
-  assert.equal(resolveInitialGuestLayout('photostrip', false), 'photostrip');
+test('resolveInitialGuestLayout resolves all saved legacy layouts to canonical masonry', () => {
+  assert.equal(resolveInitialGuestLayout('masonry', false), 'masonry');
+  assert.equal(resolveInitialGuestLayout('classic', false), 'masonry');
+  assert.equal(resolveInitialGuestLayout('mosaic', false), 'masonry');
+  assert.equal(resolveInitialGuestLayout('editorial', false), 'masonry');
+  assert.equal(resolveInitialGuestLayout('photostrip', false), 'masonry');
 
-  // Editor live preview reflects chosen style while mapping classic -> 5-col grid
-  assert.equal(resolveInitialGuestLayout('classic', true), 'grid');
-  assert.equal(resolveInitialGuestLayout('mosaic', true), 'mosaic');
-  assert.equal(resolveInitialGuestLayout('editorial', true), 'editorial');
-  assert.equal(resolveInitialGuestLayout('photostrip', true), 'photostrip');
+  assert.equal(resolveInitialGuestLayout('classic', true), 'masonry');
+  assert.equal(resolveInitialGuestLayout('mosaic', true), 'masonry');
+  assert.equal(resolveInitialGuestLayout('editorial', true), 'masonry');
+  assert.equal(resolveInitialGuestLayout('photostrip', true), 'masonry');
 });
 
 test('computeTileRevealDelayMs staggers by 45ms capped at 225ms and zeroes on reduced motion', () => {

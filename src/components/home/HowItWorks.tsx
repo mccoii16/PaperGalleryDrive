@@ -21,9 +21,9 @@ const STEPS = [
   {
     id: 'customize',
     number: '02',
-    title: 'Make it yours.',
+    title: 'Customize your gallery.',
     description:
-      'Choose a layout, add your logo, and customize the gallery to match your brand.',
+      'Add your studio logo, pick your cover style, and customize colors to match your brand.',
   },
   {
     id: 'share',
@@ -114,19 +114,16 @@ function StepVisualStage({ activeIndex }: { activeIndex: number }) {
               </div>
 
               <div>
-                <p className="text-[11.5px] font-semibold text-[#747480]">Gallery layout</p>
-                <div className="mt-1.5 grid grid-cols-2 gap-1.5 text-[12px] font-medium">
-                  <span className="px-2.5 py-1.5 rounded-lg bg-[#7020F8] text-white text-center">
-                    Editorial
+                <p className="text-[11.5px] font-semibold text-[#747480]">Cover style</p>
+                <div className="mt-1.5 grid grid-cols-3 gap-1.5 text-[12px] font-medium">
+                  <span className="px-2 py-1.5 rounded-lg bg-[#7020F8] text-white text-center">
+                    Banner
                   </span>
-                  <span className="px-2.5 py-1.5 rounded-lg bg-[#FAF9FF] border border-[#E7E5EF] text-[#53535F] text-center">
-                    Mosaic
+                  <span className="px-2 py-1.5 rounded-lg bg-[#FAF9FF] border border-[#E7E5EF] text-[#53535F] text-center">
+                    Split
                   </span>
-                  <span className="px-2.5 py-1.5 rounded-lg bg-[#FAF9FF] border border-[#E7E5EF] text-[#53535F] text-center">
-                    Classic
-                  </span>
-                  <span className="px-2.5 py-1.5 rounded-lg bg-[#FAF9FF] border border-[#E7E5EF] text-[#53535F] text-center">
-                    Photostrip
+                  <span className="px-2 py-1.5 rounded-lg bg-[#FAF9FF] border border-[#E7E5EF] text-[#53535F] text-center">
+                    Minimal
                   </span>
                 </div>
               </div>

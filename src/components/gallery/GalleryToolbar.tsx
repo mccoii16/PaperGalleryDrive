@@ -5,15 +5,12 @@ import {
   Grid2x2,
   Grid3x3,
   Heart,
-  LayoutGrid,
-  Rows3,
   Send,
   SlidersHorizontal,
 } from 'lucide-react';
 import type {
   DensityLevel,
   GallerySortOption,
-  GalleryViewLayout,
   ResolvedGalleryTheme,
 } from '../../utils/galleryGridUtils';
 
@@ -34,9 +31,6 @@ interface GalleryToolbarProps {
   showFavoritesTab: boolean;
   canSubmitFavorites: boolean;
   onOpenSubmitFavorites: () => void;
-  activeLayout: GalleryViewLayout;
-  onChangeLayout: (layout: GalleryViewLayout) => void;
-  showPhotostripOption: boolean;
   density: DensityLevel;
   onChangeDensity: (density: DensityLevel) => void;
   sortBy: GallerySortOption;
@@ -48,17 +42,11 @@ interface GalleryToolbarProps {
 }
 
 const DENSITY_LABELS: Record<DensityLevel, string> = {
-  [-1]: 'Compact thumbnails',
-  0: 'Standard five-column grid',
-  1: 'Large thumbnails',
-  2: 'Extra large thumbnails',
+  [-1]: 'Compact masonry columns',
+  0: 'Standard masonry columns',
+  1: 'Large masonry photos',
+  2: 'Extra large masonry photos',
 };
-
-const LAYOUT_OPTIONS: Array<{ id: GalleryViewLayout; label: string }> = [
-  { id: 'grid', label: 'Grid' },
-  { id: 'editorial', label: 'Editorial' },
-  { id: 'mosaic', label: 'Masonry' },
-];
 
 const SORT_OPTIONS: Array<{ id: GallerySortOption; label: string }> = [
   { id: 'order', label: 'Gallery order' },
@@ -78,9 +66,6 @@ export function GalleryToolbar({
   showFavoritesTab,
   canSubmitFavorites,
   onOpenSubmitFavorites,
-  activeLayout,
-  onChangeLayout,
-  showPhotostripOption,
   density,
   onChangeDensity,
   sortBy,
@@ -134,7 +119,7 @@ export function GalleryToolbar({
       className="sticky top-0 z-20 w-full border-b backdrop-blur-md"
     >
       <div className="w-full px-[3vw] min-h-[60px] sm:h-[80px] flex items-center justify-between gap-4">
-        {/* Left: Horizontally scrollable clean typographic tabs with thin purple active underline */}
+        {/* Left: Horizontally scrollable clean typographic chapter tabs */}
         <nav
           aria-label="Gallery sections"
           role="tablist"
@@ -246,7 +231,7 @@ export function GalleryToolbar({
           })}
         </nav>
 
-        {/* Right: Thumbnail size range control (grid mode) + Compact View menu */}
+        {/* Right: Masonry column density slider + Compact Sort & Selection menu */}
         <div className="flex items-center gap-2 sm:gap-3.5 shrink-0">
           {activeTab === 'favorites' && favoritesCount > 0 && canSubmitFavorites && (
             <button
@@ -274,62 +259,60 @@ export function GalleryToolbar({
             </button>
           )}
 
-          {/* Thumbnail size range control between grid icons */}
-          {activeLayout === 'grid' && (
-            <div
-              className="hidden sm:flex items-center gap-2"
-              aria-label="Thumbnail size"
-              style={
-                {
-                  '--pc-slider-accent': theme.accent,
-                  '--pc-slider-track': theme.isDark ? 'rgba(255,255,255,0.22)' : '#DCDCE4',
-                  '--pc-slider-thumb-ring': theme.pageBg,
-                } as React.CSSProperties
-              }
+          {/* Masonry Thumbnail Density Slider */}
+          <div
+            className="hidden sm:flex items-center gap-2"
+            aria-label="Thumbnail size"
+            style={
+              {
+                '--pc-slider-accent': theme.accent,
+                '--pc-slider-track': theme.isDark ? 'rgba(255,255,255,0.22)' : '#DCDCE4',
+                '--pc-slider-thumb-ring': theme.pageBg,
+              } as React.CSSProperties
+            }
+          >
+            <button
+              type="button"
+              onClick={() => onChangeDensity(Math.max(-1, density - 1) as DensityLevel)}
+              disabled={density <= -1}
+              aria-label="Smaller thumbnails"
+              style={{ color: theme.textMuted }}
+              className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-current/6 disabled:opacity-35 transition-colors cursor-pointer"
             >
-              <button
-                type="button"
-                onClick={() => onChangeDensity(Math.max(-1, density - 1) as DensityLevel)}
-                disabled={density <= -1}
-                aria-label="Smaller thumbnails"
-                style={{ color: theme.textMuted }}
-                className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-current/6 disabled:opacity-35 transition-colors cursor-pointer"
-              >
-                <Grid3x3 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              <Grid3x3 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
 
-              <input
-                type="range"
-                min={-1}
-                max={2}
-                step={1}
-                value={density}
-                onChange={(e) => onChangeDensity(Number(e.target.value) as DensityLevel)}
-                aria-label="Thumbnail size"
-                aria-valuetext={DENSITY_LABELS[density]}
-                data-testid="thumbnail-size-slider"
-                className="pc-density-range w-[92px] md:w-[108px] h-6"
-              />
+            <input
+              type="range"
+              min={-1}
+              max={2}
+              step={1}
+              value={density}
+              onChange={(e) => onChangeDensity(Number(e.target.value) as DensityLevel)}
+              aria-label="Thumbnail size"
+              aria-valuetext={DENSITY_LABELS[density]}
+              data-testid="thumbnail-size-slider"
+              className="pc-density-range w-[92px] md:w-[108px] h-6"
+            />
 
-              <button
-                type="button"
-                onClick={() => onChangeDensity(Math.min(2, density + 1) as DensityLevel)}
-                disabled={density >= 2}
-                aria-label="Larger thumbnails"
-                style={{ color: theme.textMuted }}
-                className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-current/6 disabled:opacity-35 transition-colors cursor-pointer"
-              >
-                <Grid2x2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </div>
-          )}
+            <button
+              type="button"
+              onClick={() => onChangeDensity(Math.min(2, density + 1) as DensityLevel)}
+              disabled={density >= 2}
+              aria-label="Larger thumbnails"
+              style={{ color: theme.textMuted }}
+              className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-current/6 disabled:opacity-35 transition-colors cursor-pointer"
+            >
+              <Grid2x2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
 
-          {/* Compact View Menu: Layout options, Sorting & Multi-select */}
+          {/* Compact Sort & Selection Menu (No alternative layout switcher) */}
           <div ref={viewMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setViewMenuOpen((open) => !open)}
-              aria-label="View and sort options"
+              aria-label="Sort and selection options"
               aria-haspopup="menu"
               aria-expanded={viewMenuOpen}
               style={{
@@ -339,68 +322,21 @@ export function GalleryToolbar({
               className="min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-[12.5px] font-medium hover:bg-current/5 transition-colors whitespace-nowrap cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 opacity-80" strokeWidth={1.75} aria-hidden="true" />
-              <span className="hidden md:inline">View</span>
+              <span className="hidden md:inline">Sort</span>
               <ChevronDown className="w-3.5 h-3.5 opacity-65" strokeWidth={1.75} aria-hidden="true" />
             </button>
 
             {viewMenuOpen && (
               <div
                 role="menu"
-                aria-label="Gallery view options"
+                aria-label="Gallery sort and selection options"
                 style={{
                   backgroundColor: theme.isDark ? '#1B1B21' : '#FFFFFF',
                   borderColor: theme.borderSubtle,
                   color: theme.textPrimary,
                 }}
-                className="absolute right-0 mt-2 w-56 rounded-xl border py-2 shadow-[0_12px_32px_rgba(17,17,20,0.14)] z-40"
+                className="pc-menu-pop absolute right-0 mt-2 w-56 rounded-xl border py-2 shadow-[0_12px_32px_rgba(17,17,20,0.14)] z-40"
               >
-                <p
-                  style={{ color: theme.textMuted }}
-                  className="px-3.5 pb-1 text-[11px] font-medium"
-                >
-                  Layout
-                </p>
-                {[
-                  ...LAYOUT_OPTIONS,
-                  ...(showPhotostripOption
-                    ? [{ id: 'photostrip' as const, label: 'Photostrips' }]
-                    : []),
-                ].map((opt) => {
-                  const active = activeLayout === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={active}
-                      onClick={() => {
-                        onChangeLayout(opt.id);
-                        setViewMenuOpen(false);
-                      }}
-                      className="w-full min-h-[40px] px-3.5 py-2 text-left text-[13px] font-medium flex items-center justify-between gap-2 hover:bg-current/6 cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        {opt.id === 'grid' ? (
-                          <Grid2x2 className="w-3.5 h-3.5 opacity-70" strokeWidth={1.75} aria-hidden="true" />
-                        ) : opt.id === 'editorial' ? (
-                          <Rows3 className="w-3.5 h-3.5 opacity-70" strokeWidth={1.75} aria-hidden="true" />
-                        ) : (
-                          <LayoutGrid className="w-3.5 h-3.5 opacity-70" strokeWidth={1.75} aria-hidden="true" />
-                        )}
-                        {opt.label}
-                      </span>
-                      {active && (
-                        <Check className="w-3.5 h-3.5" style={{ color: theme.accent }} strokeWidth={2} aria-hidden="true" />
-                      )}
-                    </button>
-                  );
-                })}
-
-                <div
-                  style={{ borderColor: theme.borderSubtle }}
-                  className="my-1.5 border-t"
-                />
-
                 <p
                   style={{ color: theme.textMuted }}
                   className="px-3.5 pb-1 text-[11px] font-medium"
@@ -423,45 +359,48 @@ export function GalleryToolbar({
                     >
                       <span>{opt.label}</span>
                       {active && (
-                        <Check className="w-3.5 h-3.5" style={{ color: theme.accent }} strokeWidth={2} aria-hidden="true" />
+                        <Check
+                          className="w-3.5 h-3.5"
+                          style={{ color: theme.accent }}
+                          strokeWidth={2}
+                          aria-hidden="true"
+                        />
                       )}
                     </button>
                   );
                 })}
 
-                {activeLayout === 'grid' && (
-                  <div className="sm:hidden">
-                    <div
-                      style={{ borderColor: theme.borderSubtle }}
-                      className="my-1.5 border-t"
+                <div className="sm:hidden">
+                  <div
+                    style={{ borderColor: theme.borderSubtle }}
+                    className="my-1.5 border-t"
+                  />
+                  <div className="px-3.5 py-2 space-y-1.5">
+                    <span
+                      style={{ color: theme.textMuted }}
+                      className="block text-[11px] font-medium"
+                    >
+                      Thumbnail size
+                    </span>
+                    <input
+                      type="range"
+                      min={-1}
+                      max={2}
+                      step={1}
+                      value={density}
+                      onChange={(e) => onChangeDensity(Number(e.target.value) as DensityLevel)}
+                      aria-label="Thumbnail size"
+                      className="pc-density-range w-full h-6"
+                      style={
+                        {
+                          '--pc-slider-accent': theme.accent,
+                          '--pc-slider-track': theme.isDark ? 'rgba(255,255,255,0.22)' : '#DCDCE4',
+                          '--pc-slider-thumb-ring': theme.isDark ? '#1B1B21' : '#FFFFFF',
+                        } as React.CSSProperties
+                      }
                     />
-                    <div className="px-3.5 py-2 space-y-1.5">
-                      <span
-                        style={{ color: theme.textMuted }}
-                        className="block text-[11px] font-medium"
-                      >
-                        Thumbnail size
-                      </span>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={2}
-                        step={1}
-                        value={density}
-                        onChange={(e) => onChangeDensity(Number(e.target.value) as DensityLevel)}
-                        aria-label="Thumbnail size"
-                        className="pc-density-range w-full h-6"
-                        style={
-                          {
-                            '--pc-slider-accent': theme.accent,
-                            '--pc-slider-track': theme.isDark ? 'rgba(255,255,255,0.22)' : '#DCDCE4',
-                            '--pc-slider-thumb-ring': theme.isDark ? '#1B1B21' : '#FFFFFF',
-                          } as React.CSSProperties
-                        }
-                      />
-                    </div>
                   </div>
-                )}
+                </div>
 
                 {allowBulkDownload && (
                   <>
@@ -481,7 +420,12 @@ export function GalleryToolbar({
                     >
                       <span>{selectionMode ? 'Exit selection mode' : 'Select photos for ZIP'}</span>
                       {selectionMode && (
-                        <Check className="w-3.5 h-3.5" style={{ color: theme.accent }} strokeWidth={2} aria-hidden="true" />
+                        <Check
+                          className="w-3.5 h-3.5"
+                          style={{ color: theme.accent }}
+                          strokeWidth={2}
+                          aria-hidden="true"
+                        />
                       )}
                     </button>
                   </>

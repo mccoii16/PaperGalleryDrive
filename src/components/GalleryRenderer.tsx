@@ -13,17 +13,20 @@ import type {
   PublicGalleryMediaItem,
 } from '../types/gallery';
 import { usePrefersReducedMotion } from '../hooks/useMotion';
-import { buildEditorialBlocks } from '../utils/editorialLayout';
 import { sanitizeExternalUrl, splitIntoZipBatches } from '../utils/galleryUtils';
 import {
   PICLAYA_MARK_ASSET,
   resolveGalleryTheme,
-  resolveInitialGuestLayout,
   sortGalleryMedia,
   type DensityLevel,
   type GallerySortOption,
-  type GalleryViewLayout,
 } from '../utils/galleryGridUtils';
+import {
+  distributeMasonryColumns,
+  getNormalizedAspectRatio,
+  getPublicGalleryMasonryColumns,
+  resolveCanonicalGalleryLayout,
+} from '../utils/masonryLayout';
 import { GalleryHeader } from './gallery/GalleryHeader';
 import { GalleryCover } from './gallery/GalleryCover';
 import { GalleryToolbar, type GalleryChapterTab } from './gallery/GalleryToolbar';
@@ -85,10 +88,10 @@ export function GalleryRenderer({
   onShareLink,
   onSubmitFavorites,
 }: GalleryRendererProps) {
+  // Backward-compatible canonical layout resolution (all saved modes safely resolve to 'masonry')
+  const canonicalLayout = resolveCanonicalGalleryLayout(config.layout);
+
   const [activeCollection, setActiveCollection] = useState<string>('all');
-  const [activeLayout, setActiveLayout] = useState<GalleryViewLayout>(() =>
-    resolveInitialGuestLayout(config.layout, isPreview),
-  );
   const [density, setDensity] = useState<DensityLevel>(0);
   const [sortBy, setSortBy] = useState<GallerySortOption>('order');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -105,15 +108,45 @@ export function GalleryRenderer({
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [footerMarkError, setFooterMarkError] = useState(false);
 
+  // Cache natural dimensions for any images whose metadata omitted width/height
+  const [dimCache, setDimCache] = useState<Record<string, { w: number; h: number }>>({});
+
   const initialBatchSize = isPreview ? 15 : 30;
   const [visibleCount, setVisibleCount] = useState(initialBatchSize);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
   const animatedIdsRef = useRef<Set<string>>(new Set());
-  const prevLayoutPropRef = useRef(config.layout);
 
-  // FLIP & visible scroll-anchor snapshot for smooth 240ms density / filter transitions
+  // Track gallery root width so both live full-page and editor responsive preview compute exact 5 / 3 / 2 masonry columns
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+
+  useEffect(() => {
+    const el = rootRef.current;
+    const measure = () => {
+      const measured = el?.clientWidth || window.innerWidth;
+      if (measured > 0) setContainerWidth(measured);
+    };
+    measure();
+
+    if (typeof ResizeObserver === 'undefined' || !el) {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+
+    const observer = new ResizeObserver(() => measure());
+    observer.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
+  // FLIP & visible scroll-anchor snapshot for smooth 240ms density / filter / sort transitions
   const pendingFlipRef = useRef<{
     rects: Map<string, DOMRect>;
     anchorId: string | null;
@@ -123,14 +156,6 @@ export function GalleryRenderer({
   const reducedMotion = usePrefersReducedMotion();
   const theme = useMemo(() => resolveGalleryTheme(config), [config]);
 
-  // Sync layout when photographer actively changes layout inside the editor live preview
-  useEffect(() => {
-    if (prevLayoutPropRef.current !== config.layout) {
-      prevLayoutPropRef.current = config.layout;
-      setActiveLayout(resolveInitialGuestLayout(config.layout, isPreview));
-    }
-  }, [config.layout, isPreview]);
-
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
@@ -139,7 +164,6 @@ export function GalleryRenderer({
     return primary ? [primary] : [];
   }, [media, config.coverMediaId]);
 
-  // Separate optional "Highlights" chapter (only if actually configured in this gallery) from other chapters
   const { highlightsTab, chapterTabs } = useMemo(() => {
     const countsByCollection = new Map<string, number>();
     for (const item of media) {
@@ -183,8 +207,32 @@ export function GalleryRenderer({
     [filteredAndSortedMedia, visibleCount],
   );
 
-  const editorialBlocks = useMemo(() => buildEditorialBlocks(displayedMedia), [displayedMedia]);
   const hasMoreMedia = displayedMedia.length < filteredAndSortedMedia.length;
+
+  // Responsive shortest-column masonry distribution (5 desktop / 3 tablet / 2 mobile, adjusted by density slider)
+  const masonryColumnCount = useMemo(
+    () => getPublicGalleryMasonryColumns(containerWidth, density),
+    [containerWidth, density],
+  );
+
+  const masonryDistribution = useMemo(() => {
+    return distributeMasonryColumns(displayedMedia, masonryColumnCount, (item) => {
+      const cached = dimCache[item.id];
+      const w = item.width || cached?.w || null;
+      const h = item.height || cached?.h || null;
+      const ratio = getNormalizedAspectRatio(w, h, Boolean(item.isPhotostrip));
+      // Height weight = 1 / (width / height) = height / width
+      return 1 / ratio;
+    });
+  }, [displayedMedia, masonryColumnCount, dimCache]);
+
+  const handleNaturalDimensions = useCallback((mediaId: string, w: number, h: number) => {
+    setDimCache((prev) => {
+      const existing = prev[mediaId];
+      if (existing && existing.w === w && existing.h === h) return prev;
+      return { ...prev, [mediaId]: { w, h } };
+    });
+  }, []);
 
   useEffect(() => {
     if (!hasMoreMedia || !loadMoreRef.current) return;
@@ -234,7 +282,6 @@ export function GalleryRenderer({
     const container = gridContainerRef.current;
     if (!container) return;
 
-    // 1. Preserve visible anchor scroll position on full-page views
     if (!isPreview && snapshot.anchorId) {
       const anchorEl = container.querySelector<HTMLElement>(
         `[data-photo-tile-id="${CSS.escape(snapshot.anchorId)}"]`,
@@ -250,7 +297,6 @@ export function GalleryRenderer({
 
     if (reducedMotion) return;
 
-    // 2. Smooth 240ms FLIP transition for surviving tiles (compositor-only transform/opacity)
     const tiles = container.querySelectorAll<HTMLElement>('[data-photo-tile-id]');
     tiles.forEach((el) => {
       const id = el.dataset.photoTileId;
@@ -300,7 +346,7 @@ export function GalleryRenderer({
         );
       }
     });
-  }, [density, activeCollection, activeLayout, sortBy, isPreview, reducedMotion]);
+  }, [density, activeCollection, sortBy, masonryColumnCount, isPreview, reducedMotion]);
 
   const handleSelectTab = useCallback(
     (tabId: string) => {
@@ -318,15 +364,6 @@ export function GalleryRenderer({
       setDensity(nextDensity);
     },
     [density, captureGridSnapshot],
-  );
-
-  const handleChangeLayout = useCallback(
-    (nextLayout: GalleryViewLayout) => {
-      if (nextLayout === activeLayout) return;
-      captureGridSnapshot();
-      setActiveLayout(nextLayout);
-    },
-    [activeLayout, captureGridSnapshot],
   );
 
   const handleChangeSort = useCallback(
@@ -407,41 +444,14 @@ export function GalleryRenderer({
   const safeWebsiteUrl = sanitizeExternalUrl(config.websiteUrl);
   const safeFacebookUrl = sanitizeExternalUrl(config.facebookUrl);
 
-  const showPhotostripOption =
-    config.layout === 'photostrip' || media.some((m) => m.isPhotostrip);
-
   const GalleryMainTag = isPreview ? 'div' : 'main';
 
-  const renderTile = (
-    item: PublicGalleryMediaItem,
-    index: number,
-    options: { isUniformGrid: boolean; aspectOverrideClass?: string },
-  ) => (
-    <GalleryTile
-      key={item.id}
-      item={item}
-      index={index}
-      eventName={eventName}
-      businessName={config.businessName || 'Piclaya'}
-      theme={theme}
-      isUniformGrid={options.isUniformGrid}
-      aspectOverrideClass={options.aspectOverrideClass}
-      isPhotostripLayout={activeLayout === 'photostrip'}
-      isFavorite={favoriteSet.has(item.id)}
-      isSelected={selectedSet.has(item.id)}
-      selectionMode={selectionMode}
-      allowIndividualDownload={allowIndividualDownload}
-      reducedMotion={reducedMotion}
-      animatedIdsRef={animatedIdsRef}
-      onOpen={handleOpenTile}
-      onToggleSelect={toggleSelect}
-      onToggleFavorite={onToggleFavorite}
-      onDownloadSingle={onDownloadSingle}
-    />
-  );
+  const gapPx =
+    config.imageSpacing === 'tight' ? 8 : config.imageSpacing === 'airy' ? 12 : 10;
 
   return (
     <div
+      ref={rootRef}
       style={{
         backgroundColor: theme.pageBg,
         color: theme.textPrimary,
@@ -475,7 +485,7 @@ export function GalleryRenderer({
       )}
 
       <GalleryMainTag>
-        {/* 2. Full-Width Cover — clamp(240px, 22vw, 360px), 650ms clipped wipe, left-side scrim */}
+        {/* 2. Full-Width Cover */}
         <GalleryCover
           eventName={eventName}
           eventDate={eventDate}
@@ -485,7 +495,7 @@ export function GalleryRenderer({
           reducedMotion={reducedMotion}
         />
 
-        {/* 3. Single Sticky Toolbar — 76-88px desktop, purple active underline, density slider & view menu */}
+        {/* 3. Single Sticky Toolbar — Chapters, Favorites, Masonry Density Slider & Sort */}
         <GalleryToolbar
           theme={theme}
           totalCount={media.length}
@@ -497,9 +507,6 @@ export function GalleryRenderer({
           showFavoritesTab={Boolean(onToggleFavorite)}
           canSubmitFavorites={Boolean(onSubmitFavorites)}
           onOpenSubmitFavorites={() => setShowFavoritesModal(true)}
-          activeLayout={activeLayout}
-          onChangeLayout={handleChangeLayout}
-          showPhotostripOption={showPhotostripOption}
           density={density}
           onChangeDensity={handleChangeDensity}
           sortBy={sortBy}
@@ -510,7 +517,7 @@ export function GalleryRenderer({
           onToggleSelectionMode={handleToggleSelectionMode}
         />
 
-        {/* 4. Full-Bleed Five-Column Gallery Grid (2vw horizontal padding, 10px gap, 8px radius, ~0.92 aspect) */}
+        {/* 4. Full-Bleed Responsive Shortest-Column Masonry Gallery (5 Desktop / 3 Tablet / 2 Mobile) */}
         <section
           aria-label="Gallery photographs"
           className="w-full px-[2vw] pt-5 sm:pt-6 pb-16"
@@ -557,91 +564,57 @@ export function GalleryRenderer({
             <div
               ref={gridContainerRef}
               data-testid="gallery-grid"
-              data-layout={activeLayout}
+              data-layout={canonicalLayout}
               data-density={density}
+              data-columns={masonryColumnCount}
             >
-              {activeLayout === 'grid' ? (
-                <div
-                  className="pc-gallery-grid"
-                  data-density={density}
-                  data-testid="five-column-grid"
-                >
-                  {displayedMedia.map((item, idx) =>
-                    renderTile(item, idx, { isUniformGrid: true }),
-                  )}
-                </div>
-              ) : activeLayout === 'editorial' ? (
-                <div className="space-y-4 sm:space-y-5">
-                  {editorialBlocks.map((block, blockIdx) => {
-                    if (block.kind === 'feature') {
-                      const entry = block.items[0];
+              <div
+                data-testid="masonry-gallery-columns"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: `repeat(${masonryColumnCount}, minmax(0, 1fr))`,
+                  gap: `${gapPx}px`,
+                  alignItems: 'start',
+                }}
+              >
+                {masonryDistribution.columns.map((colItems, colIdx) => (
+                  <div
+                    key={`gallery-masonry-col-${colIdx}`}
+                    data-testid={`gallery-masonry-col-${colIdx}`}
+                    style={{ gap: `${gapPx}px` }}
+                    className="flex flex-col min-w-0"
+                  >
+                    {colItems.map(({ item, index }) => {
+                      const cached = dimCache[item.id];
+                      const effectiveItem =
+                        cached && (!item.width || !item.height)
+                          ? { ...item, width: cached.w, height: cached.h }
+                          : item;
                       return (
-                        <div key={`ed-feat-${entry.item.id}`} className="w-full">
-                          {renderTile(entry.item, entry.index, {
-                            isUniformGrid: false,
-                            aspectOverrideClass: 'aspect-[16/10] sm:aspect-[16/9]',
-                          })}
-                        </div>
+                        <GalleryTile
+                          key={item.id}
+                          item={effectiveItem}
+                          index={index}
+                          eventName={eventName}
+                          businessName={config.businessName || 'Piclaya'}
+                          theme={theme}
+                          isFavorite={favoriteSet.has(item.id)}
+                          isSelected={selectedSet.has(item.id)}
+                          selectionMode={selectionMode}
+                          allowIndividualDownload={allowIndividualDownload}
+                          reducedMotion={reducedMotion}
+                          animatedIdsRef={animatedIdsRef}
+                          onOpen={handleOpenTile}
+                          onToggleSelect={toggleSelect}
+                          onToggleFavorite={onToggleFavorite}
+                          onDownloadSingle={onDownloadSingle}
+                          onNaturalDimensions={handleNaturalDimensions}
+                        />
                       );
-                    }
-                    if (block.kind === 'diptych') {
-                      return (
-                        <div
-                          key={`ed-dip-${blockIdx}-${block.items[0].item.id}`}
-                          className="grid sm:grid-cols-2 gap-[10px]"
-                        >
-                          {block.items.map((entry) =>
-                            renderTile(entry.item, entry.index, {
-                              isUniformGrid: false,
-                              aspectOverrideClass: 'aspect-[4/5]',
-                            }),
-                          )}
-                        </div>
-                      );
-                    }
-                    const [first, second] = block.items;
-                    const firstWide = !block.flip;
-                    return (
-                      <div
-                        key={`ed-asym-${blockIdx}-${first.item.id}`}
-                        className="grid md:grid-cols-12 gap-[10px] items-stretch"
-                      >
-                        <div className={firstWide ? 'md:col-span-7' : 'md:col-span-5'}>
-                          {renderTile(first.item, first.index, {
-                            isUniformGrid: false,
-                            aspectOverrideClass: firstWide
-                              ? 'aspect-[4/3] md:h-full'
-                              : 'aspect-[3/4] md:h-full',
-                          })}
-                        </div>
-                        <div className={firstWide ? 'md:col-span-5' : 'md:col-span-7'}>
-                          {renderTile(second.item, second.index, {
-                            isUniformGrid: false,
-                            aspectOverrideClass: firstWide
-                              ? 'aspect-[3/4] md:h-full'
-                              : 'aspect-[4/3] md:h-full',
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : activeLayout === 'mosaic' ? (
-                <div className="columns-2 md:columns-3 lg:columns-4 gap-[10px] space-y-[10px]">
-                  {displayedMedia.map((item, idx) => (
-                    <div key={item.id} className="break-inside-avoid">
-                      {renderTile(item, idx, { isUniformGrid: false })}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                /* Uncut vertical 2x6 photostrips */
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-[14px]">
-                  {displayedMedia.map((item, idx) =>
-                    renderTile(item, idx, { isUniformGrid: false }),
-                  )}
-                </div>
-              )}
+                    })}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

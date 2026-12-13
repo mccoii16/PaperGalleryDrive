@@ -2,7 +2,7 @@ export type GalleryStatus = 'draft' | 'published' | 'expired' | 'archived';
 
 export type AccessMode = 'unlisted' | 'password' | 'private';
 
-export type GalleryLayoutMode = 'editorial' | 'mosaic' | 'classic' | 'photostrip';
+export type GalleryLayoutMode = 'masonry' | 'editorial' | 'mosaic' | 'classic' | 'photostrip';
 
 export type CoverStyle = 'fullscreen' | 'split' | 'minimal';
 

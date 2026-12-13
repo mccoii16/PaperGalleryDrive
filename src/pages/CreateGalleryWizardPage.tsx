@@ -28,7 +28,6 @@ import type {
   EventCategory,
   GalleryCollection,
   GalleryDesignConfig,
-  GalleryLayoutMode,
   GalleryMediaItem,
   GalleryRecord,
 } from '../types/gallery';
@@ -893,33 +892,8 @@ export function CreateGalleryWizardPage() {
           <div className="space-y-1">
             <h2 className="font-editorial text-3xl">Customize appearance</h2>
             <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-              Select your starting layout and theme. You can fine-tune every visual control inside the full Live Gallery Editor right after creating.
+              Set your cover style, theme, and welcome message. Every photo — portrait, landscape, or uncut 2×6 photobooth strip — fits naturally in responsive masonry, and you can fine-tune every visual control inside the Live Gallery Editor right after creating.
             </p>
-          </div>
-
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {(
-              [
-                { id: 'editorial', title: 'Editorial', desc: 'Cinematic spreads & magazine chapters' },
-                { id: 'mosaic', title: 'Mosaic', desc: 'Natural-aspect responsive masonry' },
-                { id: 'classic', title: 'Classic', desc: 'Balanced uniform grid' },
-                { id: 'photostrip', title: 'Photostrip', desc: 'Uncut vertical 2×6 strips' },
-              ] as Array<{ id: GalleryLayoutMode; title: string; desc: string }>
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setDesignConfig((prev) => ({ ...prev, layout: opt.id }))}
-                className={`p-4 text-left border transition-colors ${
-                  designConfig.layout === opt.id
-                    ? 'border-[#191919] dark:border-[#F5F3EF] bg-[#F9F8F5] dark:bg-[#22201E]'
-                    : 'border-[#191919]/12 dark:border-white/12'
-                }`}
-              >
-                <p className="font-semibold text-sm">{opt.title}</p>
-                <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1">{opt.desc}</p>
-              </button>
-            ))}
           </div>
 
           <div className="grid sm:grid-cols-3 gap-5 pt-2">

@@ -6,6 +6,7 @@ import {
   getTileFraming,
   type ResolvedGalleryTheme,
 } from '../../utils/galleryGridUtils';
+import { getNormalizedAspectRatio } from '../../utils/masonryLayout';
 import { PhotostripFrame, SafeImage } from '../SafeImage';
 
 interface GalleryTileProps {
@@ -14,9 +15,6 @@ interface GalleryTileProps {
   eventName: string;
   businessName: string;
   theme: ResolvedGalleryTheme;
-  isUniformGrid: boolean;
-  aspectOverrideClass?: string;
-  isPhotostripLayout: boolean;
   isFavorite: boolean;
   isSelected: boolean;
   selectionMode: boolean;
@@ -27,6 +25,7 @@ interface GalleryTileProps {
   onToggleSelect: (mediaId: string) => void;
   onToggleFavorite?: (mediaId: string) => void;
   onDownloadSingle?: (item: PublicGalleryMediaItem) => Promise<void> | void;
+  onNaturalDimensions?: (mediaId: string, width: number, height: number) => void;
 }
 
 export function GalleryTile({
@@ -35,9 +34,6 @@ export function GalleryTile({
   eventName,
   businessName,
   theme,
-  isUniformGrid,
-  aspectOverrideClass,
-  isPhotostripLayout,
   isFavorite,
   isSelected,
   selectionMode,
@@ -48,6 +44,7 @@ export function GalleryTile({
   onToggleSelect,
   onToggleFavorite,
   onDownloadSingle,
+  onNaturalDimensions,
 }: GalleryTileProps) {
   const figureRef = useRef<HTMLElement | null>(null);
   const alreadyAnimated = animatedIdsRef.current.has(item.id);
@@ -92,8 +89,10 @@ export function GalleryTile({
     return () => window.clearTimeout(timer);
   }, [revealState, index, reducedMotion]);
 
-  const isStrip = isPhotostripLayout || item.isPhotostrip;
+  const isStrip = Boolean(item.isPhotostrip);
+  const hasStripFrames = isStrip && Boolean(item.stripFrames && item.stripFrames.length > 0);
   const framing = getTileFraming(item);
+  const naturalAspectRatio = getNormalizedAspectRatio(item.width, item.height, isStrip);
   const revealDelayMs = computeTileRevealDelayMs(index % 6, reducedMotion);
 
   const handleOpenClick = () => {
@@ -121,20 +120,17 @@ export function GalleryTile({
     void onDownloadSingle(item);
   };
 
-  const aspectClass = isUniformGrid
-    ? 'aspect-[23/25]'
-    : aspectOverrideClass || '';
-
   return (
     <figure
       ref={figureRef}
       data-photo-tile-id={item.id}
       data-testid="gallery-photo-tile"
+      data-aspect-ratio={naturalAspectRatio.toFixed(3)}
       className={`pc-tile group relative rounded-[8px] overflow-hidden ${
         revealState === 'animating' ? 'pc-tile-reveal' : ''
       }`}
       style={{
-        backgroundColor: isStrip ? 'transparent' : theme.tilePlaceholderBg,
+        backgroundColor: hasStripFrames ? 'transparent' : theme.tilePlaceholderBg,
         opacity: revealState === 'idle' ? 0 : 1,
         animationDelay: revealState === 'animating' ? `${revealDelayMs}ms` : undefined,
         outline: isSelected ? `2px solid ${theme.accent}` : undefined,
@@ -153,27 +149,40 @@ export function GalleryTile({
               : `Select ${item.filename}`
             : `View photograph ${item.filename}`
         }
-        className="block w-full h-full text-left cursor-pointer focus-visible:outline-offset-[-2px]"
+        className="block w-full text-left cursor-pointer focus-visible:outline-offset-[-2px]"
       >
-        {isStrip && item.stripFrames && item.stripFrames.length > 0 ? (
+        {hasStripFrames && item.stripFrames ? (
           <PhotostripFrame
             frames={item.stripFrames}
             caption={item.stripCaption || eventName}
             alt={item.filename}
             brandName={businessName}
-            className={isUniformGrid ? 'h-full w-auto mx-auto' : ''}
           />
         ) : (
-          <div className={`w-full overflow-hidden ${aspectClass}`}>
+          <div
+            style={{ aspectRatio: String(naturalAspectRatio) }}
+            className="w-full overflow-hidden"
+          >
             <SafeImage
               src={item.thumbUrl}
               fallbackSrc={item.fallbackThumbUrl}
               alt={item.filename}
-              loading={index < 10 ? 'eager' : 'lazy'}
+              loading={index < 12 ? 'eager' : 'lazy'}
               fetchPriority={index < 5 ? 'high' : 'auto'}
-              className={`pc-tile-img w-full ${
-                aspectClass ? 'h-full' : 'h-auto'
-              } ${framing.objectFit === 'contain' ? 'object-contain p-1' : 'object-cover'}`}
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                if (
+                  onNaturalDimensions &&
+                  img.naturalWidth > 0 &&
+                  img.naturalHeight > 0 &&
+                  (!item.width || !item.height)
+                ) {
+                  onNaturalDimensions(item.id, img.naturalWidth, img.naturalHeight);
+                }
+              }}
+              className={`pc-tile-img w-full h-full ${
+                isStrip ? 'object-contain bg-white' : 'object-cover'
+              }`}
               style={{
                 objectPosition: framing.objectPosition,
               }}
@@ -203,7 +212,7 @@ export function GalleryTile({
         </button>
       )}
 
-      {/* Top-right white circular Favorite & Download buttons (separate accessible sibling buttons) */}
+      {/* Top-right white circular Favorite & Download buttons */}
       {(onToggleFavorite || (allowIndividualDownload && onDownloadSingle)) && (
         <div
           data-pinned={isFavorite ? 'true' : 'false'}

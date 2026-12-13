@@ -37,8 +37,8 @@ export function HeroSection({ isSignedIn, reducedMotion }: HeroSectionProps) {
             style={delay(70)}
             className={`${animClass} mt-4 sm:mt-5 text-[16px] sm:text-[18px] leading-[1.55] text-[#53535F] max-w-[560px] mx-auto font-normal`}
           >
-            Paste a folder link, choose a layout, and share your photos with a link or QR code. No
-            need to upload them again.
+            Paste a folder link, customize your gallery, and share your photos with a link or QR
+            code. No need to upload them again.
           </p>
 
           {/* Primary & Secondary CTAs */}

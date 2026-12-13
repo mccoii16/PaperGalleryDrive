@@ -4,7 +4,7 @@ import type {
   PublicGalleryMediaItem,
 } from '../types/gallery';
 
-export type GalleryViewLayout = 'grid' | 'editorial' | 'mosaic' | 'photostrip';
+export type GalleryViewLayout = 'masonry';
 export type GallerySortOption = 'order' | 'newest' | 'oldest' | 'filename';
 export type DensityLevel = -1 | 0 | 1 | 2;
 
@@ -92,20 +92,17 @@ export function resolveGalleryTheme(config: GalleryDesignConfig): ResolvedGaller
 }
 
 /**
- * Computes the responsive grid column count for a given container/viewport width and density offset.
+ * Computes the responsive masonry column count for a given container/viewport width and density offset.
  * Default (density = 0):
- * - >= 1200px: 5 columns (exact, including wide monitors)
- * - 900–1199px: 4 columns
- * - 640–899px: 3 columns
- * - < 640px: 2 columns
+ * - >= 1200px: 5 masonry columns
+ * - 768–1199px: 3 masonry columns
+ * - < 768px: 2 masonry columns
  */
 export function computeGridColumns(widthPx: number, density: DensityLevel = 0): number {
   let base: number;
   if (widthPx >= 1200) {
     base = 5;
-  } else if (widthPx >= 900) {
-    base = 4;
-  } else if (widthPx >= 640) {
+  } else if (widthPx >= 768) {
     base = 3;
   } else {
     base = 2;
@@ -113,27 +110,21 @@ export function computeGridColumns(widthPx: number, density: DensityLevel = 0): 
 
   // density: -1 = denser (+1 col), 0 = default, 1 = larger (-1 col), 2 = extra large (-2 cols)
   const adjusted = base - density;
-  const minCols = widthPx < 640 ? 1 : 2;
-  const maxCols = widthPx >= 1200 ? 6 : widthPx >= 900 ? 5 : widthPx >= 640 ? 4 : 3;
+  const minCols = widthPx < 768 ? 1 : 2;
+  const maxCols = widthPx >= 1200 ? 6 : widthPx >= 768 ? 4 : 3;
   return Math.max(minCols, Math.min(maxCols, adjusted));
 }
 
 /**
- * Maps saved GalleryLayoutMode to the initial guest view layout without mutating saved data.
- * - Uncut photostrips stay in 'photostrip'.
- * - On public galleries, standard/legacy masonry/editorial defaults open in the 5-column 'grid'
- *   while retaining Editorial and Masonry in the View menu.
- * - In the editor live preview, 'classic' maps to 'grid' and other layouts reflect the selected style.
+ * Backward-compatible canonical layout resolver.
+ * Safely resolves all legacy layout values ('editorial', 'classic', 'mosaic', 'photostrip')
+ * to unified responsive 'masonry' without modifying saved database records.
  */
 export function resolveInitialGuestLayout(
-  savedLayout: GalleryLayoutMode,
-  isPreview = false,
+  _savedLayout?: GalleryLayoutMode | string | null,
+  _isPreview = false,
 ): GalleryViewLayout {
-  if (savedLayout === 'photostrip') return 'photostrip';
-  if (isPreview) {
-    return savedLayout === 'classic' ? 'grid' : savedLayout;
-  }
-  return 'grid';
+  return 'masonry';
 }
 
 /**

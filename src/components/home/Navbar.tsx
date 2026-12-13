@@ -15,7 +15,7 @@ import { PiclayaLogo } from '../PiclayaLogo';
 
 const NAV_LINKS = [
   { label: 'How it works', href: '#how-it-works' },
-  { label: 'Gallery styles', href: '#gallery-styles' },
+  { label: 'Gallery preview', href: '#gallery-styles' },
   { label: 'Features', href: '#features' },
   { label: 'Pricing', href: '#pricing' },
   { label: 'FAQ', href: '#faq' },

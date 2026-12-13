@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Download, FolderOpen, Heart } from 'lucide-react';
+import { ChevronDown, Download, FolderOpen, Heart } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SafeImage } from '../components/SafeImage';
 import { buildFavoritesCsv, formatEventDate } from '../utils/galleryUtils';
@@ -9,6 +9,10 @@ export function CollectionsPage() {
   const { galleries, collections, media, favorites, pushToast } = useApp();
   const [activeTab, setActiveTab] = useState<'favorites' | 'collections'>('favorites');
   const [galleryFilter, setGalleryFilter] = useState<string>('all');
+
+  useEffect(() => {
+    document.title = 'Collections · Piclaya';
+  }, []);
 
   const filteredFavorites = useMemo(() => {
     if (galleryFilter === 'all') return favorites;
@@ -30,7 +34,10 @@ export function CollectionsPage() {
       });
   }, [collections, galleries, media, galleryFilter]);
 
-  const exportCsv = (rows: Array<{ filename: string; galleryName: string; guestName?: string; submittedAt?: string }>, filename: string) => {
+  const exportCsv = (
+    rows: Array<{ filename: string; galleryName: string; guestName?: string; submittedAt?: string }>,
+    filename: string,
+  ) => {
     const csv = buildFavoritesCsv(rows);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -59,76 +66,90 @@ export function CollectionsPage() {
   };
 
   return (
-    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#191919]/10 dark:border-white/10">
-        <div>
-          <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mb-1">
-            Curation &amp; Client Shortlists
+    <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12 space-y-7">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="space-y-1.5">
+          <h1 className="text-[38px] sm:text-[44px] font-semibold tracking-[-0.035em] leading-[1.06] text-[#111114] dark:text-[#F4F4F8]">
+            Collections
+          </h1>
+          <p className="text-[15px] text-[#626270] dark:text-[#A1A1B2]">
+            Review guest favorite shortlists for CSV export and browse chapters organized inside your galleries.
           </p>
-          <h1 className="font-editorial text-4xl font-medium">Collections &amp; Favorites</h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            value={galleryFilter}
-            onChange={(e) => setGalleryFilter(e.target.value)}
-            aria-label="Filter by gallery"
-            className="px-3.5 py-2 text-xs bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12 focus:outline-none"
-          >
-            <option value="all">All galleries</option>
-            {galleries.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.eventName}
-              </option>
-            ))}
-          </select>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="relative min-w-[190px]">
+            <select
+              value={galleryFilter}
+              onChange={(e) => setGalleryFilter(e.target.value)}
+              aria-label="Filter by gallery"
+              className="w-full h-[46px] pl-3.5 pr-9 rounded-[10px] text-[14px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] text-[#111114] dark:text-[#F4F4F8] appearance-none focus:outline-none focus:border-[#7020F8] cursor-pointer"
+            >
+              <option value="all">All galleries</option>
+              {galleries.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.eventName}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+          </div>
 
           {activeTab === 'favorites' && (
             <button
               type="button"
               onClick={handleExportAll}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] whitespace-nowrap"
+              className="inline-flex items-center gap-2 h-[46px] px-4 rounded-[10px] text-[14px] font-semibold bg-[#7020F8] hover:bg-[#5814D4] text-white transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5" /> Export All CSV
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>Export all CSV</span>
             </button>
           )}
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 border-b border-[#191919]/10 dark:border-white/10">
+      <div className="flex items-center gap-6 border-b border-[#E5E5EC] dark:border-[#262730]">
         <button
           type="button"
           onClick={() => setActiveTab('favorites')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
+          className={`inline-flex items-center gap-2 pb-3 text-[14.5px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
             activeTab === 'favorites'
-              ? 'border-[#191919] dark:border-[#F5F3EF] text-[#191919] dark:text-[#F5F3EF]'
-              : 'border-transparent text-[#6E6A67] dark:text-[#A9A4A0]'
+              ? 'border-[#7020F8] text-[#7020F8] dark:text-[#A78BFA] font-semibold'
+              : 'border-transparent text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
           }`}
         >
-          <Heart className="w-3.5 h-3.5" /> Guest Favorites &amp; Print Inquiries (
-          <span className="tabular-nums">{filteredFavorites.length}</span>)
+          <Heart className="w-4 h-4" aria-hidden="true" />
+          <span>Guest favorites</span>
+          <span className="tabular-nums text-[13px] opacity-75">({filteredFavorites.length})</span>
         </button>
+
         <button
           type="button"
           onClick={() => setActiveTab('collections')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
+          className={`inline-flex items-center gap-2 pb-3 text-[14.5px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
             activeTab === 'collections'
-              ? 'border-[#191919] dark:border-[#F5F3EF] text-[#191919] dark:text-[#F5F3EF]'
-              : 'border-transparent text-[#6E6A67] dark:text-[#A9A4A0]'
+              ? 'border-[#7020F8] text-[#7020F8] dark:text-[#A78BFA] font-semibold'
+              : 'border-transparent text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
           }`}
         >
-          <FolderOpen className="w-3.5 h-3.5" /> Gallery Chapters (
-          <span className="tabular-nums">{collectionsWithCounts.length}</span>)
+          <FolderOpen className="w-4 h-4" aria-hidden="true" />
+          <span>Gallery chapters</span>
+          <span className="tabular-nums text-[13px] opacity-75">({collectionsWithCounts.length})</span>
         </button>
       </div>
 
+      {/* Tab Panel */}
       {activeTab === 'favorites' ? (
         filteredFavorites.length === 0 ? (
-          <div className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-12 text-center space-y-2">
-            <h2 className="font-editorial text-2xl">No favorites submitted yet</h2>
-            <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0]">
-              When clients heart photos or submit print requests inside a public gallery, their selections appear here ready for CSV export.
+          <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#17181E] px-6 py-14 text-center space-y-2">
+            <h2 className="text-[20px] font-semibold">No favorites submitted yet</h2>
+            <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2] max-w-lg mx-auto">
+              When guests heart photos or submit print requests inside a shared gallery, their shortlists appear here ready for CSV export.
             </p>
           </div>
         ) : (
@@ -136,12 +157,12 @@ export function CollectionsPage() {
             {filteredFavorites.map((sub) => (
               <article
                 key={sub.id}
-                className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 space-y-4"
+                className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-5 sm:p-6 space-y-4"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-xs text-[#6E6A67] dark:text-[#A9A4A0] flex-wrap">
-                      <span className="font-medium text-[#191919] dark:text-[#F5F3EF]">
+                    <div className="flex items-center gap-2 text-[13px] text-[#626270] dark:text-[#A1A1B2] flex-wrap">
+                      <span className="font-semibold text-[#111114] dark:text-[#F4F4F8]">
                         {sub.guestName || 'Anonymous guest'}
                       </span>
                       {sub.guestEmail && (
@@ -155,9 +176,11 @@ export function CollectionsPage() {
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{formatEventDate(sub.createdAt)}</span>
                     </div>
-                    <h2 className="font-editorial text-2xl font-medium">{sub.galleryName}</h2>
+                    <h2 className="text-[20px] font-semibold tracking-[-0.02em]">
+                      {sub.galleryName}
+                    </h2>
                     {sub.note && (
-                      <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] max-w-2xl">
+                      <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2] max-w-2xl">
                         “{sub.note}”
                       </p>
                     )}
@@ -176,17 +199,18 @@ export function CollectionsPage() {
                         `${sub.id}-favorites.csv`,
                       )
                     }
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 h-10 px-4 rounded-[10px] text-[13.5px] font-semibold border border-[#E5E5EC] dark:border-[#2A2B35] hover:border-[#7020F8] hover:text-[#7020F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" /> Export {sub.filenames.length} CSV
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                    <span>Export {sub.filenames.length} CSV</span>
                   </button>
                 </div>
 
-                <div className="pt-3 border-t border-[#191919]/8 dark:border-white/8">
-                  <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mb-2">
+                <div className="pt-3 border-t border-[#EFEFF5] dark:border-[#262730]">
+                  <p className="text-[12.5px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-2">
                     Selected filenames (<span className="tabular-nums">{sub.filenames.length}</span>)
                   </p>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs font-mono text-[#191919] dark:text-[#F5F3EF]">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12.5px] font-mono text-[#111114] dark:text-[#E4E4EE]">
                     {sub.filenames.map((fn) => (
                       <span key={fn}>{fn}</span>
                     ))}
@@ -196,32 +220,51 @@ export function CollectionsPage() {
             ))}
           </div>
         )
+      ) : collectionsWithCounts.length === 0 ? (
+        <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#17181E] px-6 py-14 text-center space-y-2">
+          <h2 className="text-[20px] font-semibold">No gallery chapters yet</h2>
+          <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2] max-w-lg mx-auto">
+            Create chapters inside any gallery’s Live editor to group photos by ceremony, reception, or session.
+          </p>
+        </div>
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {collectionsWithCounts.map(({ col, gallery, count, coverUrl }) => (
             <article
               key={col.id}
-              className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] overflow-hidden flex flex-col"
+              className="group rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] overflow-hidden flex flex-col"
             >
-              <div className="aspect-[16/10] bg-[#EFECE6] dark:bg-[#22201E] overflow-hidden">
-                <SafeImage src={coverUrl} alt={col.name} className="w-full h-full object-cover" />
+              <div className="aspect-[16/10] bg-[#F4F3F8] dark:bg-[#1E1F27] overflow-hidden">
+                {coverUrl ? (
+                  <SafeImage
+                    src={coverUrl}
+                    alt={col.name}
+                    className="pc-cover-zoom w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-[#8E8E9E]">
+                    <FolderOpen className="w-6 h-6 opacity-50" aria-hidden="true" />
+                  </div>
+                )}
               </div>
               <div className="p-5 flex items-end justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] truncate">
+                  <p className="text-[12.5px] text-[#626270] dark:text-[#A1A1B2] truncate">
                     {gallery?.eventName || 'Gallery'}
                   </p>
-                  <h2 className="font-editorial text-2xl font-medium truncate">{col.name}</h2>
-                  <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] tabular-nums mt-0.5">
-                    {count} photographs
+                  <h2 className="text-[19px] font-semibold tracking-[-0.02em] truncate">
+                    {col.name}
+                  </h2>
+                  <p className="text-[13px] text-[#626270] dark:text-[#A1A1B2] tabular-nums mt-0.5">
+                    {count} {count === 1 ? 'photo' : 'photos'}
                   </p>
                 </div>
                 {gallery && (
                   <Link
                     to={`/editor/${gallery.id}`}
-                    className="text-xs font-medium underline underline-offset-4 hover:text-[#B98094] whitespace-nowrap shrink-0"
+                    className="text-[13.5px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline whitespace-nowrap shrink-0"
                   >
-                    Open Editor
+                    Live editor
                   </Link>
                 )}
               </div>

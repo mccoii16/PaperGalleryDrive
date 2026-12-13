@@ -237,8 +237,8 @@ export interface GalleryRecord {
   slug: string;
   eventName: string;
   clientName: string;
-  eventDate: string; // YYYY-MM-DD
-  category: EventCategory;
+  eventDate: string; // YYYY-MM-DD or empty if omitted
+  category: EventCategory | '';
   description: string;
   status: GalleryStatus;
   accessMode: AccessMode;
@@ -299,6 +299,8 @@ export interface AppSettings {
   defaultExpirationDays: number;
   defaultAllowIndividualDownload: boolean;
   defaultAllowBulkDownload: boolean;
+  defaultAccessMode?: AccessMode | '';
+  defaultAutoSync?: boolean;
   defaultTheme: 'light' | 'dark';
   defaultBackgroundColor: string;
   defaultAccentColor: string;
@@ -346,7 +348,7 @@ export interface PublicGalleryResponse {
     slug: string;
     eventName: string;
     eventDate: string;
-    category: EventCategory;
+    category: EventCategory | '';
     description: string;
     accessMode: AccessMode;
     allowIndividualDownload: boolean;
@@ -498,6 +500,7 @@ export interface WorkspaceBootstrapPayload {
   media: GalleryMediaItem[];
   favorites: FavoriteSubmission[];
   analytics: DailyAnalyticsPoint[];
+  analyticsByGallery?: Record<string, DailyAnalyticsPoint[]>;
   driveAuthorizations: DriveFolderAuthorization[];
   driveStatus: DriveProviderStatus;
   persistence?: PersistenceStatus;

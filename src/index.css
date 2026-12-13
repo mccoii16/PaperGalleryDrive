@@ -186,7 +186,18 @@
 @keyframes pcCardRise {
   from {
     opacity: 0;
-    transform: translate3d(0, 18px, 0);
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pcPanelEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
@@ -213,12 +224,24 @@
 
 .pc-card-rise {
   opacity: 0;
-  transform: translate3d(0, 18px, 0);
-  animation: pcCardRise 440ms var(--pc-ease) forwards;
+  transform: translate3d(0, 12px, 0);
+  animation: pcCardRise 320ms var(--pc-ease) forwards;
+}
+
+.pc-panel-enter {
+  animation: pcPanelEnter 220ms var(--pc-ease) both;
 }
 
 .pc-menu-pop {
   animation: pcMenuPop 175ms var(--pc-ease) both;
+}
+
+.pc-cover-zoom {
+  transition: transform 280ms var(--pc-ease);
+}
+.group:hover .pc-cover-zoom,
+.group:focus-within .pc-cover-zoom {
+  transform: scale(1.025);
 }
 
 .pg-grid-switch {
@@ -523,6 +546,7 @@
   .pc-tile-reveal,
   .pc-heart-pop,
   .pc-card-rise,
+  .pc-panel-enter,
   .pc-menu-pop {
     opacity: 1 !important;
     transform: none !important;
@@ -531,7 +555,9 @@
   }
 
   .pc-tile:hover .pc-tile-img,
-  .pc-tile:focus-within .pc-tile-img {
+  .pc-tile:focus-within .pc-tile-img,
+  .group:hover .pc-cover-zoom,
+  .group:focus-within .pc-cover-zoom {
     transform: none !important;
   }
 

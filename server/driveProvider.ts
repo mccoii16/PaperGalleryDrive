@@ -37,8 +37,8 @@ const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const SETUP_STEPS = [
   'Create a dedicated read-only Google Cloud service account in your Google Cloud project and enable Google Drive API v3.',
   'Generate a JSON key for the service account and add GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY to server-side environment secrets.',
-  'In Google Drive, set your event folder sharing to "Anyone with the link → Viewer" (or share it with the connector email as Viewer).',
-  'Paste the folder link in Step 2 of the Create Gallery wizard. Published galleries automatically sync newly uploaded photos.',
+  'In Google Drive, share your event folder as Viewer with the Piclaya reader email (or set link access to "Anyone with the link → Viewer").',
+  'Paste the folder link on the New gallery page. Published galleries can automatically sync newly uploaded photos.',
 ];
 
 function maskEmail(email: string): string {

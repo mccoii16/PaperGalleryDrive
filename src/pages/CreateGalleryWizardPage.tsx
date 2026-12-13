@@ -1,30 +1,35 @@
-import React, { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
-  FolderSync,
-  HardDrive,
+  Folder,
+  Globe,
   Link2,
+  Loader2,
   Lock,
-  Palette,
-  Plus,
   QrCode,
   RefreshCw,
-  ShieldCheck,
-  Star,
+  Shield,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { WorkspaceApiError, useApp } from '../context/AppContext';
 import { SafeImage } from '../components/SafeImage';
 import { QrShareModal } from '../components/QrShareModal';
 import { UpgradeLimitModal } from '../components/UpgradeLimitModal';
+import { NewGalleryLivePreview } from '../components/new-gallery/NewGalleryLivePreview';
 import type {
   AccessMode,
+  CoverStyle,
   EventCategory,
   GalleryCollection,
   GalleryDesignConfig,
@@ -33,12 +38,24 @@ import type {
 } from '../types/gallery';
 import {
   addDaysIso,
+  buildPublicGalleryUrl,
   createDefaultDesignConfig,
+  daysUntilExpiration,
   extractDriveFolderId,
+  formatEventDate,
   generateShareableSlug,
-  isValidSlug,
   slugifyEventName,
 } from '../utils/galleryUtils';
+import {
+  ACCESS_MODE_OPTIONS,
+  buildMoreOptionsSummary,
+  buildRecentConnectedFolders,
+  findExistingGalleriesForFolder,
+  getAccessModeOption,
+  resolveGalleryNameOnFolderConnect,
+  shouldAutoExpandAccessHelp,
+  validateNewGallerySubmission,
+} from '../utils/newGalleryHelpers';
 
 const CATEGORIES: EventCategory[] = [
   'Wedding',
@@ -49,1188 +66,1461 @@ const CATEGORIES: EventCategory[] = [
   'Other',
 ];
 
-const STEPS = [
-  { num: 1, title: 'Event Info' },
-  { num: 2, title: 'Google Drive' },
-  { num: 3, title: 'Organize' },
-  { num: 4, title: 'Appearance' },
-  { num: 5, title: 'Privacy' },
-  { num: 6, title: 'Publish' },
-];
+function GoogleDriveMark() {
+  return (
+    <svg viewBox="0 0 87.3 78" className="w-6 h-6 shrink-0" aria-hidden="true">
+      <path d="M6.6 66.85l3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8H0c0 1.55.4 3.1 1.2 4.5l5.4 9.35z" fill="#0066DA" />
+      <path d="M43.65 25L29.9 1.2C28.55 2 27.4 3.1 26.6 4.5L1.2 48.5C.4 49.9 0 51.45 0 53h27.5l16.15-28z" fill="#00AC47" />
+      <path d="M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.4 7.9 12.4z" fill="#EA4335" />
+      <path d="M43.65 25L57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2L43.65 25z" fill="#00832D" />
+      <path d="M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2L59.8 53z" fill="#2684FC" />
+      <path d="M73.4 26.5L60.7 4.5c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25 59.8 53h27.45c0-1.55-.4-3.1-1.2-4.5L73.4 26.5z" fill="#FFBA00" />
+    </svg>
+  );
+}
+
+type FlowStage = 'start' | 'connected' | 'published';
 
 export function CreateGalleryWizardPage() {
-  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const {
     settings,
+    galleries,
+    media: workspaceMedia,
+    collections: workspaceCollections,
     driveStatus,
     driveAuthorizations,
     syncDriveFolder,
     createGallery,
+    updateGallery,
     publishGallery,
     pushToast,
   } = useApp();
 
-  const [step, setStep] = useState(1);
+  const draftIdParam = searchParams.get('draftId') || '';
+  const hydratedDraftRef = useRef<string | null>(null);
 
-  // Step 1: Event information
-  const [eventName, setEventName] = useState('');
-  const [clientName, setClientName] = useState('');
-  const [eventDate, setEventDate] = useState(new Date().toISOString().slice(0, 10));
-  const [category, setCategory] = useState<EventCategory>('Wedding');
-  const [description, setDescription] = useState('');
-  const [slug, setSlug] = useState('');
-  const [slugTouched, setSlugTouched] = useState(false);
-  const [stepError, setStepError] = useState<string | null>(null);
+  // Flow stage
+  const [stage, setStage] = useState<FlowStage>('start');
 
-  // Step 2: Google Drive
+  // Drive connection state
   const [driveUrl, setDriveUrl] = useState('');
   const [driveFolderId, setDriveFolderId] = useState('');
   const [driveFolderName, setDriveFolderName] = useState('');
   const [isDemoImport, setIsDemoImport] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
-  const [syncNotice, setSyncNotice] = useState<{
-    tone: 'error' | 'info' | 'success';
-    text: string;
-    unsupported?: string[];
-  } | null>(null);
+  const [checkingFolder, setCheckingFolder] = useState(false);
+  const [checkingLabel, setCheckingLabel] = useState('Checking folder…');
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [unsupportedFiles, setUnsupportedFiles] = useState<string[]>([]);
+  const [accessHelpOpen, setAccessHelpOpen] = useState(false);
 
-  // Step 3: Organize media & collections
+  // Guard against stale async folder checks
+  const requestSeqRef = useRef(0);
+  const activeAbortRef = useRef<AbortController | null>(null);
+
+  // Connected media & design state
   const [mediaItems, setMediaItems] = useState<GalleryMediaItem[]>([]);
-  const [selectedMediaIds, setSelectedMediaIds] = useState<string[]>([]);
-  const [collections, setCollections] = useState<GalleryCollection[]>([
-    {
-      id: 'default-col',
-      galleryId: 'pending',
-      name: 'Highlights',
-      sortOrder: 0,
-      createdAt: new Date().toISOString(),
-    },
-  ]);
-  const [newColName, setNewColName] = useState('');
-  const [previewPhoto, setPreviewPhoto] = useState<GalleryMediaItem | null>(null);
-  const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [visibleStep3Count, setVisibleStep3Count] = useState(24);
-
-  // Step 4: Appearance
+  const [collections, setCollections] = useState<GalleryCollection[]>([]);
   const [designConfig, setDesignConfig] = useState<GalleryDesignConfig>(() =>
     createDefaultDesignConfig(settings),
   );
 
-  // Step 5: Privacy
-  const [accessMode, setAccessMode] = useState<AccessMode>('unlisted');
+  // Gallery fields (minimal defaults — never fabricate Wedding or today's date)
+  const [eventName, setEventName] = useState('');
+  const [userEditedName, setUserEditedName] = useState(false);
+  const [slug, setSlug] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
+
+  // Privacy: honor saved defaultAccessMode if configured; otherwise require deliberate choice
+  const [accessMode, setAccessMode] = useState<AccessMode | ''>(() =>
+    settings.defaultAccessMode === 'unlisted' ||
+    settings.defaultAccessMode === 'password' ||
+    settings.defaultAccessMode === 'private'
+      ? settings.defaultAccessMode
+      : '',
+  );
   const [galleryPassword, setGalleryPassword] = useState('');
-  const [expirationDays, setExpirationDays] = useState(settings.defaultExpirationDays || 90);
-  const [allowIndividualDownload, setAllowIndividualDownload] = useState(
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Collapsible More options fields (optional fields stay blank)
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
+  const [clientName, setClientName] = useState('');
+  const [eventDate, setEventDate] = useState('');
+  const [category, setCategory] = useState<EventCategory | ''>('');
+  const [description, setDescription] = useState('');
+  const [expirationDays, setExpirationDays] = useState<number>(settings.defaultExpirationDays || 90);
+  const [allowIndividualDownload, setAllowIndividualDownload] = useState<boolean>(
     settings.defaultAllowIndividualDownload,
   );
-  const [allowBulkDownload, setAllowBulkDownload] = useState(settings.defaultAllowBulkDownload);
+  const [allowBulkDownload, setAllowBulkDownload] = useState<boolean>(
+    settings.defaultAllowBulkDownload,
+  );
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(
+    settings.defaultAutoSync !== false,
+  );
 
-  // Step 6: Published record
-  const [creating, setCreating] = useState(false);
-  const [createdGallery, setCreatedGallery] = useState<GalleryRecord | null>(null);
-  const [savedDraftForLimit, setSavedDraftForLimit] = useState<GalleryRecord | null>(null);
+  // Mobile collapsible preview toggle
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+
+  // Draft / publish persistence state (prevents duplicate records)
+  const [savedDraftRecord, setSavedDraftRecord] = useState<GalleryRecord | null>(null);
+  const [publishedRecord, setPublishedRecord] = useState<GalleryRecord | null>(null);
+  const [submittingAction, setSubmittingAction] = useState<'draft' | 'publish' | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    folder?: string;
+    eventName?: string;
+    slug?: string;
+    accessMode?: string;
+    password?: string;
+  }>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [draftSavedHint, setDraftSavedHint] = useState<string | null>(null);
+
+  // Modals
   const [showLimitModal, setShowLimitModal] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedReaderEmail, setCopiedReaderEmail] = useState(false);
 
-  const driveExtraction = useMemo(() => extractDriveFolderId(driveUrl), [driveUrl]);
-  const verifiedFolders = useMemo(
-    () => driveAuthorizations.filter((a) => a.status === 'verified'),
-    [driveAuthorizations],
+  // Hydrate an existing draft if ?draftId=... is passed
+  useEffect(() => {
+    if (!draftIdParam || hydratedDraftRef.current === draftIdParam) return;
+    const target = galleries.find((g) => g.id === draftIdParam);
+    if (!target) return;
+    hydratedDraftRef.current = draftIdParam;
+
+    const existingMedia = workspaceMedia.filter((m) => m.galleryId === target.id);
+    const existingCollections = workspaceCollections.filter((c) => c.galleryId === target.id);
+
+    setSavedDraftRecord(target);
+    setDriveFolderId(target.driveFolderId);
+    setDriveFolderName(target.driveFolderName || target.eventName);
+    setDriveUrl(target.driveFolderId);
+    setIsDemoImport(target.isSampleDemo);
+    setMediaItems(existingMedia);
+    setCollections(existingCollections);
+    setDesignConfig(target.draftConfig);
+    setEventName(target.eventName);
+    setUserEditedName(true);
+    setSlug(target.slug);
+    setSlugTouched(true);
+    setAccessMode(target.accessMode);
+    setClientName(target.clientName || '');
+    setEventDate(target.eventDate || '');
+    setCategory(target.category || '');
+    setDescription(target.description || '');
+    setExpirationDays(Math.max(1, daysUntilExpiration(target.expiresAt) || settings.defaultExpirationDays || 90));
+    setAllowIndividualDownload(target.allowIndividualDownload);
+    setAllowBulkDownload(target.allowBulkDownload);
+    setAutoSyncEnabled(target.autoSyncEnabled !== false);
+    setStage('connected');
+  }, [draftIdParam, galleries, workspaceMedia, workspaceCollections, settings.defaultExpirationDays]);
+
+  // Abort any in-flight Drive check on unmount
+  useEffect(() => {
+    return () => {
+      activeAbortRef.current?.abort();
+    };
+  }, []);
+
+  const recentConnectedFolders = useMemo(
+    () => buildRecentConnectedFolders(driveAuthorizations, galleries, workspaceMedia),
+    [driveAuthorizations, galleries, workspaceMedia],
   );
+
+  const existingFolderGalleries = useMemo(
+    () =>
+      findExistingGalleriesForFolder(galleries, driveFolderId).filter(
+        (g) => g.id !== savedDraftRecord?.id,
+      ),
+    [galleries, driveFolderId, savedDraftRecord?.id],
+  );
+
+  const moreOptionsSummary = useMemo(
+    () =>
+      buildMoreOptionsSummary({
+        allowIndividualDownload,
+        allowBulkDownload,
+        expirationDays,
+        autoSyncEnabled,
+      }),
+    [allowIndividualDownload, allowBulkDownload, expirationDays, autoSyncEnabled],
+  );
+
+  const selectedAccessOption = useMemo(() => getAccessModeOption(accessMode), [accessMode]);
+
+  const readerEmail = driveStatus.serviceAccountShareEmail || driveStatus.serviceAccountEmailMasked || '';
+
+  const handleCopyText = async (value: string, label: string, onCopiedFlag?: (v: boolean) => void) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      onCopiedFlag?.(true);
+      pushToast(`${label} copied.`, 'success');
+      if (onCopiedFlag) {
+        window.setTimeout(() => onCopiedFlag(false), 2000);
+      }
+    } catch {
+      pushToast(`Copy failed — select the ${label.toLowerCase()} manually.`, 'info');
+    }
+  };
+
+  const handleConnectFolder = async (options?: {
+    folderOverride?: string;
+    useDemoSample?: boolean;
+    label?: string;
+  }) => {
+    const rawTarget = (options?.folderOverride ?? driveUrl).trim();
+    const useDemoSample = Boolean(options?.useDemoSample);
+
+    if (!useDemoSample) {
+      const extraction = extractDriveFolderId(rawTarget);
+      if (!extraction.valid) {
+        setConnectError(extraction.error || 'Enter a valid Google Drive folder link.');
+        setAccessHelpOpen(false);
+        return;
+      }
+    }
+
+    // Cancel any earlier request and advance sequence token
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
+
+    if (options?.folderOverride) {
+      setDriveUrl(options.folderOverride);
+    }
+
+    setCheckingFolder(true);
+    setCheckingLabel(options?.label || 'Checking folder…');
+    setConnectError(null);
+    setUnsupportedFiles([]);
+    setFormError(null);
+
+    try {
+      const res = await syncDriveFolder(rawTarget, {
+        useDemoSample,
+        signal: controller.signal,
+      });
+
+      // Ignore stale responses if the user triggered another connect or changed folder
+      if (seq !== requestSeqRef.current) return;
+
+      if (!res.ok) {
+        const message = res.message || 'Could not access this Google Drive folder.';
+        setConnectError(message);
+        setUnsupportedFiles(res.unsupportedFiles || []);
+        if (shouldAutoExpandAccessHelp(message)) {
+          setAccessHelpOpen(true);
+        }
+        return;
+      }
+
+      const resolvedFolderName = res.folderName || 'Connected folder';
+      const suggestedName = resolveGalleryNameOnFolderConnect({
+        folderName: resolvedFolderName,
+        currentName: eventName,
+        userEditedName,
+      });
+
+      setDriveFolderId(res.folderId);
+      setDriveFolderName(resolvedFolderName);
+      setIsDemoImport(res.mode === 'demo_sample');
+      setMediaItems(res.media);
+      setUnsupportedFiles(res.unsupportedFiles || []);
+      setEventName(suggestedName);
+      if (!slugTouched) {
+        setSlug(suggestedName ? generateShareableSlug(suggestedName) : '');
+      }
+      setDesignConfig((prev) => ({
+        ...prev,
+        layout: 'masonry',
+        coverMediaId:
+          res.media.some((m) => m.id === prev.coverMediaId)
+            ? prev.coverMediaId
+            : res.media[0]?.id || '',
+      }));
+      setAccessHelpOpen(false);
+      setFieldErrors({});
+      setDraftSavedHint(null);
+      setStage('connected');
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const msg =
+        err instanceof Error ? err.message : 'Unable to reach Google Drive right now. Try again.';
+      setConnectError(msg);
+      if (shouldAutoExpandAccessHelp(msg)) {
+        setAccessHelpOpen(true);
+      }
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setCheckingFolder(false);
+      }
+    }
+  };
+
+  const handleChangeFolder = () => {
+    // Cancel any active check and return to State 1 while preserving input & edited gallery name
+    activeAbortRef.current?.abort();
+    requestSeqRef.current += 1;
+    setCheckingFolder(false);
+    setConnectError(null);
+    setFormError(null);
+    setStage('start');
+  };
 
   const handleEventNameChange = (val: string) => {
     setEventName(val);
+    setUserEditedName(val.trim().length > 0);
+    setFieldErrors((prev) => ({ ...prev, eventName: undefined }));
     if (!slugTouched) {
       setSlug(val.trim() ? generateShareableSlug(val) : '');
     }
   };
 
-  const handleCopyText = async (value: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      pushToast(`${label} copied to clipboard.`, 'success');
-    } catch {
-      pushToast(`Copy failed — please select and copy the ${label.toLowerCase()} manually.`, 'info');
-    }
-  };
-
-  const handleDriveSync = async (useDemoSample: boolean, folderOverride?: string) => {
-    const targetUrl = folderOverride ?? driveUrl;
-    setSyncing(true);
-    setSyncNotice(null);
-    setStepError(null);
-    try {
-      const res = await syncDriveFolder(targetUrl, { useDemoSample });
-      if (!res.ok) {
-        setSyncNotice({
-          tone: 'error',
-          text: res.message,
-          unsupported: res.unsupportedFiles,
-        });
-        return;
-      }
-
-      setDriveFolderId(res.folderId);
-      setDriveFolderName(res.folderName || 'Connected Folder');
-      setIsDemoImport(res.mode === 'demo_sample');
-      setMediaItems(res.media);
-      if (res.media[0]) {
-        setDesignConfig((prev) => ({ ...prev, coverMediaId: res.media[0].id }));
-      }
-      setSyncNotice({
-        tone: res.mode === 'demo_sample' ? 'info' : 'success',
-        text: res.message,
-        unsupported: res.unsupportedFiles,
-      });
-    } catch (err) {
-      setSyncNotice({
-        tone: 'error',
-        text: err instanceof Error ? err.message : 'Unable to reach Google Drive sync endpoint.',
-      });
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const handleSortPhotos = (mode: 'filename' | 'date') => {
-    setMediaItems((prev) =>
-      [...prev].sort((a, b) =>
-        mode === 'filename'
-          ? a.filename.localeCompare(b.filename)
-          : a.takenAt.localeCompare(b.takenAt),
-      ),
-    );
-  };
-
-  const handleReorderDrop = (targetId: string) => {
-    if (!draggedId || draggedId === targetId) return;
-    setMediaItems((prev) => {
-      const next = [...prev];
-      const from = next.findIndex((i) => i.id === draggedId);
-      const to = next.findIndex((i) => i.id === targetId);
-      if (from < 0 || to < 0) return prev;
-      const [moved] = next.splice(from, 1);
-      next.splice(to, 0, moved);
-      return next;
-    });
-    setDraggedId(null);
-  };
-
-  const handleAddCollection = () => {
-    if (!newColName.trim()) return;
-    setCollections((prev) => [
-      ...prev,
-      {
-        id: `col-${Date.now()}`,
-        galleryId: 'pending',
-        name: newColName.trim(),
-        sortOrder: prev.length,
-        createdAt: new Date().toISOString(),
-      },
-    ]);
-    setNewColName('');
-  };
-
-  const handleBulkHide = (hide: boolean) => {
-    if (selectedMediaIds.length === 0) return;
-    const set = new Set(selectedMediaIds);
-    setMediaItems((prev) => prev.map((m) => (set.has(m.id) ? { ...m, hidden: hide } : m)));
-    setSelectedMediaIds([]);
-  };
-
-  const handleAssignCollection = (colId: string) => {
-    if (selectedMediaIds.length === 0) return;
-    const set = new Set(selectedMediaIds);
-    setMediaItems((prev) => prev.map((m) => (set.has(m.id) ? { ...m, collectionId: colId } : m)));
-    setSelectedMediaIds([]);
-  };
-
-  const validateAndNext = () => {
-    setStepError(null);
-    if (step === 1) {
-      if (!eventName.trim()) {
-        setStepError('Please enter an event name.');
-        return;
-      }
-      if (!clientName.trim()) {
-        setStepError('Please enter the client name.');
-        return;
-      }
-      const normalizedSlug = slugifyEventName(slug || eventName);
-      if (!isValidSlug(normalizedSlug)) {
-        setStepError('URL slug must contain lowercase letters, numbers, and hyphens only.');
-        return;
-      }
-      setSlug(normalizedSlug);
-    }
-
-    if (step === 2 && mediaItems.length === 0) {
-      setStepError(
-        'Import photographs from Google Drive (or load the explicit Demo Sample Set if Drive is not configured yet) before continuing.',
-      );
-      return;
-    }
-
-    if (step === 5 && accessMode === 'password' && galleryPassword.trim().length < 4) {
-      setStepError('Please enter a gallery password of at least 4 characters.');
-      return;
-    }
-
-    setStep((s) => Math.min(6, s + 1));
-  };
-
-  const handleCreateAndPublish = async (status: 'published' | 'draft') => {
-    setStepError(null);
-    if (accessMode === 'password' && galleryPassword.trim().length < 4) {
-      setStepError('Please enter a gallery password of at least 4 characters.');
-      return;
-    }
-
-    const baseGalleryPayload = {
-      slug: slugifyEventName(slug || eventName),
-      eventName: eventName.trim(),
-      clientName: clientName.trim(),
-      eventDate,
-      category,
-      description: description.trim(),
-      accessMode,
-      hasPassword: accessMode === 'password',
-      allowIndividualDownload,
-      allowBulkDownload,
-      expiresAt: addDaysIso(expirationDays),
-      photoCount: mediaItems.filter((m) => !m.hidden).length,
-      driveFolderId: isDemoImport ? '' : driveFolderId,
-      driveFolderName,
-      driveLastSyncedAt: new Date().toISOString(),
-      autoSyncEnabled: !isDemoImport && Boolean(driveFolderId) && autoSyncEnabled,
-      isSampleDemo: isDemoImport,
-      draftConfig: designConfig,
+  const buildGalleryPayload = (targetStatus: 'draft' | 'published') => {
+    const cleanName = eventName.trim();
+    const finalSlug = slugifyEventName(slug.trim() || cleanName) || generateShareableSlug(cleanName);
+    const resolvedAccessMode: AccessMode = accessMode || 'private';
+    const nextConfig: GalleryDesignConfig = {
+      ...designConfig,
+      layout: 'masonry',
+      coverMediaId: designConfig.coverMediaId || mediaItems[0]?.id || '',
     };
 
-    setCreating(true);
+    const normalizedMedia = mediaItems.map((m, idx) => ({
+      ...m,
+      sortOrder: idx,
+    }));
+
+    return {
+      gallery: {
+        slug: finalSlug,
+        eventName: cleanName,
+        clientName: clientName.trim(),
+        eventDate: eventDate.trim(),
+        category,
+        description: description.trim(),
+        status: targetStatus,
+        accessMode: resolvedAccessMode,
+        hasPassword: resolvedAccessMode === 'password' && galleryPassword.trim().length >= 4,
+        allowIndividualDownload,
+        allowBulkDownload,
+        expiresAt: addDaysIso(Math.max(1, Math.min(365, expirationDays || 90))),
+        photoCount: normalizedMedia.filter((m) => !m.hidden).length,
+        driveFolderId,
+        driveFolderName,
+        driveLastSyncedAt: new Date().toISOString(),
+        autoSyncEnabled,
+        isSampleDemo: isDemoImport,
+        draftConfig: nextConfig,
+        publishedConfig: targetStatus === 'published' ? nextConfig : null,
+        hasUnpublishedChanges: targetStatus !== 'published',
+      },
+      password: resolvedAccessMode === 'password' ? galleryPassword.trim() : undefined,
+      collections,
+      media: normalizedMedia,
+    };
+  };
+
+  const handleSaveOrPublish = async (intent: 'draft' | 'publish') => {
+    setFormError(null);
+    setDraftSavedHint(null);
+
+    const validation = validateNewGallerySubmission({
+      intent,
+      eventName,
+      slug,
+      accessMode,
+      password: galleryPassword,
+      driveFolderId,
+      isSampleDemo: isDemoImport,
+    });
+
+    if (!validation.valid) {
+      setFieldErrors(validation.fieldErrors);
+      setFormError(validation.message || 'Check the highlighted fields before continuing.');
+      if (validation.fieldErrors.slug) {
+        setMoreOptionsOpen(true);
+      }
+      return;
+    }
+
+    setFieldErrors({});
+    setSubmittingAction(intent);
+
     try {
-      // If we already saved this wizard as a draft while resolving the limit, just publish it now
-      if (status === 'published' && savedDraftForLimit) {
-        const live = await publishGallery(savedDraftForLimit.id);
-        setCreatedGallery(live);
-        setStep(6);
+      const payload = buildGalleryPayload(intent === 'publish' ? 'published' : 'draft');
+
+      // If a draft already exists for this creation session, update it in place instead of duplicating!
+      if (savedDraftRecord) {
+        if (intent === 'draft') {
+          const updated = await updateGallery(savedDraftRecord.id, {
+            ...payload.gallery,
+            status: 'draft',
+            publishedConfig: null,
+            hasUnpublishedChanges: true,
+            newPassword: payload.password,
+            collections: payload.collections,
+            media: payload.media,
+          });
+          setSavedDraftRecord(updated);
+          setSlug(updated.slug);
+          setDraftSavedHint('Draft updated. Only you can see it until you publish.');
+          return;
+        }
+
+        // Update draft fields first, then explicitly publish via publishGallery
+        await updateGallery(savedDraftRecord.id, {
+          ...payload.gallery,
+          status: 'draft',
+          newPassword: payload.password,
+          collections: payload.collections,
+          media: payload.media,
+        });
+        const published = await publishGallery(savedDraftRecord.id);
+        setSavedDraftRecord(published);
+        setPublishedRecord(published);
+        setStage('published');
         return;
       }
 
-      const saved = await createGallery({
-        gallery: {
-          ...baseGalleryPayload,
-          status,
-          publishedConfig: status === 'published' ? structuredClone(designConfig) : null,
-          hasUnpublishedChanges: status !== 'published',
-        },
-        password: accessMode === 'password' ? galleryPassword.trim() : undefined,
-        collections,
-        media: mediaItems,
-      });
-      setCreatedGallery(saved);
-      setStep(6);
+      // First save in this session
+      const created = await createGallery(payload);
+      setSavedDraftRecord(created);
+      setSlug(created.slug);
+
+      if (intent === 'publish') {
+        setPublishedRecord(created);
+        setStage('published');
+      } else {
+        setDraftSavedHint('Saved as a private draft. Publish whenever you are ready.');
+      }
     } catch (err) {
       if (
-        status === 'published' &&
+        intent === 'publish' &&
         err instanceof WorkspaceApiError &&
         err.code === 'ACTIVE_GALLERY_LIMIT_REACHED'
       ) {
-        // Preserve the user's work as a draft immediately so Event Pass or post-checkout resume works cleanly
+        // Ensure a single private draft exists so Event Pass or post-archive retry binds cleanly
         try {
-          const draftRecord =
-            savedDraftForLimit ||
-            (await createGallery({
-              gallery: {
-                ...baseGalleryPayload,
-                status: 'draft',
-                publishedConfig: null,
-                hasUnpublishedChanges: true,
-              },
-              password: accessMode === 'password' ? galleryPassword.trim() : undefined,
-              collections,
-              media: mediaItems,
-            }));
-          setSavedDraftForLimit(draftRecord);
+          if (!savedDraftRecord) {
+            const draftPayload = buildGalleryPayload('draft');
+            const draft = await createGallery(draftPayload);
+            setSavedDraftRecord(draft);
+          }
           setShowLimitModal(true);
         } catch (draftErr) {
-          setStepError(
-            draftErr instanceof Error ? draftErr.message : err.message,
+          setFormError(
+            draftErr instanceof Error
+              ? draftErr.message
+              : 'Active gallery limit reached and draft could not be saved.',
           );
         }
       } else {
-        setStepError(err instanceof Error ? err.message : 'Unable to create gallery.');
+        setFormError(err instanceof Error ? err.message : 'Unable to save gallery.');
       }
     } finally {
-      setCreating(false);
+      setSubmittingAction(null);
     }
   };
 
+  const handleRetryPublishAfterLimit = async () => {
+    if (!savedDraftRecord) return;
+    const published = await publishGallery(savedDraftRecord.id);
+    setSavedDraftRecord(published);
+    setPublishedRecord(published);
+    setStage('published');
+  };
+
+  const publishedPublicUrl = publishedRecord
+    ? buildPublicGalleryUrl(
+        settings.publicBaseUrl,
+        publishedRecord.slug,
+        typeof window !== 'undefined' ? window.location.origin : '',
+      )
+    : '';
+
+  const accessIcon =
+    accessMode === 'password' ? (
+      <Lock className="w-[18px] h-[18px] text-[#626270] dark:text-[#A1A1B2] shrink-0" aria-hidden="true" />
+    ) : accessMode === 'private' ? (
+      <Shield className="w-[18px] h-[18px] text-[#626270] dark:text-[#A1A1B2] shrink-0" aria-hidden="true" />
+    ) : (
+      <Link2 className="w-[18px] h-[18px] text-[#626270] dark:text-[#A1A1B2] shrink-0" aria-hidden="true" />
+    );
+
   return (
-    <div className="max-w-[1080px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
-      {/* Header & Stepper */}
-      <div className="space-y-6 pb-6 border-b border-[#201D1A]/12">
-        <div className="flex items-center justify-between gap-4">
-          <div>
+    <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12">
+      {/* STATE 1: START (Single focused column matching Start.png) */}
+      {stage === 'start' && (
+        <div className="max-w-[680px] mx-auto pc-panel-enter space-y-8">
+          <div className="space-y-4">
             <Link
               to="/galleries"
-              className="inline-flex items-center gap-1.5 text-xs text-[#554F47] hover:text-[#201D1A] mb-2"
+              className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white transition-colors"
             >
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" /> Back to Galleries
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              <span>Galleries</span>
             </Link>
-            <h1 className="font-editorial text-4xl font-normal text-[#201D1A]">Create Gallery</h1>
-          </div>
-          <span className="text-xs text-[#554F47] tabular-nums">Step {step} of 6</span>
-        </div>
 
-        <ol className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-          {STEPS.map((s) => {
-            const active = step === s.num;
-            const done = step > s.num || Boolean(createdGallery);
-            return (
-              <li
-                key={s.num}
-                className={`py-2 px-3 rounded-lg border text-xs transition-colors ${
-                  active
-                    ? 'border-[#172820] bg-[#172820] text-[#FFFBF5] font-medium'
-                    : done
-                      ? 'border-[#A33F30]/35 bg-[#FCF8F2] text-[#201D1A]'
-                      : 'border-[#201D1A]/12 bg-[#FCF8F2]/60 text-[#554F47]'
-                }`}
-              >
-                <span className="tabular-nums mr-1.5 opacity-70">0{s.num}</span>
-                <span className="truncate">{s.title}</span>
-              </li>
-            );
-          })}
-        </ol>
-      </div>
-
-      {stepError && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 p-4 rounded-xl border border-[#A33F30]/40 bg-[#A33F30]/10 text-xs text-[#8A3326]"
-        >
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <span>{stepError}</span>
-        </div>
-      )}
-
-      {/* STEP 1: Event Information */}
-      {step === 1 && (
-        <div className="bg-white dark:bg-[#1A1918] border border-[#191919]/10 dark:border-white/10 p-6 sm:p-8 space-y-6">
-          <div className="space-y-1">
-            <h2 className="font-editorial text-3xl">Event information</h2>
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-              Set the client title, event date, category, and custom public gallery link.
-            </p>
+            <h1 className="text-[38px] sm:text-[44px] font-semibold tracking-[-0.035em] leading-[1.08] text-[#111114] dark:text-[#F4F4F8]">
+              New gallery
+            </h1>
           </div>
 
-          <div className="grid sm:grid-cols-2 gap-5">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Event name *</span>
-              <input
-                type="text"
-                required
-                value={eventName}
-                onChange={(e) => handleEventNameChange(e.target.value)}
-                placeholder="e.g., Sofia & Miguel — Resort Wedding"
-                className="w-full px-3.5 py-2.5 text-sm bg-transparent border border-[#191919]/15 dark:border-white/15"
-              />
-            </label>
-
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Client name *</span>
-              <input
-                type="text"
-                required
-                value={clientName}
-                onChange={(e) => setClientName(e.target.value)}
-                placeholder="e.g., Sofia & Miguel Santos"
-                className="w-full px-3.5 py-2.5 text-sm bg-transparent border border-[#191919]/15 dark:border-white/15"
-              />
-            </label>
-
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Event date</span>
-              <input
-                type="date"
-                value={eventDate}
-                onChange={(e) => setEventDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 text-sm bg-transparent border border-[#191919]/15 dark:border-white/15"
-              />
-            </label>
-
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Event category</span>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as EventCategory)}
-                className="w-full px-3.5 py-2.5 text-sm bg-[#F9F8F5] dark:bg-[#161514] border border-[#191919]/15 dark:border-white/15"
-              >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block sm:col-span-2 space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
-                Custom URL slug (a short unique suffix is added automatically for privacy)
-              </span>
-              <div className="flex items-stretch border border-[#191919]/15 dark:border-white/15">
-                <span className="px-3 py-2.5 text-xs font-mono bg-[#191919]/[0.04] dark:bg-white/[0.04] text-[#6E6A67] dark:text-[#A9A4A0] border-r border-[#191919]/10 dark:border-white/10">
-                  /g/
-                </span>
-                <input
-                  type="text"
-                  value={slug}
-                  onChange={(e) => {
-                    setSlugTouched(true);
-                    setSlug(e.target.value.toLowerCase());
-                  }}
-                  placeholder="sofia-miguel-wedding-4a8b"
-                  className="flex-1 px-3 py-2.5 text-sm font-mono bg-transparent focus:outline-none"
+          <section className="space-y-5" aria-labelledby="connect-folder-heading">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2.5">
+                <Folder
+                  className="w-6 h-6 text-[#7020F8] dark:text-[#A78BFA] fill-[#7020F8] dark:fill-[#A78BFA]"
+                  aria-hidden="true"
                 />
+                <h2
+                  id="connect-folder-heading"
+                  className="text-[22px] sm:text-[24px] font-semibold tracking-[-0.025em] text-[#111114] dark:text-[#F4F4F8]"
+                >
+                  Connect a Google Drive folder
+                </h2>
               </div>
-            </label>
-
-            <label className="block sm:col-span-2 space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Gallery description</span>
-              <textarea
-                rows={3}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Brief editorial note shown inside the gallery."
-                className="w-full px-3.5 py-2.5 text-sm bg-transparent border border-[#191919]/15 dark:border-white/15"
-              />
-            </label>
-          </div>
-        </div>
-      )}
-
-      {/* STEP 2: Connect Google Drive */}
-      {step === 2 && (
-        <div className="bg-white dark:bg-[#1A1918] border border-[#191919]/10 dark:border-white/10 p-6 sm:p-8 space-y-6">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-1">
-              <h2 className="font-editorial text-3xl">Connect Google Drive folder</h2>
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-                Original photographs stay in your own Google Drive — never duplicated or re-uploaded. Once published, new uploads to this folder sync automatically.
+              <p className="text-[15px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                Your photos stay in Drive. Piclaya uses the folder name to start your gallery.
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-              <HardDrive className="w-3.5 h-3.5 text-[#B98094]" />
-              {driveStatus.configured ? 'Drive API ready' : 'Drive setup required'}
-            </span>
-          </div>
 
-          {/* Simple 3-Step Guided Drive Connection Instructions */}
-          <div className="p-4 sm:p-5 border border-[#191919]/10 dark:border-white/10 bg-[#F9F8F5] dark:bg-[#141413] space-y-3">
-            <p className="text-[11px] uppercase tracking-[0.18em] font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
-              How to connect your Google Drive folder
-            </p>
-            <ol className="space-y-1.5 text-xs text-[#4E4842] dark:text-[#C8C1B8] list-decimal list-inside leading-relaxed">
-              <li>Open your event photo folder in Google Drive and click <strong>Share</strong>.</li>
-              <li>
-                Under <strong>General access</strong>, set sharing to <strong>Anyone with the link</strong> as <strong>Viewer</strong>.
-                {driveStatus.serviceAccountShareEmail && (
-                  <span className="block pl-4 mt-1 text-[11px] text-[#6E6A67] dark:text-[#A9A4A0]">
-                    Prefer keeping the link restricted? Share it privately as Viewer with{' '}
-                    <code className="px-1.5 py-0.5 font-mono text-[11px] bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12 text-[#191919] dark:text-white">
-                      {driveStatus.serviceAccountShareEmail}
-                    </code>{' '}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopyText(
-                          driveStatus.serviceAccountShareEmail || '',
-                          'Connector email',
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] border border-[#191919]/15 dark:border-white/15 hover:border-[#191919] dark:hover:border-white cursor-pointer"
-                    >
-                      <Copy className="w-3 h-3" /> Copy
-                    </button>
-                  </span>
-                )}
-              </li>
-              <li>Copy your Google Drive folder link, paste it below, and click <strong>Sync Drive Folder</strong>.</li>
-            </ol>
-          </div>
-
-          {/* Previously Connected Folders */}
-          {verifiedFolders.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-[11px] uppercase tracking-[0.16em] text-[#6E6A67] dark:text-[#A9A4A0]">
-                Your connected folders
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {verifiedFolders.map((auth) => (
-                  <button
-                    key={auth.folderId}
-                    type="button"
-                    onClick={() => {
-                      const url = `https://drive.google.com/drive/folders/${auth.folderId}`;
-                      setDriveUrl(url);
-                      void handleDriveSync(false, url);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#191919]/15 dark:border-white/15 hover:border-[#B98094] cursor-pointer"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#B98094]" />
-                    <span>{auth.folderName || auth.folderId}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <label className="block text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
-              Google Drive folder URL or ID
-            </label>
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <input
-                type="url"
-                value={driveUrl}
-                onChange={(e) => {
-                  setDriveUrl(e.target.value);
-                }}
-                placeholder="https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz"
-                aria-label="Google Drive folder URL"
-                className="flex-1 px-3.5 py-2.5 text-sm font-mono bg-transparent border border-[#191919]/15 dark:border-white/15"
-              />
-              <button
-                type="button"
-                disabled={syncing}
-                onClick={() => void handleDriveSync(false)}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] disabled:opacity-50 whitespace-nowrap cursor-pointer"
-              >
-                <FolderSync className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                {syncing ? 'Synchronizing…' : 'Sync Drive Folder'}
-              </button>
-            </div>
-
-            {driveUrl.trim().length > 0 && (
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-                {driveExtraction.valid ? (
-                  <>
-                    Validated folder identifier:{' '}
-                    <code className="font-mono text-[#191919] dark:text-[#F5F3EF]">
-                      {driveExtraction.folderId}
-                    </code>
-                  </>
-                ) : (
-                  <span className="text-red-700 dark:text-red-300">{driveExtraction.error}</span>
-                )}
-              </p>
-            )}
-          </div>
-
-          <label className="flex items-start gap-2.5 pt-1 text-xs cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoSyncEnabled}
-              onChange={(e) => setAutoSyncEnabled(e.target.checked)}
-              className="mt-0.5 accent-[#191919]"
-            />
-            <span className="text-[#4E4842] dark:text-[#C8C1B8] leading-relaxed">
-              <strong className="text-[#191919] dark:text-[#F5F3EF]">Auto-sync new uploads after publishing</strong>{' '}
-              — whenever you upload new photos to this Google Drive folder, your live gallery updates automatically.
-            </span>
-          </label>
-
-          {syncNotice && (
-            <div
-              className={`p-4 border text-xs space-y-1.5 ${
-                syncNotice.tone === 'error'
-                  ? 'border-red-600/35 bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-200'
-                  : 'border-[#B98094]/40 bg-[#F3D5DE]/20 dark:bg-[#B98094]/10'
-              }`}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!checkingFolder) {
+                  void handleConnectFolder();
+                }
+              }}
+              className="space-y-3"
+              noValidate
             >
-              <p className="font-medium">{syncNotice.text}</p>
-              {syncNotice.unsupported && syncNotice.unsupported.length > 0 && (
-                <p className="opacity-80">
-                  Skipped unsupported files: {syncNotice.unsupported.join(', ')}
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* Honest Demo Fallback when Google Drive Service Account is not configured */}
-          {!driveStatus.configured && (
-            <div className="p-5 border border-[#191919]/12 dark:border-white/12 bg-[#F9F8F5] dark:bg-[#141413] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <p className="text-sm font-medium">Google Drive credentials not configured yet</p>
-                <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-                  You can configure a read-only service account on the server, or load 6 sample photographs in Demo Mode to test creating and publishing a gallery right now.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={syncing}
-                onClick={() => void handleDriveSync(true)}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20 hover:bg-[#191919]/5 whitespace-nowrap shrink-0 cursor-pointer"
+              <label
+                htmlFor="drive-folder-link"
+                className="block text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8]"
               >
-                <RefreshCw className="w-3.5 h-3.5" /> Load Demo Sample Photos
-              </button>
-            </div>
-          )}
+                Google Drive folder link
+              </label>
 
-          {mediaItems.length > 0 && (
-            <div className="pt-2 text-xs text-[#6E6A67] dark:text-[#A9A4A0] flex items-center justify-between">
-              <span>
-                Ready to organize: <strong className="text-[#191919] dark:text-[#F5F3EF] tabular-nums">{mediaItems.length}</strong> photographs ({driveFolderName})
-              </span>
-              <button
-                type="button"
-                onClick={() => void handleDriveSync(isDemoImport)}
-                className="underline underline-offset-4 hover:text-[#B98094] cursor-pointer"
-              >
-                Refresh sync
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* STEP 3: Organize Photographs */}
-      {step === 3 && (
-        <div className="bg-white dark:bg-[#1A1918] border border-[#191919]/10 dark:border-white/10 p-6 sm:p-8 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div>
-              <h2 className="font-editorial text-3xl">Organize photographs</h2>
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-                Drag cards to reorder, select a cover photo, create collections, or hide selects.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleSortPhotos('filename')}
-                className="px-3 py-1.5 text-xs border border-[#191919]/15 dark:border-white/15"
-              >
-                Sort by filename
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSortPhotos('date')}
-                className="px-3 py-1.5 text-xs border border-[#191919]/15 dark:border-white/15"
-              >
-                Sort by date
-              </button>
-            </div>
-          </div>
-
-          {/* Create Collection & Bulk Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-3 py-3 border-y border-[#191919]/8 dark:border-white/8">
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={newColName}
-                onChange={(e) => setNewColName(e.target.value)}
-                placeholder="Add collection (e.g., Reception)…"
-                aria-label="New collection name"
-                className="px-3 py-1.5 text-xs bg-transparent border border-[#191919]/15 dark:border-white/15 w-52"
-              />
-              <button
-                type="button"
-                onClick={handleAddCollection}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#191919]/15 dark:border-white/15"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add
-              </button>
-            </div>
-
-            {selectedMediaIds.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="tabular-nums font-medium">{selectedMediaIds.length} selected:</span>
-                <select
-                  defaultValue=""
+              <div className="flex flex-col sm:flex-row gap-3">
+                <input
+                  id="drive-folder-link"
+                  type="text"
+                  value={driveUrl}
                   onChange={(e) => {
-                    if (e.target.value) handleAssignCollection(e.target.value);
+                    setDriveUrl(e.target.value);
+                    if (connectError) setConnectError(null);
                   }}
-                  aria-label="Assign selected photos to collection"
-                  className="px-2.5 py-1.5 bg-transparent border border-[#191919]/15 dark:border-white/15"
-                >
-                  <option value="" disabled>
-                    Move to collection…
-                  </option>
-                  {collections.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Paste your folder link here"
+                  disabled={checkingFolder}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={`flex-1 h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] text-[#111114] dark:text-[#F4F4F8] placeholder:text-[#8E8E9E] border transition-colors ${
+                    connectError
+                      ? 'border-[#DC2626] dark:border-[#F87171]'
+                      : 'border-[#E5E5EC] dark:border-[#2A2B35] focus:border-[#7020F8]'
+                  }`}
+                />
                 <button
-                  type="button"
-                  onClick={() => handleBulkHide(true)}
-                  className="px-2.5 py-1.5 border border-[#191919]/15 dark:border-white/15"
+                  type="submit"
+                  disabled={checkingFolder}
+                  className="inline-flex items-center justify-center gap-2 h-12 px-5 rounded-[10px] text-[15px] font-semibold bg-[#7020F8] hover:bg-[#5814D4] text-white disabled:opacity-65 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  Hide
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleBulkHide(false)}
-                  className="px-2.5 py-1.5 border border-[#191919]/15 dark:border-white/15"
-                >
-                  Unhide
+                  {checkingFolder ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>{checkingLabel}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Connect folder</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </>
+                  )}
                 </button>
               </div>
-            )}
-          </div>
 
-          {/* Draggable Photo Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-            {mediaItems.slice(0, visibleStep3Count).map((item) => {
-              const isSelected = selectedMediaIds.includes(item.id);
-              const isCover = designConfig.coverMediaId === item.id;
-              const colName = collections.find((c) => c.id === item.collectionId)?.name || 'Highlights';
-
-              return (
+              {connectError && (
                 <div
-                  key={item.id}
-                  draggable
-                  onDragStart={() => setDraggedId(item.id)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={() => handleReorderDrop(item.id)}
-                  className={`border transition-opacity ${
-                    item.hidden ? 'opacity-45' : 'opacity-100'
-                  } ${
-                    isSelected
-                      ? 'border-[#B98094] ring-1 ring-[#B98094]'
-                      : 'border-[#191919]/12 dark:border-white/12'
-                  }`}
+                  role="alert"
+                  className="flex items-start gap-2.5 p-3.5 rounded-[10px] border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2] dark:bg-[#3A161A]/60 text-[13.5px] text-[#B91C1C] dark:text-[#FCA5A5]"
                 >
-                  <div className="aspect-[4/3] relative bg-[#EFECE6] overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewPhoto(item)}
-                      className="w-full h-full block"
-                      aria-label={`Preview ${item.filename}`}
-                    >
-                      <SafeImage
-                        src={item.thumbUrl}
-                        alt={item.filename}
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedMediaIds((prev) =>
-                          prev.includes(item.id)
-                            ? prev.filter((id) => id !== item.id)
-                            : [...prev, item.id],
-                        )
-                      }
-                      aria-label={`Select ${item.filename}`}
-                      className={`absolute top-2 left-2 w-6 h-6 rounded-full border flex items-center justify-center ${
-                        isSelected
-                          ? 'bg-[#B98094] border-[#B98094] text-white'
-                          : 'bg-black/45 border-white/80 text-transparent'
-                      }`}
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="p-2.5 space-y-1.5 text-[11px]">
-                    <p className="font-mono truncate">{item.filename}</p>
-                    <p className="text-[#6E6A67] dark:text-[#A9A4A0] truncate">{colName}</p>
-                    <div className="flex items-center justify-between pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setDesignConfig((prev) => ({ ...prev, coverMediaId: item.id }))}
-                        className={`inline-flex items-center gap-1 ${
-                          isCover ? 'text-[#B98094] font-medium' : 'text-[#6E6A67] hover:text-[#191919]'
-                        }`}
-                      >
-                        <Star className="w-3 h-3" fill={isCover ? 'currentColor' : 'none'} />
-                        {isCover ? 'Cover' : 'Set cover'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setMediaItems((prev) =>
-                            prev.map((m) => (m.id === item.id ? { ...m, hidden: !m.hidden } : m)),
-                          )
-                        }
-                        aria-label={item.hidden ? `Show ${item.filename}` : `Hide ${item.filename}`}
-                        className="text-[#6E6A67] hover:text-[#191919]"
-                      >
-                        {item.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      </button>
-                    </div>
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <p>{connectError}</p>
+                    {unsupportedFiles.length > 0 && (
+                      <p className="text-[12.5px] opacity-85">
+                        Skipped unsupported files: {unsupportedFiles.slice(0, 4).join(', ')}
+                        {unsupportedFiles.length > 4 ? ` (+${unsupportedFiles.length - 4} more)` : ''}
+                      </p>
+                    )}
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              )}
+            </form>
 
-          {visibleStep3Count < mediaItems.length && (
-            <div className="flex justify-center pt-2">
+            {/* Collapsed Access Help Disclosure (auto-expands on Drive access failure) */}
+            <div>
               <button
                 type="button"
-                onClick={() => setVisibleStep3Count((prev) => Math.min(mediaItems.length, prev + 24))}
-                className="px-5 py-2 text-xs font-medium border border-[#191919]/20 dark:border-white/20 hover:border-[#B98094] hover:text-[#B98094] transition-colors"
+                aria-expanded={accessHelpOpen}
+                onClick={() => setAccessHelpOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline cursor-pointer"
               >
-                Load more photographs ({mediaItems.length - visibleStep3Count} remaining)
+                <span>How do I give Piclaya access?</span>
+                <ChevronDown
+                  className={`w-4 h-4 transition-transform duration-200 ${accessHelpOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
+
+              {accessHelpOpen && (
+                <div className="pc-panel-enter mt-3 p-4 sm:p-5 rounded-[14px] bg-[#FAFAFC] dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] space-y-4 text-[14px] text-[#3F3F4E] dark:text-[#D4D4E0]">
+                  {driveStatus.configured && readerEmail ? (
+                    <div className="space-y-2.5">
+                      <p className="font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                        Recommended: share privately with Piclaya’s reader address
+                      </p>
+                      <ol className="list-decimal list-inside space-y-1.5 text-[13.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                        <li>Open your folder in Google Drive and click <strong>Share</strong>.</li>
+                        <li>Add Piclaya’s read-only address below as a <strong>Viewer</strong>.</li>
+                        <li>Return here and click <strong>Try again</strong>.</li>
+                      </ol>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <code className="px-3 py-2 rounded-[10px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[12.5px] font-mono text-[#111114] dark:text-[#F4F4F8] break-all">
+                          {readerEmail}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyText(readerEmail, 'Reader address', setCopiedReaderEmail)
+                          }
+                          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#1E1F27] text-[13px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:border-[#7020F8] cursor-pointer"
+                        >
+                          {copiedReaderEmail ? (
+                            <Check className="w-3.5 h-3.5 text-[#16A34A]" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>{copiedReaderEmail ? 'Copied' : 'Copy address'}</span>
+                        </button>
+                        {driveUrl.trim() && (
+                          <button
+                            type="button"
+                            disabled={checkingFolder}
+                            onClick={() => void handleConnectFolder()}
+                            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-[#7020F8] text-white text-[13px] font-semibold hover:bg-[#5814D4] disabled:opacity-60 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Try again</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <p className="font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                        Google Drive server credentials are not configured yet
+                      </p>
+                      <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                        Configure <code className="font-mono text-[12px]">GOOGLE_SERVICE_ACCOUNT_EMAIL</code> and{' '}
+                        <code className="font-mono text-[12px]">GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY</code> on the server to connect live Google Drive folders.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={checkingFolder}
+                        onClick={() =>
+                          void handleConnectFolder({
+                            folderOverride: 'demo-sample',
+                            useDemoSample: true,
+                            label: 'Loading demo photos…',
+                          })
+                        }
+                        className="inline-flex items-center gap-2 h-10 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#1E1F27] text-[13.5px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:border-[#7020F8] cursor-pointer"
+                      >
+                        <span>Preview workflow with demo sample photos</span>
+                        <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="pt-3 border-t border-[#E5E5EC] dark:border-[#262730] space-y-1.5 text-[13px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                    <p>
+                      <strong className="text-[#111114] dark:text-[#F4F4F8]">Alternative:</strong> You can also set the folder’s Drive sharing to <em>Anyone with the link · Viewer</em> without changing your Piclaya gallery settings. Piclaya never modifies your Google Drive permissions.
+                    </p>
+                    <p>
+                      Note: gallery privacy settings in Piclaya (such as a password or Private mode) do not restrict an independently shared Google Drive link.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-        </div>
-      )}
+          </section>
 
-      {/* STEP 4: Customize Appearance */}
-      {step === 4 && (
-        <div className="bg-white dark:bg-[#1A1918] border border-[#191919]/10 dark:border-white/10 p-6 sm:p-8 space-y-6">
-          <div className="space-y-1">
-            <h2 className="font-editorial text-3xl">Customize appearance</h2>
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-              Set your cover style, theme, and welcome message. Every photo — portrait, landscape, or uncut 2×6 photobooth strip — fits naturally in responsive masonry, and you can fine-tune every visual control inside the Live Gallery Editor right after creating.
-            </p>
-          </div>
-
-          <div className="grid sm:grid-cols-3 gap-5 pt-2">
-            <div className="space-y-2">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0] block">Cover style</span>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['fullscreen', 'split', 'minimal'] as const).map((cs) => (
-                  <button
-                    key={cs}
-                    type="button"
-                    onClick={() => setDesignConfig((prev) => ({ ...prev, coverStyle: cs }))}
-                    className={`py-2 text-xs border capitalize ${
-                      designConfig.coverStyle === cs
-                        ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
-                        : 'border-[#191919]/12 dark:border-white/12'
-                    }`}
+          {/* Previously Connected Folders (hidden cleanly when empty) */}
+          {recentConnectedFolders.length > 0 && (
+            <section className="pt-6 border-t border-[#E5E5EC] dark:border-[#262730] space-y-4">
+              <h2 className="text-[16px] font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                Or use a connected folder
+              </h2>
+              <ul className="divide-y divide-[#EFEFF5] dark:divide-[#22232D]">
+                {recentConnectedFolders.map((folder) => (
+                  <li
+                    key={folder.folderId}
+                    className="py-3 flex items-center justify-between gap-4"
                   >
-                    {cs}
-                  </button>
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-9 rounded-[8px] overflow-hidden bg-[#F5F5F9] dark:bg-[#1E1F27] border border-[#E5E5EC] dark:border-[#2A2B35] flex items-center justify-center shrink-0">
+                        {folder.coverThumbUrl ? (
+                          <SafeImage
+                            src={folder.coverThumbUrl}
+                            alt={folder.folderName}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Folder className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[15px] font-medium text-[#111114] dark:text-[#F4F4F8] truncate">
+                          {folder.folderName}
+                        </p>
+                        {folder.galleryCount > 0 && (
+                          <p className="text-[12.5px] text-[#626270] dark:text-[#A1A1B2]">
+                            Used in {folder.galleryCount} {folder.galleryCount === 1 ? 'gallery' : 'galleries'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={checkingFolder}
+                      onClick={() =>
+                        void handleConnectFolder({
+                          folderOverride: folder.folderId,
+                          label: 'Checking folder…',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 min-h-[44px] px-2 text-[14px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <span>Use folder</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </li>
                 ))}
-              </div>
-            </div>
+              </ul>
+            </section>
+          )}
+        </div>
+      )}
 
-            <div className="space-y-2">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0] block">Color theme</span>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDesignConfig((prev) => ({
-                      ...prev,
-                      theme: 'light',
-                      backgroundColor: '#F9F8F5',
-                      headingColor: '#191919',
-                      bodyColor: '#57534E',
-                    }))
-                  }
-                  className={`py-2 text-xs border ${
-                    designConfig.theme === 'light'
-                      ? 'bg-[#191919] text-[#F9F8F5]'
-                      : 'border-[#191919]/12 dark:border-white/12'
+      {/* STATE 2: CONNECTED (Desktop 2-col split matching Connected.png; stacked with collapsible preview on mobile) */}
+      {stage === 'connected' && (
+        <div className="max-w-[1260px] mx-auto pc-panel-enter space-y-6">
+          <div className="space-y-3">
+            <Link
+              to="/galleries"
+              className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              <span>Galleries</span>
+            </Link>
+            <h1 className="text-[38px] sm:text-[44px] font-semibold tracking-[-0.035em] leading-[1.08] text-[#111114] dark:text-[#F4F4F8]">
+              New gallery
+            </h1>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(360px,450px)_minmax(0,1fr)] gap-8 lg:gap-12 items-start">
+            {/* Left Column: Compact Form */}
+            <div className="space-y-6">
+              {/* Verified Google Drive Folder Card */}
+              <div className="space-y-2">
+                <span className="block text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                  Google Drive folder
+                </span>
+                <div className="p-3.5 sm:p-4 rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-[10px] bg-[#FAFAFC] dark:bg-[#1E1F27] border border-[#EFEFF5] dark:border-[#2A2B35] flex items-center justify-center shrink-0">
+                      <GoogleDriveMark />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-[15px] font-semibold text-[#111114] dark:text-[#F4F4F8] truncate">
+                          {driveFolderName || 'Connected folder'}
+                        </p>
+                        <CheckCircle2
+                          className="w-4 h-4 text-[#16A34A] shrink-0"
+                          aria-label="Folder verified"
+                        />
+                      </div>
+                      <p className="text-[13px] text-[#626270] dark:text-[#A1A1B2] tabular-nums">
+                        {isDemoImport
+                          ? `${mediaItems.length} demo sample photos`
+                          : `${mediaItems.length} ${mediaItems.length === 1 ? 'photo' : 'photos'}`}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleChangeFolder}
+                    className="h-9 px-3.5 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13.5px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors cursor-pointer shrink-0"
+                  >
+                    Change
+                  </button>
+                </div>
+
+                {/* Existing gallery using same folder notice */}
+                {existingFolderGalleries.length > 0 && (
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[10px] bg-[#F4EFFF]/70 dark:bg-[#221A3B] border border-[#7020F8]/20 text-[13px] text-[#3F3F4E] dark:text-[#D4D4E0]">
+                    <span>
+                      You already have a gallery for this folder ({existingFolderGalleries[0].eventName}).
+                    </span>
+                    <Link
+                      to={`/editor/${existingFolderGalleries[0].id}`}
+                      className="font-semibold text-[#7020F8] dark:text-[#C4B5FD] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Open existing
+                    </Link>
+                  </div>
+                )}
+
+                {unsupportedFiles.length > 0 && (
+                  <p className="text-[12.5px] text-[#626270] dark:text-[#A1A1B2]">
+                    Skipped {unsupportedFiles.length} unsupported file{unsupportedFiles.length === 1 ? '' : 's'} (non-image format).
+                  </p>
+                )}
+              </div>
+
+              {/* Gallery Name */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="new-gallery-name"
+                  className="block text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8]"
+                >
+                  Gallery name
+                </label>
+                <input
+                  id="new-gallery-name"
+                  type="text"
+                  value={eventName}
+                  onChange={(e) => handleEventNameChange(e.target.value)}
+                  placeholder="Enter a gallery name"
+                  className={`w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] text-[#111114] dark:text-[#F4F4F8] border transition-colors ${
+                    fieldErrors.eventName
+                      ? 'border-[#DC2626] dark:border-[#F87171]'
+                      : 'border-[#E5E5EC] dark:border-[#2A2B35] focus:border-[#7020F8]'
+                  }`}
+                />
+                {fieldErrors.eventName && (
+                  <p className="text-[13px] text-[#DC2626] dark:text-[#F87171]">{fieldErrors.eventName}</p>
+                )}
+              </div>
+
+              {/* Who Can View This Gallery? (Always visible) */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="new-gallery-access"
+                  className="block text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8]"
+                >
+                  Who can view this gallery?
+                </label>
+                <div
+                  className={`relative flex items-center h-12 rounded-[10px] border bg-white dark:bg-[#17181E] transition-colors ${
+                    fieldErrors.accessMode
+                      ? 'border-[#DC2626] dark:border-[#F87171]'
+                      : 'border-[#E5E5EC] dark:border-[#2A2B35] focus-within:border-[#7020F8]'
                   }`}
                 >
-                  Warm Light
+                  <span className="pl-3.5 pr-2.5 flex items-center pointer-events-none">
+                    {accessIcon}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="h-5 w-px bg-[#EFEFF5] dark:bg-[#2A2B35] shrink-0"
+                  />
+                  <select
+                    id="new-gallery-access"
+                    value={accessMode}
+                    onChange={(e) => {
+                      setAccessMode(e.target.value as AccessMode | '');
+                      setFieldErrors((prev) => ({ ...prev, accessMode: undefined, password: undefined }));
+                    }}
+                    className="flex-1 h-full pl-3 pr-9 bg-transparent text-[15px] text-[#111114] dark:text-[#F4F4F8] appearance-none focus:outline-none cursor-pointer"
+                  >
+                    <option value="">Choose who can view this gallery…</option>
+                    {ACCESS_MODE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value} className="bg-white dark:bg-[#17181E]">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2] pointer-events-none absolute right-3.5"
+                    aria-hidden="true"
+                  />
+                </div>
+
+                {selectedAccessOption ? (
+                  <p className="text-[13px] text-[#626270] dark:text-[#A1A1B2]">
+                    {selectedAccessOption.description}
+                  </p>
+                ) : (
+                  <p className="text-[13px] text-[#626270] dark:text-[#A1A1B2]">
+                    Pick a sharing mode before publishing.
+                  </p>
+                )}
+                {fieldErrors.accessMode && (
+                  <p className="text-[13px] text-[#DC2626] dark:text-[#F87171]">
+                    {fieldErrors.accessMode}
+                  </p>
+                )}
+
+                {/* Password field shown ONLY when Password protected is selected */}
+                {accessMode === 'password' && (
+                  <div className="pt-2 space-y-1.5 pc-panel-enter">
+                    <label
+                      htmlFor="new-gallery-password"
+                      className="block text-[13.5px] font-medium text-[#111114] dark:text-[#F4F4F8]"
+                    >
+                      Gallery password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="new-gallery-password"
+                        type={showPassword ? 'text' : 'password'}
+                        value={galleryPassword}
+                        onChange={(e) => {
+                          setGalleryPassword(e.target.value);
+                          setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                        }}
+                        placeholder="At least 4 characters"
+                        autoComplete="new-password"
+                        className={`w-full h-11 pl-3.5 pr-11 rounded-[10px] text-[14.5px] bg-white dark:bg-[#17181E] text-[#111114] dark:text-[#F4F4F8] border ${
+                          fieldErrors.password
+                            ? 'border-[#DC2626] dark:border-[#F87171]'
+                            : 'border-[#E5E5EC] dark:border-[#2A2B35] focus:border-[#7020F8]'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {fieldErrors.password && (
+                      <p className="text-[13px] text-[#DC2626] dark:text-[#F87171]">
+                        {fieldErrors.password}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Collapsible More Options + Always-Visible 1-Line Summary */}
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  aria-expanded={moreOptionsOpen}
+                  onClick={() => setMoreOptionsOpen((v) => !v)}
+                  className="w-full h-12 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] hover:bg-[#FAFAFC] dark:hover:bg-[#1E1F27] flex items-center justify-between gap-3 text-[15px] font-semibold text-[#111114] dark:text-[#F4F4F8] transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <SlidersHorizontal className="w-[18px] h-[18px] text-[#626270] dark:text-[#A1A1B2]" aria-hidden="true" />
+                    <span>More options</span>
+                  </span>
+                  <ChevronRight
+                    className={`w-4 h-4 text-[#626270] dark:text-[#A1A1B2] transition-transform duration-200 ${
+                      moreOptionsOpen ? 'rotate-90' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                {/* Active 1-line summary visible even when collapsed */}
+                <p
+                  data-testid="more-options-summary"
+                  className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2]"
+                >
+                  {moreOptionsSummary}
+                </p>
+
+                {moreOptionsOpen && (
+                  <div className="pc-panel-enter p-4 sm:p-5 rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#17181E] space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label
+                          htmlFor="more-client-name"
+                          className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-1"
+                        >
+                          Client name <span className="font-normal opacity-70">(optional)</span>
+                        </label>
+                        <input
+                          id="more-client-name"
+                          type="text"
+                          value={clientName}
+                          onChange={(e) => setClientName(e.target.value)}
+                          placeholder="e.g., Andrea & Miguel"
+                          className="w-full h-10 px-3 rounded-[10px] text-[14px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="more-event-date"
+                          className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-1"
+                        >
+                          Event date <span className="font-normal opacity-70">(optional)</span>
+                        </label>
+                        <input
+                          id="more-event-date"
+                          type="date"
+                          value={eventDate}
+                          onChange={(e) => setEventDate(e.target.value)}
+                          className="w-full h-10 px-3 rounded-[10px] text-[14px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label
+                          htmlFor="more-category"
+                          className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-1"
+                        >
+                          Category <span className="font-normal opacity-70">(optional)</span>
+                        </label>
+                        <select
+                          id="more-category"
+                          value={category}
+                          onChange={(e) => setCategory(e.target.value as EventCategory | '')}
+                          className="w-full h-10 px-3 rounded-[10px] text-[14px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        >
+                          <option value="">None</option>
+                          {CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="more-expiration"
+                          className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-1"
+                        >
+                          Expiration
+                        </label>
+                        <select
+                          id="more-expiration"
+                          value={expirationDays}
+                          onChange={(e) => setExpirationDays(Number(e.target.value))}
+                          className="w-full h-10 px-3 rounded-[10px] text-[14px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        >
+                          <option value={14}>14 days</option>
+                          <option value={30}>30 days</option>
+                          <option value={60}>60 days</option>
+                          <option value={90}>90 days</option>
+                          <option value={180}>180 days</option>
+                          <option value={365}>365 days</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="more-slug"
+                        className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-1"
+                      >
+                        Custom gallery link
+                      </label>
+                      <div className="flex items-center h-10 rounded-[10px] overflow-hidden border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#111216]">
+                        <span className="px-3 text-[13px] text-[#626270] dark:text-[#A1A1B2] bg-[#F5F5F9] dark:bg-[#1E1F27] h-full flex items-center border-r border-[#E5E5EC] dark:border-[#2A2B35] shrink-0">
+                          /g/
+                        </span>
+                        <input
+                          id="more-slug"
+                          type="text"
+                          value={slug}
+                          onChange={(e) => {
+                            setSlugTouched(true);
+                            setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
+                            setFieldErrors((prev) => ({ ...prev, slug: undefined }));
+                          }}
+                          placeholder="auto-generated-from-name"
+                          className="flex-1 min-w-0 px-3 text-[13.5px] font-mono bg-transparent focus:outline-none"
+                        />
+                      </div>
+                      {fieldErrors.slug && (
+                        <p className="text-[12.5px] text-[#DC2626] dark:text-[#F87171] mt-1">
+                          {fieldErrors.slug}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="more-description"
+                        className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-1"
+                      >
+                        Description <span className="font-normal opacity-70">(optional)</span>
+                      </label>
+                      <textarea
+                        id="more-description"
+                        rows={2}
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        placeholder="Short note for guests"
+                        className="w-full px-3 py-2 rounded-[10px] text-[14px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] resize-none"
+                      />
+                    </div>
+
+                    {/* Cover style & Theme */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                      <div>
+                        <label
+                          htmlFor="more-cover-style"
+                          className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-1"
+                        >
+                          Cover style
+                        </label>
+                        <select
+                          id="more-cover-style"
+                          value={designConfig.coverStyle}
+                          onChange={(e) =>
+                            setDesignConfig((prev) => ({
+                              ...prev,
+                              coverStyle: e.target.value as CoverStyle,
+                            }))
+                          }
+                          className="w-full h-10 px-3 rounded-[10px] text-[14px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        >
+                          <option value="split">Banner</option>
+                          <option value="fullscreen">Large hero</option>
+                          <option value="minimal">Minimal header</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="more-theme"
+                          className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2] mb-1"
+                        >
+                          Gallery theme
+                        </label>
+                        <select
+                          id="more-theme"
+                          value={designConfig.theme}
+                          onChange={(e) => {
+                            const nextTheme = e.target.value as 'light' | 'dark';
+                            setDesignConfig((prev) => ({
+                              ...prev,
+                              theme: nextTheme,
+                              backgroundColor: nextTheme === 'dark' ? '#101014' : '#FFFFFF',
+                              headingColor: nextTheme === 'dark' ? '#FFFFFF' : '#111114',
+                              bodyColor: nextTheme === 'dark' ? '#D4D4E0' : '#53535F',
+                            }));
+                          }}
+                          className="w-full h-10 px-3 rounded-[10px] text-[14px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        >
+                          <option value="light">Light</option>
+                          <option value="dark">Dark</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Downloads & Auto-sync Toggles */}
+                    <div className="pt-2 border-t border-[#E5E5EC] dark:border-[#262730] space-y-2.5">
+                      <label className="flex items-center justify-between gap-3 text-[14px] cursor-pointer">
+                        <span>Allow individual photo downloads</span>
+                        <input
+                          type="checkbox"
+                          checked={allowIndividualDownload}
+                          onChange={(e) => setAllowIndividualDownload(e.target.checked)}
+                          className="w-4 h-4 accent-[#7020F8] cursor-pointer"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-3 text-[14px] cursor-pointer">
+                        <span>Allow ZIP album downloads</span>
+                        <input
+                          type="checkbox"
+                          checked={allowBulkDownload}
+                          onChange={(e) => setAllowBulkDownload(e.target.checked)}
+                          className="w-4 h-4 accent-[#7020F8] cursor-pointer"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-3 text-[14px] cursor-pointer">
+                        <span>Auto-sync new photos from Drive</span>
+                        <input
+                          type="checkbox"
+                          checked={autoSyncEnabled}
+                          onChange={(e) => setAutoSyncEnabled(e.target.checked)}
+                          className="w-4 h-4 accent-[#7020F8] cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Mobile Collapsible Preview */}
+              <div className="lg:hidden">
+                <button
+                  type="button"
+                  aria-expanded={mobilePreviewOpen}
+                  onClick={() => setMobilePreviewOpen((v) => !v)}
+                  className="w-full h-11 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] flex items-center justify-between text-[14px] font-medium text-[#111114] dark:text-[#F4F4F8] cursor-pointer"
+                >
+                  <span>Client preview · Draft</span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-[#626270] transition-transform duration-200 ${
+                      mobilePreviewOpen ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {mobilePreviewOpen && (
+                  <div className="mt-4 pc-panel-enter">
+                    <NewGalleryLivePreview
+                      title={eventName || driveFolderName}
+                      studioName={designConfig.businessName || settings.businessName}
+                      eventDate={eventDate ? formatEventDate(eventDate) : ''}
+                      media={mediaItems}
+                      coverMediaId={designConfig.coverMediaId}
+                      coverStyle={designConfig.coverStyle}
+                      theme={designConfig.theme}
+                      allowDownloads={allowIndividualDownload || allowBulkDownload}
+                      statusLabel="Draft"
+                      onSelectCover={(mediaId) =>
+                        setDesignConfig((prev) => ({ ...prev, coverMediaId: mediaId }))
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Form Error / Draft Saved Notice */}
+              {formError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 p-3.5 rounded-[10px] border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2] dark:bg-[#3A161A]/60 text-[13.5px] text-[#B91C1C] dark:text-[#FCA5A5]"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              {draftSavedHint && savedDraftRecord && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-[10px] border border-[#A7F3D0] dark:border-[#166534] bg-[#ECFDF5] dark:bg-[#0F2E22] text-[13.5px] text-[#065F46] dark:text-[#6EE7B7]">
+                  <span>{draftSavedHint}</span>
+                  <Link
+                    to={`/editor/${savedDraftRecord.id}`}
+                    className="font-semibold underline underline-offset-4 whitespace-nowrap"
+                  >
+                    Open in editor
+                  </Link>
+                </div>
+              )}
+
+              {/* Primary & Secondary Action Buttons */}
+              <div className="pt-4 border-t border-[#E5E5EC] dark:border-[#262730] grid grid-cols-1 sm:grid-cols-[minmax(130px,0.75fr)_minmax(180px,1.25fr)] gap-3">
+                <button
+                  type="button"
+                  disabled={submittingAction !== null}
+                  onClick={() => void handleSaveOrPublish('draft')}
+                  className="h-12 px-5 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] text-[15px] font-semibold text-[#111114] dark:text-[#F4F4F8] disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+                >
+                  {submittingAction === 'draft' && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Save draft</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    setDesignConfig((prev) => ({
-                      ...prev,
-                      theme: 'dark',
-                      backgroundColor: '#141413',
-                      headingColor: '#F9F8F5',
-                      bodyColor: '#B5B0AC',
-                    }))
-                  }
-                  className={`py-2 text-xs border ${
-                    designConfig.theme === 'dark'
-                      ? 'bg-[#F5F3EF] text-[#191919]'
-                      : 'border-[#191919]/12 dark:border-white/12'
-                  }`}
+                  disabled={submittingAction !== null}
+                  onClick={() => void handleSaveOrPublish('publish')}
+                  className="h-12 px-6 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] text-white text-[15px] font-semibold disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
                 >
-                  Dark Editorial
+                  {submittingAction === 'publish' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Publishing…</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Publish gallery</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </>
+                  )}
                 </button>
               </div>
             </div>
 
-            <label className="block space-y-2">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Welcome message</span>
-              <input
-                type="text"
-                value={designConfig.welcomeMessage}
-                onChange={(e) =>
-                  setDesignConfig((prev) => ({ ...prev, welcomeMessage: e.target.value }))
+            {/* Right Column: Live Client Preview (Desktop) */}
+            <div className="hidden lg:block sticky top-[98px]">
+              <NewGalleryLivePreview
+                title={eventName || driveFolderName}
+                studioName={designConfig.businessName || settings.businessName}
+                eventDate={eventDate ? formatEventDate(eventDate) : ''}
+                media={mediaItems}
+                coverMediaId={designConfig.coverMediaId}
+                coverStyle={designConfig.coverStyle}
+                theme={designConfig.theme}
+                allowDownloads={allowIndividualDownload || allowBulkDownload}
+                statusLabel="Draft"
+                onSelectCover={(mediaId) =>
+                  setDesignConfig((prev) => ({ ...prev, coverMediaId: mediaId }))
                 }
-                className="w-full px-3 py-2 text-xs bg-transparent border border-[#191919]/15 dark:border-white/15"
               />
-            </label>
-          </div>
-        </div>
-      )}
-
-      {/* STEP 5: Privacy & Availability */}
-      {step === 5 && (
-        <div className="bg-white dark:bg-[#1A1918] border border-[#191919]/10 dark:border-white/10 p-6 sm:p-8 space-y-6">
-          <div className="space-y-1">
-            <h2 className="font-editorial text-3xl">Privacy &amp; availability</h2>
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-              Choose how your clients and event guests open this gallery. Visitors never need to create a Piclaya account for Unlisted or Password-Protected galleries.
-            </p>
-          </div>
-
-          <div className="grid sm:grid-cols-3 gap-4">
-            <button
-              type="button"
-              onClick={() => setAccessMode('unlisted')}
-              className={`p-4 text-left border ${
-                accessMode === 'unlisted'
-                  ? 'border-[#191919] dark:border-[#F5F3EF] bg-[#F9F8F5] dark:bg-[#22201E]'
-                  : 'border-[#191919]/12 dark:border-white/12'
-              }`}
-            >
-              <p className="font-semibold text-sm flex items-center gap-1.5">
-                <Link2 className="w-3.5 h-3.5 text-[#B98094]" /> Unlisted link
-              </p>
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1 leading-relaxed">
-                Anyone with the unique link or QR code can view without signing in. Ideal for weddings and photobooths.
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAccessMode('password')}
-              className={`p-4 text-left border ${
-                accessMode === 'password'
-                  ? 'border-[#191919] dark:border-[#F5F3EF] bg-[#F9F8F5] dark:bg-[#22201E]'
-                  : 'border-[#191919]/12 dark:border-white/12'
-              }`}
-            >
-              <p className="font-semibold text-sm flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-[#B98094]" /> Password-protected
-              </p>
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1 leading-relaxed">
-                Guests enter a gallery password (scrypt-hashed on the server) without creating an account.
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAccessMode('private')}
-              className={`p-4 text-left border ${
-                accessMode === 'private'
-                  ? 'border-[#191919] dark:border-[#F5F3EF] bg-[#F9F8F5] dark:bg-[#22201E]'
-                  : 'border-[#191919]/12 dark:border-white/12'
-              }`}
-            >
-              <p className="font-semibold text-sm flex items-center gap-1.5">
-                <EyeOff className="w-3.5 h-3.5 text-[#B98094]" /> Private (Owner only)
-              </p>
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1 leading-relaxed">
-                Only your signed-in account can open this gallery while you review or archive it.
-              </p>
-            </button>
-          </div>
-
-          {accessMode === 'unlisted' && (
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] bg-[#F9F8F5] dark:bg-[#141413] border border-[#191919]/10 dark:border-white/10 px-4 py-3 leading-relaxed">
-              Note: Unlisted galleries are never indexed or listed publicly, but anyone who receives
-              the forwarded link or QR code can open them. Use Password-Protected mode if you want
-              an extra access check.
-            </p>
-          )}
-
-          {accessMode === 'password' && (
-            <label className="block max-w-sm space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Gallery password *</span>
-              <input
-                type="password"
-                value={galleryPassword}
-                onChange={(e) => setGalleryPassword(e.target.value)}
-                placeholder="Minimum 4 characters"
-                className="w-full px-3.5 py-2.5 text-sm bg-transparent border border-[#191919]/15 dark:border-white/15"
-              />
-            </label>
-          )}
-
-          <div className="grid sm:grid-cols-2 gap-6 pt-2">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
-                Gallery availability (days)
-              </span>
-              <input
-                type="number"
-                min={7}
-                max={3650}
-                value={expirationDays}
-                onChange={(e) => setExpirationDays(Number(e.target.value) || 90)}
-                className="w-full px-3.5 py-2.5 text-sm tabular-nums bg-transparent border border-[#191919]/15 dark:border-white/15"
-              />
-            </label>
-
-            <div className="space-y-2.5 pt-2">
-              <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={allowIndividualDownload}
-                  onChange={(e) => setAllowIndividualDownload(e.target.checked)}
-                  className="accent-[#191919]"
-                />
-                <span>Allow original single-photo downloads</span>
-              </label>
-              <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={allowBulkDownload}
-                  onChange={(e) => setAllowBulkDownload(e.target.checked)}
-                  className="accent-[#191919]"
-                />
-                <span>Allow bulk ZIP downloads</span>
-              </label>
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-[#201D1A]/10">
-            <button
-              type="button"
-              disabled={creating}
-              onClick={() => void handleCreateAndPublish('draft')}
-              className="px-5 py-2.5 rounded-full text-xs font-medium border border-[#201D1A]/24 text-[#201D1A] hover:bg-[#201D1A]/6 transition-colors cursor-pointer"
-            >
-              Save as Draft
-            </button>
-            <button
-              type="button"
-              disabled={creating}
-              onClick={() => void handleCreateAndPublish('published')}
-              className="px-6 py-2.5 rounded-full text-xs font-medium bg-[#A33F30] text-[#FFFBF5] hover:bg-[#8A3326] disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              {creating ? 'Publishing…' : 'Publish Gallery Now'}
-            </button>
-          </div>
         </div>
       )}
 
-      {/* STEP 6: Published Summary & QR Delivery */}
-      {step === 6 && createdGallery && (
-        <div className="bg-[#FCF8F2] border border-[#201D1A]/14 rounded-2xl p-6 sm:p-10 text-center space-y-6">
-          <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#A33F30]">
-            {createdGallery.status === 'published' ? 'Published Live' : 'Saved as Draft'}
-          </p>
-          <h2 className="font-editorial italic text-4xl font-normal text-[#201D1A]">
-            {createdGallery.eventName}
-          </h2>
-          <p className="text-sm text-[#554F47] max-w-lg mx-auto">
-            {createdGallery.status === 'published'
-              ? 'Your client gallery is live and ready to share via direct link or printable photobooth QR card.'
-              : 'Your gallery draft is saved. Open the Live Visual Editor to customize every detail before publishing.'}
-          </p>
+      {/* STATE 3: LIVE / PRIVATE CONFIRMATION */}
+      {stage === 'published' && publishedRecord && (
+        <div className="max-w-[680px] mx-auto pc-panel-enter space-y-8">
+          <Link
+            to="/galleries"
+            className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            <span>Back to galleries</span>
+          </Link>
 
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => navigate(`/editor/${createdGallery.id}`)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-[#172820] text-[#FFFBF5] hover:bg-[#101D17] transition-colors cursor-pointer"
-            >
-              <Palette className="w-3.5 h-3.5" aria-hidden="true" /> Open Live Visual Editor
-            </button>
+          <div className="p-6 sm:p-8 rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] space-y-6">
+            <div className="space-y-2">
+              <div className="inline-flex items-center gap-2 text-[13px] font-semibold text-[#16A34A] dark:text-[#4ADE80]">
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {publishedRecord.accessMode === 'private' ? 'Published privately' : 'Published'}
+                </span>
+              </div>
+              <h1 className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.03em] leading-tight text-[#111114] dark:text-[#F4F4F8]">
+                {publishedRecord.accessMode === 'private'
+                  ? 'Your private gallery is ready'
+                  : 'Your gallery is live'}
+              </h1>
+              <p className="text-[15px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                {publishedRecord.accessMode === 'private'
+                  ? `"${publishedRecord.eventName}" is set to Private (only you). Only you can open it while signed in to Piclaya. Change sharing in the editor whenever you are ready to invite guests.`
+                  : publishedRecord.accessMode === 'password'
+                    ? `"${publishedRecord.eventName}" is live and protected by your password. Share the link or QR code with your guests.`
+                    : `"${publishedRecord.eventName}" is live. Anyone with the link or QR code below can browse and download photos.`}
+              </p>
+            </div>
 
-            {createdGallery.status === 'published' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowQrModal(true)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-[#A33F30] text-[#FFFBF5] hover:bg-[#8A3326] transition-colors cursor-pointer"
-                >
-                  <QrCode className="w-3.5 h-3.5" aria-hidden="true" /> QR Code &amp; Print Card
-                </button>
-                <Link
-                  to={`/g/${encodeURIComponent(createdGallery.slug)}`}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium border border-[#201D1A]/24 text-[#201D1A] hover:bg-[#201D1A]/6 transition-colors"
-                >
-                  Open Public Gallery
-                </Link>
-              </>
+            {publishedRecord.accessMode !== 'private' ? (
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <label className="block text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2]">
+                    Gallery link
+                  </label>
+                  <div className="flex items-stretch rounded-[10px] overflow-hidden border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#111216]">
+                    <input
+                      type="text"
+                      readOnly
+                      value={publishedPublicUrl}
+                      className="flex-1 min-w-0 px-3.5 h-12 text-[14px] font-mono bg-transparent text-[#111114] dark:text-[#F4F4F8] focus:outline-none truncate"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyText(publishedPublicUrl, 'Gallery link', setCopiedUrl)}
+                      className="px-4 h-12 text-[14px] font-semibold bg-[#7020F8] hover:bg-[#5814D4] text-white inline-flex items-center gap-2 shrink-0 cursor-pointer transition-colors"
+                    >
+                      {copiedUrl ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      <span>{copiedUrl ? 'Copied' : 'Copy link'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowQrModal(true)}
+                    className="inline-flex items-center gap-2 h-11 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4" aria-hidden="true" />
+                    <span>Download QR</span>
+                  </button>
+                  <a
+                    href={`/g/${encodeURIComponent(publishedRecord.slug)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 h-11 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                    <span>View gallery</span>
+                  </a>
+                  <Link
+                    to={`/editor/${publishedRecord.id}`}
+                    className="inline-flex items-center gap-2 h-11 px-4 rounded-[10px] bg-[#111114] dark:bg-white text-white dark:text-[#111114] text-[14px] font-semibold hover:opacity-90 transition-opacity"
+                  >
+                    <span>Edit gallery</span>
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-start gap-2.5 p-4 rounded-[10px] bg-[#FAFAFC] dark:bg-[#1E1F27] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">
+                  <Shield className="w-4 h-4 text-[#7020F8] dark:text-[#A78BFA] shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    Guest sharing is currently disabled. Switch to <strong>Anyone with the gallery link</strong> or <strong>Password protected</strong> in the editor when you want to share it.
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <a
+                    href={`/g/${encodeURIComponent(publishedRecord.slug)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 h-11 px-4 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] text-white text-[14px] font-semibold transition-colors"
+                  >
+                    <Globe className="w-4 h-4" aria-hidden="true" />
+                    <span>Open private gallery</span>
+                  </a>
+                  <Link
+                    to={`/editor/${publishedRecord.id}`}
+                    className="inline-flex items-center gap-2 h-11 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors"
+                  >
+                    <span>Edit access &amp; design</span>
+                  </Link>
+                </div>
+              </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Wizard Step Navigation Footer */}
-      {step < 5 && (
-        <div className="flex items-center justify-between pt-2">
-          <button
-            type="button"
-            disabled={step === 1}
-            onClick={() => {
-              setStepError(null);
-              setStep((s) => Math.max(1, s - 1));
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium border border-[#201D1A]/20 text-[#201D1A] disabled:opacity-35 hover:bg-[#201D1A]/6 transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" /> Previous
-          </button>
+      {/* Upgrade Limit Modal */}
+      <UpgradeLimitModal
+        open={showLimitModal}
+        onClose={() => setShowLimitModal(false)}
+        targetGalleryId={savedDraftRecord?.id || null}
+        targetGalleryName={eventName || driveFolderName}
+        returnPath={
+          savedDraftRecord
+            ? `/editor/${encodeURIComponent(savedDraftRecord.id)}?resumePublish=1`
+            : '/galleries/new'
+        }
+        onRetryPublish={handleRetryPublishAfterLimit}
+      />
 
-          <button
-            type="button"
-            onClick={validateAndNext}
-            className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-full text-xs font-medium bg-[#172820] text-[#FFFBF5] hover:bg-[#101D17] transition-colors cursor-pointer"
-          >
-            Continue <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {/* Fullscreen Photo Preview Modal in Step 3 */}
-      {previewPhoto && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-6"
-          onClick={() => setPreviewPhoto(null)}
-        >
-          <img
-            src={previewPhoto.previewUrl}
-            alt={previewPhoto.filename}
-            className="max-h-[82vh] max-w-full object-contain"
-          />
-          <p className="text-xs font-mono text-white/80 mt-4">{previewPhoto.filename}</p>
-        </div>
-      )}
-
-      {showQrModal && createdGallery && (
+      {/* QR Share Modal */}
+      {showQrModal && publishedRecord && (
         <QrShareModal
-          gallery={createdGallery}
+          gallery={publishedRecord}
           settings={settings}
           onClose={() => setShowQrModal(false)}
           onCopySuccess={(msg) => pushToast(msg, 'success')}
         />
       )}
-
-      <UpgradeLimitModal
-        open={showLimitModal}
-        onClose={() => setShowLimitModal(false)}
-        targetGalleryId={savedDraftForLimit?.id || null}
-        targetGalleryName={savedDraftForLimit?.eventName || eventName.trim()}
-        returnPath={
-          savedDraftForLimit
-            ? `/editor/${encodeURIComponent(savedDraftForLimit.id)}?resumePublish=1`
-            : '/dashboard'
-        }
-        onRetryPublish={async () => {
-          if (!savedDraftForLimit) return;
-          const live = await publishGallery(savedDraftForLimit.id);
-          setCreatedGallery(live);
-          setStep(6);
-        }}
-      />
     </div>
   );
 }

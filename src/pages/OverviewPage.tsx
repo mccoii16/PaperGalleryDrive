@@ -1,406 +1,386 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  AlertCircle,
-  ArrowRight,
-  Clock,
-  CreditCard,
-  ExternalLink,
-  HardDrive,
-  Moon,
-  Palette,
-  Plus,
-  QrCode,
-  Shield,
-  Sun,
-} from 'lucide-react';
-import { useApp } from '../context/AppContext';
-import { SafeImage } from '../components/SafeImage';
+import { AlertTriangle, ArrowRight, Plus } from 'lucide-react';
+import { WorkspaceApiError, useApp } from '../context/AppContext';
 import { QrShareModal } from '../components/QrShareModal';
-import type { GalleryRecord } from '../types/gallery';
-import { daysUntilExpiration, formatEventDate } from '../utils/galleryUtils';
-import { formatAccessEndDate } from '../../shared/planCatalog';
+import { UpgradeLimitModal } from '../components/UpgradeLimitModal';
+import { GalleryDashboardCard } from '../components/dashboard/GalleryDashboardCard';
+import { usePrefersReducedMotion } from '../hooks/useMotion';
+import type { GalleryMediaItem, GalleryRecord } from '../types/gallery';
+import { buildPublicGalleryUrl, daysUntilExpiration } from '../utils/galleryUtils';
+import {
+  distributeMasonryColumns,
+  getDashboardCardHeightWeight,
+  getDashboardMasonryColumns,
+} from '../utils/masonryLayout';
 
 export function OverviewPage() {
   const {
-    loading,
-    error,
     galleries,
     media,
     settings,
     driveStatus,
-    userProfile,
-    plan,
     billing,
-    isSuperAdmin,
-    uiTheme,
-    toggleUiTheme,
+    publishGallery,
+    updateGallery,
+    duplicateGallery,
+    archiveGallery,
+    deleteGallery,
     extendGalleryExpiration,
     pushToast,
   } = useApp();
 
+  const reducedMotion = usePrefersReducedMotion();
+
   const [shareGallery, setShareGallery] = useState<GalleryRecord | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<GalleryRecord | null>(null);
+  const [limitGallery, setLimitGallery] = useState<GalleryRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [extendingId, setExtendingId] = useState<string | null>(null);
+  const [coverDimCache, setCoverDimCache] = useState<Record<string, { w: number; h: number }>>({});
+
+  const masonryRef = useRef<HTMLDivElement | null>(null);
+  const [columnCount, setColumnCount] = useState<number>(() =>
+    typeof window !== 'undefined' ? getDashboardMasonryColumns(window.innerWidth) : 3,
+  );
+
+  useEffect(() => {
+    document.title = 'Overview · Piclaya';
+  }, []);
+
+  useEffect(() => {
+    const updateCols = () => {
+      const width = masonryRef.current?.clientWidth || window.innerWidth;
+      setColumnCount(getDashboardMasonryColumns(width));
+    };
+    updateCols();
+
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', updateCols);
+      return () => window.removeEventListener('resize', updateCols);
+    }
+
+    const observer = new ResizeObserver(() => updateCols());
+    if (masonryRef.current) observer.observe(masonryRef.current);
+    window.addEventListener('resize', updateCols);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', updateCols);
+    };
+  }, []);
 
   const stats = useMemo(() => {
     const nowMs = Date.now();
-    const published = galleries.filter(
+    const activeCount = galleries.filter(
       (g) => g.status === 'published' && (Date.parse(g.expiresAt) || 0) > nowMs,
     ).length;
-    const drafts = galleries.filter((g) => g.status === 'draft').length;
-    const totalPhotos = galleries.reduce((acc, g) => acc + g.photoCount, 0);
-    const totalVisits = galleries.reduce((acc, g) => acc + g.visitsCount, 0);
-    const totalDownloads = galleries.reduce((acc, g) => acc + g.downloadsCount, 0);
-    return { active: billing?.activeGalleriesCount ?? published, published, drafts, totalPhotos, totalVisits, totalDownloads };
-  }, [galleries, billing]);
-
-  const upcomingExpirations = useMemo(() => {
-    return galleries
-      .filter((g) => g.status === 'published')
-      .map((g) => ({ gallery: g, daysLeft: daysUntilExpiration(g.expiresAt) }))
-      .filter((entry) => entry.daysLeft <= 30)
-      .sort((a, b) => a.daysLeft - b.daysLeft);
+    const draftCount = galleries.filter((g) => g.status === 'draft').length;
+    const totalPhotos = galleries.reduce((sum, g) => sum + (g.photoCount || 0), 0);
+    const totalVisits = galleries.reduce((sum, g) => sum + (g.visitsCount || 0), 0);
+    const downloadsStarted = galleries.reduce((sum, g) => sum + (g.downloadsCount || 0), 0);
+    return { activeCount, draftCount, totalPhotos, totalVisits, downloadsStarted };
   }, [galleries]);
 
   const recentGalleries = useMemo(() => {
     return [...galleries]
-      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-      .slice(0, 4);
+      .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''))
+      .slice(0, 3);
   }, [galleries]);
 
-  const getCoverUrl = (g: GalleryRecord) => {
-    const galleryItems = media.filter((m) => m.galleryId === g.id);
-    const cover = galleryItems.find((m) => m.id === g.draftConfig.coverMediaId) || galleryItems[0];
-    return cover?.thumbUrl || '';
-  };
+  const coverByGalleryId = useMemo(() => {
+    const map = new Map<string, GalleryMediaItem | null>();
+    const byGallery = new Map<string, GalleryMediaItem[]>();
+    for (const item of media) {
+      const list = byGallery.get(item.galleryId);
+      if (list) list.push(item);
+      else byGallery.set(item.galleryId, [item]);
+    }
+    for (const g of recentGalleries) {
+      const items = byGallery.get(g.id) || [];
+      const cover = items.find((m) => m.id === g.draftConfig.coverMediaId) || items[0] || null;
+      map.set(g.id, cover);
+    }
+    return map;
+  }, [recentGalleries, media]);
 
-  if (loading) {
-    return (
-      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-        <div className="h-12 w-72 bg-[#191919]/5 dark:bg-white/5 animate-pulse" />
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="h-24 bg-[#191919]/5 dark:bg-white/5 animate-pulse" />
-          ))}
-        </div>
-      </div>
-    );
-  }
+  const masonryDistribution = useMemo(() => {
+    return distributeMasonryColumns(recentGalleries, columnCount, (g) => {
+      const cover = coverByGalleryId.get(g.id);
+      const cached = coverDimCache[g.id];
+      const w = cover?.width || cached?.w || null;
+      const h = cover?.height || cached?.h || null;
+      return getDashboardCardHeightWeight(w, h, Boolean(cover?.isPhotostrip));
+    });
+  }, [recentGalleries, columnCount, coverByGalleryId, coverDimCache]);
 
-  if (error) {
-    return (
-      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-16 text-center">
-        <h1 className="font-editorial text-3xl mb-2">Studio workspace unavailable</h1>
-        <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0]">{error}</p>
-      </div>
-    );
-  }
+  const expiringSoon = useMemo(() => {
+    return galleries
+      .filter((g) => {
+        if (g.status !== 'published') return false;
+        const d = daysUntilExpiration(g.expiresAt);
+        return d > 0 && d <= 30;
+      })
+      .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
+  }, [galleries]);
+
+  const handleCoverDimensionLoaded = useCallback((galleryId: string, w: number, h: number) => {
+    setCoverDimCache((prev) => {
+      const existing = prev[galleryId];
+      if (existing && existing.w === w && existing.h === h) return prev;
+      return { ...prev, [galleryId]: { w, h } };
+    });
+  }, []);
+
+  const handleCopyLink = useCallback(
+    async (gallery: GalleryRecord, url: string): Promise<boolean> => {
+      try {
+        await navigator.clipboard.writeText(url);
+        pushToast(`Copied link for ${gallery.eventName}.`, 'success');
+        return true;
+      } catch {
+        pushToast('Unable to copy automatically — open QR code modal to copy the link.', 'info');
+        return false;
+      }
+    },
+    [pushToast],
+  );
+
+  const handleTogglePublish = useCallback(
+    async (gallery: GalleryRecord) => {
+      try {
+        if (gallery.status === 'published') {
+          await updateGallery(gallery.id, { status: 'draft' });
+          pushToast(`${gallery.eventName} unpublished to draft.`, 'info');
+        } else {
+          await publishGallery(gallery.id);
+        }
+      } catch (err) {
+        if (
+          err instanceof WorkspaceApiError &&
+          err.code === 'ACTIVE_GALLERY_LIMIT_REACHED'
+        ) {
+          setLimitGallery(gallery);
+        } else {
+          pushToast(
+            err instanceof Error ? err.message : 'Unable to update publication status.',
+            'error',
+          );
+        }
+      }
+    },
+    [publishGallery, updateGallery, pushToast],
+  );
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const soonestExpiring = expiringSoon[0] || null;
+  const soonestDays = soonestExpiring ? daysUntilExpiration(soonestExpiring.expiresAt) : null;
+  const hasDriveIssue = !driveStatus.configured || Boolean(driveStatus.lastError);
 
   return (
-    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-10">
-      {/* Studio Heading & Utility Controls */}
-      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-[#191919]/10 dark:border-white/10">
-        <div className="space-y-2 max-w-2xl">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs tracking-wide text-[#6E6A67] dark:text-[#A9A4A0]">
-            <span>{settings.businessName || userProfile?.fullName || 'Your Studio'}</span>
-            <span aria-hidden="true">·</span>
-            <Link
-              to="/billing"
-              data-testid="dashboard-plan-counter"
-              className="font-medium text-[#195451] dark:text-[#9FD1CD] hover:underline underline-offset-4 tabular-nums"
-            >
-              {billing
-                ? billing.activeGalleriesLimit === null
-                  ? `${billing.effectivePlanName} · ${billing.activeGalleriesCount} active galleries`
-                  : `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit} active galleries`
-                : `${plan?.name || 'Free'} · ${stats.published} of 3 active galleries`}
-              {billing && billing.activeEventPasses.length > 0
-                ? ` (+${billing.activeEventPasses.length} Event Pass)`
-                : ''}
-            </Link>
-            {billing?.paidThroughAt && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>Through {formatAccessEndDate(billing.paidThroughAt)}</span>
-              </>
-            )}
-          </div>
-          <h1 className="font-editorial text-4xl sm:text-5xl font-medium tracking-tight leading-[1.08]">
-            Curate &amp; deliver every event story.
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <Link
-            to="/billing"
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#195451]/30 bg-[#FAF6EE] dark:bg-[#1A1918] text-[#142D2B] dark:text-[#F5F3EF] hover:border-[#195451] transition-colors whitespace-nowrap"
-          >
-            <CreditCard className="w-3.5 h-3.5 text-[#195451] dark:text-[#9FD1CD]" />
-            {billing?.effectivePlanId === 'free' ? 'Upgrade / Billing' : 'Billing & Plan'}
-          </Link>
-
-          <button
-            type="button"
-            onClick={toggleUiTheme}
-            aria-label={uiTheme === 'dark' ? 'Switch to light studio theme' : 'Switch to dark studio theme'}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            {uiTheme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            {uiTheme === 'dark' ? 'Light Studio' : 'Dark Studio'}
-          </button>
-
-          {isSuperAdmin && (
-            <Link
-              to="/super-admin"
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#B98094]/50 text-[#191919] dark:text-[#F5F3EF] hover:bg-[#B98094]/10 transition-colors whitespace-nowrap"
-            >
-              <Shield className="w-3.5 h-3.5 text-[#B98094]" />
-              Platform Super Admin
-            </Link>
-          )}
-        </div>
-      </section>
-
-      {billing?.isOverFreeLimitAfterExpiry && (
-        <div
-          role="alert"
-          className="p-4 sm:p-5 border border-[#B84634]/40 bg-[#B84634]/10 text-[#142D2B] dark:text-[#F5F3EF] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+    <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12 space-y-8">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-[38px] sm:text-[44px] font-semibold tracking-[-0.035em] leading-[1.06] text-[#111114] dark:text-[#F4F4F8]">
+          Overview
+        </h1>
+        <Link
+          to="/galleries/new"
+          className="h-[46px] px-5 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] active:scale-[0.98] text-white text-[14.5px] font-semibold inline-flex items-center justify-center gap-2 transition-all duration-150 whitespace-nowrap shrink-0"
         >
-          <div className="flex items-start gap-3">
-            <AlertCircle className="w-5 h-5 text-[#B84634] shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <p className="text-sm font-semibold">
-                Your Freelancer period ended — {billing.baseActiveGalleriesCount} galleries remain live on Free (limit: 3).
-              </p>
-              <p className="text-xs opacity-85">
-                Existing galleries, photos, and client selections are safe. Archive completed shoots or renew Freelancer to publish new galleries.
-              </p>
-            </div>
+          <Plus className="w-[17px] h-[17px]" strokeWidth={2.25} aria-hidden="true" />
+          <span>New gallery</span>
+        </Link>
+      </div>
+
+      {/* Over-Limit Billing Notice (only shown when genuinely over limit after expiry) */}
+      {billing?.isOverFreeLimitAfterExpiry && (
+        <div className="p-4 rounded-[14px] border border-[#FDE68A] dark:border-[#78350F] bg-[#FFFBEB] dark:bg-[#2B1F0E] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-[14px] text-[#92400E] dark:text-[#FCD34D]">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              Your workspace is over the Free active gallery limit ({billing.baseActiveGalleriesCount} of {billing.activeGalleriesLimit}). Existing links still work, and you can renew or archive a gallery to publish new ones.
+            </span>
           </div>
           <Link
             to="/billing"
-            className="px-4 py-2 text-xs font-medium bg-[#B84634] text-[#FFFAF6] hover:bg-[#9E3929] whitespace-nowrap shrink-0"
+            className="text-[13.5px] font-semibold text-[#7020F8] dark:text-[#C4B5FD] hover:underline whitespace-nowrap shrink-0"
           >
-            Renew Freelancer
+            Renew plan →
           </Link>
         </div>
       )}
 
-      {/* 5-Column Studio Metrics Strip */}
+      {/* Compact 5-Metric Summary Card */}
       <section
-        aria-label="Studio performance summary"
-        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px bg-[#191919]/10 dark:bg-white/10 border border-[#191919]/10 dark:border-white/10"
+        aria-label="Workspace summary metrics"
+        className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 lg:divide-x divide-[#EFEFF5] dark:divide-[#262730]"
       >
         {[
+          { label: 'Active galleries', value: stats.activeCount, title: 'Published galleries that have not expired' },
+          { label: 'Drafts', value: stats.draftCount, title: 'Unpublished draft galleries' },
+          { label: 'Photos', value: stats.totalPhotos, title: 'Total photos across your galleries' },
+          { label: 'Gallery visits', value: stats.totalVisits, title: 'All-time gallery page visits' },
           {
-            label: 'Active galleries',
-            value:
-              billing && billing.activeGalleriesLimit !== null
-                ? `${billing.baseActiveGalleriesCount} / ${billing.activeGalleriesLimit}`
-                : stats.active,
-            sub: 'Published · drafts excluded',
+            label: 'Downloads started',
+            value: stats.downloadsStarted,
+            title: 'All-time total files delivered across individual photo downloads and ZIP batches',
           },
-          { label: 'Drafts', value: stats.drafts, sub: 'Do not count toward limit' },
-          { label: 'Total photographs', value: stats.totalPhotos, sub: 'Indexed from Drive' },
-          { label: 'Gallery visits', value: stats.totalVisits.toLocaleString(), sub: 'First-party views' },
-          { label: 'Downloads initiated', value: stats.totalDownloads.toLocaleString(), sub: 'Single & ZIP' },
         ].map((metric) => (
-          <div
-            key={metric.label}
-            className="bg-[#F9F8F5] dark:bg-[#121211] p-5 flex flex-col justify-between gap-2"
-          >
-            <span className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">{metric.label}</span>
-            <span className="font-editorial text-3xl sm:text-4xl font-medium tabular-nums text-[#191919] dark:text-[#F5F3EF]">
-              {metric.value}
-            </span>
-            <span className="text-[11px] text-[#96918E]">{metric.sub}</span>
+          <div key={metric.label} title={metric.title} className="px-5 py-5 sm:px-6 sm:py-6 space-y-1.5">
+            <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">{metric.label}</p>
+            <p className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.03em] text-[#111114] dark:text-[#F4F4F8] tabular-nums leading-none">
+              {metric.value.toLocaleString()}
+            </p>
           </div>
         ))}
       </section>
 
-      {/* Google Drive Connection + Upcoming Expirations Row */}
-      <section className="grid lg:grid-cols-12 gap-8 items-stretch">
-        <div className="lg:col-span-7 h-full flex flex-col justify-between border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 gap-4">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-                <HardDrive className="w-4 h-4 text-[#B98094]" />
-                <span>Google Drive Integration · Original Quality Preserved</span>
-              </div>
-              <h2 className="font-editorial text-2xl font-medium">
-                {driveStatus.configured
-                  ? 'Google Drive sync is ready'
-                  : 'Google Drive credentials pending on server'}
-              </h2>
-            </div>
-
+      {/* Recent Galleries */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between gap-4">
+          <h2 className="text-[22px] sm:text-[24px] font-semibold tracking-[-0.025em] text-[#111114] dark:text-[#F4F4F8]">
+            Recent galleries
+          </h2>
+          {galleries.length > 0 && (
             <Link
-              to="/settings"
-              className="text-xs font-medium text-[#191919] dark:text-[#F5F3EF] underline underline-offset-4 hover:text-[#B98094] transition-colors whitespace-nowrap"
+              to="/galleries"
+              className="inline-flex items-center gap-1 text-[14px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline whitespace-nowrap"
             >
-              Workspace Settings
+              <span>View all galleries</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </Link>
-          </div>
-
-          <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-            {driveStatus.configured
-              ? 'Share your Google Drive event folder as Viewer with the Piclaya reader address during Step 2 of Create Gallery. Folder ownership is verified exclusively for your account so no other user can access your folders.'
-              : 'Google Drive API credentials are not configured in this environment yet. You can still create galleries using the sample demo photography set while Drive is being set up.'}
-          </p>
-
-          <div className="pt-2 flex flex-wrap items-center gap-4 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-            <span>Originals stay in your Drive</span>
-            <span aria-hidden="true">·</span>
-            <span>Per-account folder ownership check</span>
-            <span aria-hidden="true">·</span>
-            <span>No re-uploading required</span>
-          </div>
+          )}
         </div>
 
-        <div className="lg:col-span-5 h-full border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-[#B98094]" />
-              <h2 className="font-editorial text-2xl font-medium">Upcoming expirations</h2>
+        <div ref={masonryRef}>
+          {recentGalleries.length === 0 ? (
+            <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#17181E] px-6 py-14 text-center space-y-3">
+              <h3 className="text-[20px] font-semibold">No galleries yet</h3>
+              <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2] max-w-md mx-auto">
+                Connect a Google Drive folder to create your first client gallery.
+              </p>
+              <div className="pt-1">
+                <Link
+                  to="/galleries/new"
+                  className="inline-flex items-center gap-2 h-11 px-5 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] text-white text-[14px] font-semibold transition-colors"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>New gallery</span>
+                </Link>
+              </div>
             </div>
-            <span className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">Next 30 days</span>
-          </div>
-
-          {upcomingExpirations.length === 0 ? (
-            <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] py-4">
-              No published galleries are expiring within the next 30 days.
-            </p>
           ) : (
-            <ul className="divide-y divide-[#191919]/8 dark:divide-white/8">
-              {upcomingExpirations.map(({ gallery, daysLeft }) => (
-                <li key={gallery.id} className="py-3 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium truncate">{gallery.eventName}</p>
-                    <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] tabular-nums">
-                      {daysLeft <= 0 ? 'Expired' : `${daysLeft} days remaining`} · {formatEventDate(gallery.expiresAt)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void extendGalleryExpiration(gallery.id, 30)}
-                    className="px-3 py-1.5 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    +30 days
-                  </button>
-                </li>
+            <div
+              style={{
+                gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`,
+              }}
+              className="grid gap-4 sm:gap-5 lg:gap-[22px] items-start"
+            >
+              {masonryDistribution.columns.map((colItems, colIdx) => (
+                <div key={`recent-col-${colIdx}`} className="flex flex-col gap-4 sm:gap-5 min-w-0">
+                  {colItems.map(({ item: gallery, index: sortIdx }) => {
+                    const coverMedia = coverByGalleryId.get(gallery.id) || null;
+                    const cachedDims = coverDimCache[gallery.id];
+                    const effectiveCover =
+                      coverMedia && cachedDims && (!coverMedia.width || !coverMedia.height)
+                        ? { ...coverMedia, width: cachedDims.w, height: cachedDims.h }
+                        : coverMedia;
+                    const publicUrl = buildPublicGalleryUrl(
+                      settings.publicBaseUrl,
+                      gallery.slug,
+                      origin,
+                    );
+
+                    return (
+                      <GalleryDashboardCard
+                        key={gallery.id}
+                        gallery={gallery}
+                        coverMedia={effectiveCover}
+                        publicUrl={publicUrl}
+                        staggerIndex={sortIdx}
+                        reducedMotion={reducedMotion}
+                        showStats={false}
+                        onCopyLink={handleCopyLink}
+                        onOpenQr={setShareGallery}
+                        onDuplicate={(g) => void duplicateGallery(g.id)}
+                        onTogglePublish={(g) => void handleTogglePublish(g)}
+                        onToggleArchive={(g) => void archiveGallery(g.id)}
+                        onRequestDelete={setConfirmDelete}
+                        onCoverDimensionLoaded={handleCoverDimensionLoaded}
+                      />
+                    );
+                  })}
+                </div>
               ))}
-            </ul>
+            </div>
           )}
         </div>
       </section>
 
-      {/* Recently Modified Galleries */}
-      <section className="space-y-6">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="font-editorial text-3xl font-medium">Your galleries</h2>
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mt-1">
-              Open the visual editor, customize layouts, or share links and QR cards with clients.
-            </p>
-          </div>
-          {recentGalleries.length > 0 && (
-            <Link
-              to="/galleries"
-              className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-[#B98094] transition-colors whitespace-nowrap"
-            >
-              View all galleries <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          )}
+      {/* Compact Bottom Drive & Expiration Status Strip */}
+      <section
+        aria-label="Google Drive and expiration status"
+        className={`rounded-[14px] px-4 sm:px-5 py-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[14px] ${
+          hasDriveIssue
+            ? 'bg-[#FEF2F2]/70 dark:bg-[#3A161A]/40 border-[#FECACA] dark:border-[#7F1D1D]'
+            : soonestExpiring
+              ? 'bg-[#FFFBEB] dark:bg-[#2B1F0E] border-[#FDE68A] dark:border-[#78350F]'
+              : 'bg-[#F7F6FC] dark:bg-[#17181E] border-[#ECEAF6] dark:border-[#2A2B35]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+          <span
+            aria-hidden="true"
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              hasDriveIssue
+                ? 'bg-[#DC2626]'
+                : soonestExpiring
+                  ? 'bg-[#D97706]'
+                  : 'bg-[#16A34A]'
+            }`}
+          />
+          <span className="font-semibold text-[#111114] dark:text-[#F4F4F8]">
+            {hasDriveIssue
+              ? driveStatus.configured
+                ? 'Google Drive needs attention'
+                : 'Google Drive not configured'
+              : 'Google Drive ready'}
+          </span>
+          <span className="text-[#626270] dark:text-[#A1A1B2]">
+            {hasDriveIssue
+              ? driveStatus.lastError || 'Add Google Drive credentials on the server to sync live folders.'
+              : soonestExpiring
+                ? `"${soonestExpiring.eventName}" expires in ${soonestDays} ${soonestDays === 1 ? 'day' : 'days'}${expiringSoon.length > 1 ? ` (+${expiringSoon.length - 1} more)` : ''}.`
+                : 'No galleries expire in the next 30 days.'}
+          </span>
         </div>
 
-        {recentGalleries.length === 0 ? (
-          <div className="border border-dashed border-[#191919]/20 dark:border-white/20 bg-white dark:bg-[#1A1918] p-12 sm:p-16 text-center space-y-4">
-            <h3 className="font-editorial text-3xl font-medium">Create your first gallery</h3>
-            <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] max-w-md mx-auto leading-relaxed">
-              Connect a Google Drive folder, pick an editorial or photostrip layout, and publish a
-              shareable link or QR code for your clients in minutes.
-            </p>
-            <div className="pt-2">
-              <Link
-                to="/galleries/new"
-                className="inline-flex items-center gap-2 px-6 py-3 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 transition-opacity"
-              >
-                <Plus className="w-4 h-4" /> Create Your First Gallery
-              </Link>
-            </div>
-          </div>
-        ) : (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            {recentGalleries.map((gallery) => {
-              const coverUrl = getCoverUrl(gallery);
-              return (
-                <article
-                  key={gallery.id}
-                  className="group flex flex-col border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] overflow-hidden"
-                >
-                  <Link
-                    to={`/editor/${gallery.id}`}
-                    className="block aspect-[4/3] overflow-hidden bg-[#EFECE6] dark:bg-[#22201E] relative"
-                  >
-                    <SafeImage
-                      src={coverUrl}
-                      alt={gallery.eventName}
-                      loading="lazy"
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                    />
-                  </Link>
-
-                  <div className="p-4 flex-1 flex flex-col justify-between gap-4">
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#6E6A67] dark:text-[#A9A4A0] flex-wrap">
-                        <span>{gallery.category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="capitalize font-medium text-[#191919] dark:text-[#F5F3EF]">
-                          {gallery.status}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="capitalize">{gallery.accessMode}</span>
-                      </div>
-                      <h3 className="font-editorial text-xl font-medium leading-snug line-clamp-2">
-                        {gallery.eventName}
-                      </h3>
-                      <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] tabular-nums">
-                        {formatEventDate(gallery.eventDate)} · {gallery.photoCount} photos
-                      </p>
-                    </div>
-
-                    <div className="pt-3 border-t border-[#191919]/8 dark:border-white/8 flex items-center justify-between gap-2">
-                      <Link
-                        to={`/editor/${gallery.id}`}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-[#B98094] transition-colors whitespace-nowrap"
-                      >
-                        <Palette className="w-3.5 h-3.5" /> Edit Design
-                      </Link>
-                      {gallery.status === 'published' && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setShareGallery(gallery)}
-                            aria-label={`Share QR code for ${gallery.eventName}`}
-                            className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors cursor-pointer"
-                          >
-                            <QrCode className="w-4 h-4" />
-                          </button>
-                          <Link
-                            to={`/g/${encodeURIComponent(gallery.slug)}`}
-                            aria-label={`Open gallery ${gallery.eventName}`}
-                            className="w-8 h-8 flex items-center justify-center text-[#6E6A67] hover:text-[#191919] dark:hover:text-white transition-colors"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </Link>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
+        <div className="flex items-center gap-4 shrink-0">
+          {!hasDriveIssue && soonestExpiring && (
+            <button
+              type="button"
+              disabled={extendingId === soonestExpiring.id}
+              onClick={async () => {
+                setExtendingId(soonestExpiring.id);
+                try {
+                  await extendGalleryExpiration(soonestExpiring.id, 30);
+                } finally {
+                  setExtendingId(null);
+                }
+              }}
+              className="h-9 px-3 rounded-[8px] border border-[#E5E5EC] dark:border-[#3A3B48] bg-white dark:bg-[#1E1F27] text-[13px] font-semibold text-[#111114] dark:text-[#F4F4F8] hover:border-[#7020F8] hover:text-[#7020F8] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {extendingId === soonestExpiring.id ? 'Extending…' : '+30 days'}
+            </button>
+          )}
+          <Link
+            to="/settings?section=drive"
+            className="inline-flex items-center gap-1 text-[14px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline whitespace-nowrap"
+          >
+            <span>Manage connection</span>
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </Link>
+        </div>
       </section>
 
       {shareGallery && (
@@ -410,6 +390,65 @@ export function OverviewPage() {
           onClose={() => setShareGallery(null)}
           onCopySuccess={(msg) => pushToast(msg, 'success')}
         />
+      )}
+
+      {limitGallery && (
+        <UpgradeLimitModal
+          open={Boolean(limitGallery)}
+          targetGalleryId={limitGallery.id}
+          targetGalleryName={limitGallery.eventName}
+          returnPath="/dashboard"
+          onRetryPublish={async () => {
+            await publishGallery(limitGallery.id);
+          }}
+          onClose={() => setLimitGallery(null)}
+        />
+      )}
+
+      {confirmDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111114]/55 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm gallery deletion"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleting) setConfirmDelete(null);
+          }}
+        >
+          <div className="pc-menu-pop max-w-md w-full rounded-[14px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] shadow-2xl p-6 space-y-4">
+            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">Delete gallery?</h2>
+            <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+              This removes <strong className="text-[#111114] dark:text-white">{confirmDelete.eventName}</strong> from Piclaya and deactivates its link. Your original Drive files are never modified.
+            </p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmDelete(null)}
+                className="h-10 px-4 rounded-[10px] text-[14px] font-semibold border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={async () => {
+                  const targetId = confirmDelete.id;
+                  setDeleting(true);
+                  try {
+                    await deleteGallery(targetId);
+                    setConfirmDelete(null);
+                  } finally {
+                    setDeleting(false);
+                  }
+                }}
+                className="h-10 px-4 rounded-[10px] text-[14px] font-semibold bg-[#DC2626] text-white hover:bg-[#B91C1C] disabled:opacity-60 cursor-pointer"
+              >
+                {deleting ? 'Deleting…' : 'Delete gallery'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,297 +1,427 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ArrowDown, ArrowRight, ArrowUp, BarChart3, ChevronUp, Image as ImageIcon } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { SafeImage } from '../components/SafeImage';
+import {
+  type AnalyticsRange,
+  type AnalyticsSortKey,
+  computeWorkspaceAnalytics,
+  formatAnalyticsShortDate,
+  sortGalleryPerformanceRows,
+} from '../utils/workspaceAnalytics';
 
-type RangeKey = '7d' | '14d' | 'all';
+const RANGE_OPTIONS: Array<{ value: AnalyticsRange; label: string }> = [
+  { value: '7d', label: '7 days' },
+  { value: '14d', label: '14 days' },
+  { value: 'all', label: 'All time' },
+];
+
+type DailyChartMetric = 'visits' | 'photoDownloads' | 'bulkDownloads';
 
 export function AnalyticsPage() {
-  const { analytics, galleries } = useApp();
-  const [range, setRange] = useState<RangeKey>('14d');
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const { galleries, media, analytics, analyticsByGallery, favorites } = useApp();
 
-  const visibleSeries = useMemo(() => {
-    if (range === '7d') return analytics.slice(-7);
-    if (range === '14d') return analytics.slice(-14);
-    return analytics;
-  }, [analytics, range]);
+  const [range, setRange] = useState<AnalyticsRange>('14d');
+  const [showDailyChart, setShowDailyChart] = useState(false);
+  const [chartMetric, setChartMetric] = useState<DailyChartMetric>('visits');
+  const [sortKey, setSortKey] = useState<AnalyticsSortKey>('visits');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
-  const totals = useMemo(() => {
-    return visibleSeries.reduce(
-      (acc, d) => ({
-        visits: acc.visits + d.visits,
-        uniqueSessions: acc.uniqueSessions + d.uniqueSessions,
-        photoDownloads: acc.photoDownloads + d.photoDownloads,
-        bulkDownloads: acc.bulkDownloads + d.bulkDownloads,
-        favoritesCount: acc.favoritesCount + d.favoritesCount,
+  useEffect(() => {
+    document.title = 'Analytics · Piclaya';
+  }, []);
+
+  const vm = useMemo(
+    () =>
+      computeWorkspaceAnalytics({
+        galleries,
+        analytics,
+        analyticsByGallery,
+        favorites,
+        range,
       }),
-      { visits: 0, uniqueSessions: 0, photoDownloads: 0, bulkDownloads: 0, favoritesCount: 0 },
+    [galleries, analytics, analyticsByGallery, favorites, range],
+  );
+
+  const sortedRows = useMemo(
+    () => sortGalleryPerformanceRows(vm.galleryRows, sortKey, sortDir),
+    [vm.galleryRows, sortKey, sortDir],
+  );
+
+  const coverThumbByGalleryId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const g of galleries) {
+      const items = media.filter((m) => m.galleryId === g.id && !m.hidden);
+      const cover = items.find((m) => m.id === g.draftConfig.coverMediaId) || items[0];
+      if (cover?.thumbUrl) map.set(g.id, cover.thumbUrl);
+    }
+    return map;
+  }, [galleries, media]);
+
+  const maxGalleryVisits = useMemo(
+    () => Math.max(1, ...vm.galleryRows.map((r) => r.visits)),
+    [vm.galleryRows],
+  );
+
+  const maxDailyValue = useMemo(
+    () => Math.max(1, ...vm.dailySeries.map((pt) => pt[chartMetric] || 0)),
+    [vm.dailySeries, chartMetric],
+  );
+
+  const handleSort = (key: AnalyticsSortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'eventName' || key === 'category' ? 'asc' : 'desc');
+    }
+  };
+
+  const renderSortIcon = (key: AnalyticsSortKey) => {
+    if (sortKey !== key) return null;
+    return sortDir === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 inline-block ml-1" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 inline-block ml-1" aria-hidden="true" />
     );
-  }, [visibleSeries]);
-
-  const topGalleries = useMemo(() => {
-    return [...galleries].sort((a, b) => b.visitsCount - a.visitsCount).slice(0, 5);
-  }, [galleries]);
-
-  const maxVisits = Math.max(10, ...visibleSeries.map((d) => Math.max(d.visits, d.photoDownloads)));
-  const chartWidth = 840;
-  const chartHeight = 250;
-  const padL = 44;
-  const padR = 20;
-  const padT = 20;
-  const padB = 34;
-  const plotW = chartWidth - padL - padR;
-  const plotH = chartHeight - padT - padB;
-
-  const pointsVisits = visibleSeries.map((d, i) => {
-    const x = padL + (visibleSeries.length <= 1 ? plotW / 2 : (i / (visibleSeries.length - 1)) * plotW);
-    const y = padT + plotH - (d.visits / maxVisits) * plotH;
-    return { x, y, d };
-  });
-
-  const pointsDownloads = visibleSeries.map((d, i) => {
-    const x = padL + (visibleSeries.length <= 1 ? plotW / 2 : (i / (visibleSeries.length - 1)) * plotW);
-    const y = padT + plotH - (d.photoDownloads / maxVisits) * plotH;
-    return { x, y, d };
-  });
-
-  const visitsLinePath = pointsVisits.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
-  const visitsAreaPath =
-    pointsVisits.length > 0
-      ? `${visitsLinePath} L ${pointsVisits[pointsVisits.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pointsVisits[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
-      : '';
-  const downloadsLinePath = pointsDownloads
-    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-    .join(' ');
-
-  const hovered = hoveredIdx !== null ? visibleSeries[hoveredIdx] : null;
+  };
 
   return (
-    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-10">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#191919]/10 dark:border-white/10">
-        <div>
-          <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mb-1">
-            First-Party Aggregated Activity · Privacy-Friendly
-          </p>
-          <h1 className="font-editorial text-4xl font-medium">Analytics</h1>
-        </div>
+    <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12 space-y-7">
+      {/* Header Row + Timeframe Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-[38px] sm:text-[44px] font-semibold tracking-[-0.035em] leading-[1.06] text-[#111114] dark:text-[#F4F4F8]">
+          Analytics
+        </h1>
 
-        <div className="inline-flex border border-[#191919]/12 dark:border-white/12 p-0.5 bg-white dark:bg-[#1A1918]">
-          {[
-            { id: '7d' as RangeKey, label: '7 Days' },
-            { id: '14d' as RangeKey, label: '14 Days' },
-            { id: 'all' as RangeKey, label: 'All Recorded' },
-          ].map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setRange(opt.id)}
-              className={`px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                range === opt.id
-                  ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
-                  : 'text-[#6E6A67] dark:text-[#A9A4A0]'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+        <div
+          role="group"
+          aria-label="Analytics timeframe"
+          className="inline-flex items-center gap-1"
+        >
+          {RANGE_OPTIONS.map((opt) => {
+            const active = range === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setRange(opt.value)}
+                className={`h-10 px-4 rounded-[10px] text-[14px] transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF] font-semibold'
+                    : 'text-[#111114]/80 dark:text-[#D4D4E0] hover:bg-[#F5F5F9] dark:hover:bg-[#1E1F27] font-medium'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* KPI Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-px bg-[#191919]/10 dark:bg-white/10 border border-[#191919]/10 dark:border-white/10">
+      {/* 5-Metric Summary Card */}
+      <section
+        aria-label={`Analytics summary for ${vm.rangeLabel}`}
+        className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 lg:divide-x divide-[#EFEFF5] dark:divide-[#262730]"
+      >
         {[
-          { label: 'Gallery visits', value: totals.visits.toLocaleString() },
-          { label: 'Approx. unique sessions', value: totals.uniqueSessions.toLocaleString() },
-          { label: 'Photo downloads', value: totals.photoDownloads.toLocaleString() },
-          { label: 'Bulk ZIP downloads', value: totals.bulkDownloads.toLocaleString() },
-          { label: 'Favorites saved', value: totals.favoritesCount.toLocaleString() },
-        ].map((item) => (
-          <div key={item.label} className="bg-[#F9F8F5] dark:bg-[#121211] p-5 space-y-2">
-            <span className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] block">{item.label}</span>
-            <span className="font-editorial text-3xl sm:text-4xl font-medium tabular-nums">
-              {item.value}
-            </span>
-          </div>
-        ))}
-      </div>
-
-      {/* Daily Activity SVG Chart */}
-      <section className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="font-editorial text-2xl font-medium">Daily visits &amp; downloads</h2>
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-              Lightweight daily aggregated counters — no invasive third-party trackers or fingerprinting.
+          { label: 'Visits', value: vm.totals.visits },
+          { label: 'Estimated sessions', value: vm.totals.uniqueSessions },
+          { label: 'Photo downloads', value: vm.totals.photoDownloads },
+          { label: 'ZIP downloads', value: vm.totals.bulkDownloads },
+          { label: 'Favorites', value: vm.totals.favoritesCount },
+        ].map((metric) => (
+          <div key={metric.label} className="px-5 py-5 sm:px-6 sm:py-6 space-y-1.5">
+            <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">{metric.label}</p>
+            <p className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.03em] text-[#111114] dark:text-[#F4F4F8] tabular-nums leading-none">
+              {metric.value.toLocaleString()}
             </p>
           </div>
-          <div className="flex items-center gap-5 text-xs">
-            <span className="inline-flex items-center gap-2">
-              <span className="w-3 h-0.5 bg-[#191919] dark:bg-[#F5F3EF] inline-block" /> Visits
-            </span>
-            <span className="inline-flex items-center gap-2">
-              <span className="w-3 h-0.5 bg-[#B98094] inline-block" /> Photo downloads
-            </span>
-          </div>
+        ))}
+      </section>
+
+      {/* Visits by Gallery Bar Chart */}
+      <section className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.025em] text-[#111114] dark:text-[#F4F4F8]">
+            Visits by gallery
+          </h2>
+          <span className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2] tabular-nums">
+            {vm.rangeLabel} · {vm.totals.visits.toLocaleString()}{' '}
+            {vm.totals.visits === 1 ? 'visit' : 'visits'}
+          </span>
         </div>
 
-        <div className="relative w-full overflow-x-auto">
-          <svg
-            viewBox={`0 0 ${chartWidth} ${chartHeight}`}
-            className="w-full min-w-[560px] h-auto"
-            role="img"
-            aria-label="Daily gallery visits and photo downloads chart"
-          >
-            {/* Horizontal grid lines */}
-            {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-              const y = padT + plotH - ratio * plotH;
-              const labelVal = Math.round(ratio * maxVisits);
+        {vm.galleryRows.length === 0 ? (
+          <div className="py-8 text-center text-[14px] text-[#626270] dark:text-[#A1A1B2]">
+            Publish a gallery to track visits and downloads here.
+          </div>
+        ) : (
+          <ul className="space-y-4">
+            {vm.galleryRows.slice(0, 10).map((row) => {
+              const widthPct = row.visits > 0 ? Math.max(3, Math.round((row.visits / maxGalleryVisits) * 100)) : 0;
               return (
-                <g key={ratio}>
-                  <line
-                    x1={padL}
-                    x2={chartWidth - padR}
-                    y1={y}
-                    y2={y}
-                    stroke="currentColor"
-                    strokeOpacity={0.08}
-                  />
-                  <text
-                    x={padL - 8}
-                    y={y + 4}
-                    textAnchor="end"
-                    fontSize="10"
-                    fill="#96918E"
-                    className="font-mono"
+                <li
+                  key={row.galleryId}
+                  className="grid grid-cols-1 sm:grid-cols-[minmax(160px,220px)_1fr_56px] items-center gap-2 sm:gap-5"
+                >
+                  <Link
+                    to={`/editor/${row.galleryId}`}
+                    className="text-[14.5px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:text-[#7020F8] dark:hover:text-[#A78BFA] truncate transition-colors"
                   >
-                    {labelVal}
-                  </text>
-                </g>
+                    {row.eventName}
+                  </Link>
+                  <div
+                    role="img"
+                    aria-label={`${row.eventName}: ${row.visits} visits in ${vm.rangeLabel}`}
+                    className="h-3.5 w-full rounded-full bg-[#F3F1FA] dark:bg-[#232232] overflow-hidden"
+                  >
+                    <div
+                      style={{ width: `${widthPct}%` }}
+                      className="h-full rounded-full bg-[#7020F8] dark:bg-[#8B47FF] transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                    />
+                  </div>
+                  <span className="text-[14.5px] font-semibold text-[#111114] dark:text-[#F4F4F8] tabular-nums sm:text-right">
+                    {row.visits.toLocaleString()}
+                  </span>
+                </li>
               );
             })}
+          </ul>
+        )}
+      </section>
 
-            {/* Area fill for visits */}
-            {visitsAreaPath && (
-              <path d={visitsAreaPath} fill="#F3D5DE" fillOpacity={0.28} />
+      {/* Gallery Performance Section + Expandable Daily Activity Trend */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-[22px] sm:text-[24px] font-semibold tracking-[-0.025em] text-[#111114] dark:text-[#F4F4F8]">
+            Gallery performance
+          </h2>
+
+          <button
+            type="button"
+            aria-expanded={showDailyChart}
+            onClick={() => setShowDailyChart((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline cursor-pointer"
+          >
+            <span>Daily activity</span>
+            {showDailyChart ? (
+              <ChevronUp className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
             )}
-
-            {/* Visits Line */}
-            {visitsLinePath && (
-              <path
-                d={visitsLinePath}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                className="text-[#191919] dark:text-[#F5F3EF]"
-              />
-            )}
-
-            {/* Downloads Line */}
-            {downloadsLinePath && (
-              <path d={downloadsLinePath} fill="none" stroke="#B98094" strokeWidth="2" />
-            )}
-
-            {/* Interactive Points & X-axis Labels */}
-            {pointsVisits.map((p, idx) => (
-              <g
-                key={p.d.dateKey}
-                onMouseEnter={() => setHoveredIdx(idx)}
-                onMouseLeave={() => setHoveredIdx(null)}
-                className="cursor-pointer"
-              >
-                <rect
-                  x={p.x - 18}
-                  y={padT}
-                  width={36}
-                  height={plotH}
-                  fill="transparent"
-                />
-                <circle
-                  cx={p.x}
-                  cy={p.y}
-                  r={hoveredIdx === idx ? 4.5 : 2.5}
-                  className="fill-[#191919] dark:fill-[#F5F3EF]"
-                />
-                <circle
-                  cx={pointsDownloads[idx].x}
-                  cy={pointsDownloads[idx].y}
-                  r={hoveredIdx === idx ? 4.5 : 2.5}
-                  fill="#B98094"
-                />
-                {(idx % 2 === 0 || idx === pointsVisits.length - 1) && (
-                  <text
-                    x={p.x}
-                    y={chartHeight - 10}
-                    textAnchor="middle"
-                    fontSize="10"
-                    fill="#96918E"
-                    className="font-mono"
-                  >
-                    {p.d.dateKey.slice(5)}
-                  </text>
-                )}
-              </g>
-            ))}
-          </svg>
+          </button>
         </div>
 
-        {/* Inspect Selected Day Readout */}
-        <div className="pt-3 border-t border-[#191919]/8 dark:border-white/8 flex flex-wrap items-center justify-between gap-3 text-xs text-[#6E6A67] dark:text-[#A9A4A0] tabular-nums">
-          {hovered ? (
-            <>
-              <span className="font-medium text-[#191919] dark:text-[#F5F3EF]">
-                {hovered.dateKey}
-              </span>
-              <div className="flex flex-wrap items-center gap-4">
-                <span>{hovered.visits} visits</span>
-                <span>{hovered.uniqueSessions} sessions</span>
-                <span>{hovered.photoDownloads} photo downloads</span>
-                <span>{hovered.bulkDownloads} ZIPs</span>
-                <span>{hovered.favoritesCount} favorites</span>
+        {/* Expandable Daily Activity Chart */}
+        {showDailyChart && (
+          <div className="pc-panel-enter rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-[#7020F8] dark:text-[#A78BFA]" aria-hidden="true" />
+                <h3 className="text-[16px] font-semibold">Daily UTC activity ({vm.rangeLabel})</h3>
               </div>
-            </>
+
+              <div className="inline-flex items-center gap-1 rounded-[10px] p-0.5 bg-[#F5F5F9] dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[12.5px]">
+                {[
+                  { key: 'visits' as const, label: 'Visits' },
+                  { key: 'photoDownloads' as const, label: 'Photo downloads' },
+                  { key: 'bulkDownloads' as const, label: 'ZIP downloads' },
+                ].map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setChartMetric(m.key)}
+                    className={`px-3 py-1 rounded-[8px] font-medium transition-colors cursor-pointer ${
+                      chartMetric === m.key
+                        ? 'bg-white dark:bg-[#22232D] text-[#7020F8] dark:text-[#D8C4FF] shadow-2xs'
+                        : 'text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {vm.dailySeries.length === 0 ? (
+              <p className="py-8 text-center text-[14px] text-[#626270] dark:text-[#A1A1B2]">
+                No daily activity recorded in this timeframe yet.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <div className="w-full overflow-x-auto pb-1">
+                  <div
+                    role="img"
+                    aria-label={`Daily ${chartMetric} bar chart over ${vm.dailySeries.length} UTC days`}
+                    className="min-w-[320px] h-[168px] flex items-end gap-1.5 pt-4"
+                  >
+                    {vm.dailySeries.map((point) => {
+                      const val = point[chartMetric] || 0;
+                      const heightPct = val > 0 ? Math.max(6, Math.round((val / maxDailyValue) * 100)) : 2;
+                      return (
+                        <div
+                          key={point.dateKey}
+                          title={`${formatAnalyticsShortDate(point.dateKey)} (UTC): ${val}`}
+                          className="flex-1 min-w-[14px] h-full flex flex-col justify-end items-center gap-1.5 group"
+                        >
+                          <span className="text-[11px] font-medium text-[#626270] dark:text-[#A1A1B2] opacity-0 group-hover:opacity-100 transition-opacity tabular-nums">
+                            {val}
+                          </span>
+                          <div className="w-full flex-1 flex items-end">
+                            <div
+                              style={{ height: `${heightPct}%` }}
+                              className={`w-full rounded-t-[6px] transition-all duration-200 ${
+                                val > 0
+                                  ? 'bg-[#7020F8] dark:bg-[#8B47FF] group-hover:bg-[#5814D4]'
+                                  : 'bg-[#EFEFF5] dark:bg-[#262730]'
+                              }`}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[12px] text-[#626270] dark:text-[#A1A1B2] tabular-nums">
+                  <span>{formatAnalyticsShortDate(vm.dailySeries[0].dateKey)}</span>
+                  <span>
+                    {formatAnalyticsShortDate(vm.dailySeries[vm.dailySeries.length - 1].dateKey)} (UTC)
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Sortable Gallery Performance Breakdown Table */}
+        <div className="overflow-x-auto">
+          {sortedRows.length === 0 ? (
+            <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#17181E] p-10 text-center text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+              No galleries to analyze yet.
+            </div>
           ) : (
-            <span>Hover over any day on the chart to inspect exact daily totals.</span>
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="border-b border-[#E5E5EC] dark:border-[#262730] text-[13px] font-medium text-[#626270] dark:text-[#A1A1B2]">
+                  <th scope="col" className="py-3 pr-4">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('eventName')}
+                      className="hover:text-[#111114] dark:hover:text-white cursor-pointer"
+                    >
+                      Gallery{renderSortIcon('eventName')}
+                    </button>
+                  </th>
+                  <th scope="col" className="py-3 px-4 hidden sm:table-cell">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('category')}
+                      className="hover:text-[#111114] dark:hover:text-white cursor-pointer"
+                    >
+                      Category{renderSortIcon('category')}
+                    </button>
+                  </th>
+                  <th scope="col" className="py-3 px-4 text-right">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('visits')}
+                      className="hover:text-[#111114] dark:hover:text-white cursor-pointer"
+                    >
+                      Visits{renderSortIcon('visits')}
+                    </button>
+                  </th>
+                  <th scope="col" className="py-3 px-4 text-right hidden md:table-cell">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('photoDownloads')}
+                      className="hover:text-[#111114] dark:hover:text-white cursor-pointer"
+                    >
+                      Photo downloads{renderSortIcon('photoDownloads')}
+                    </button>
+                  </th>
+                  <th scope="col" className="py-3 px-4 text-right hidden md:table-cell">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('bulkDownloads')}
+                      className="hover:text-[#111114] dark:hover:text-white cursor-pointer"
+                    >
+                      ZIP downloads{renderSortIcon('bulkDownloads')}
+                    </button>
+                  </th>
+                  <th scope="col" className="py-3 pl-4 text-right">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('favoritesCount')}
+                      className="hover:text-[#111114] dark:hover:text-white cursor-pointer"
+                    >
+                      Favorites{renderSortIcon('favoritesCount')}
+                    </button>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFEFF5] dark:divide-[#22232D] text-[14.5px]">
+                {sortedRows.map((row) => {
+                  const thumb = coverThumbByGalleryId.get(row.galleryId);
+                  return (
+                    <tr
+                      key={row.galleryId}
+                      className="hover:bg-[#FAFAFC] dark:hover:bg-[#17181E] transition-colors"
+                    >
+                      <td className="py-3.5 pr-4">
+                        <Link
+                          to={`/editor/${row.galleryId}`}
+                          className="flex items-center gap-3.5 min-w-0 group"
+                        >
+                          <div className="w-11 h-8 rounded-[6px] overflow-hidden bg-[#F2F2F7] dark:bg-[#1E1F27] border border-[#E5E5EC] dark:border-[#2A2B35] flex items-center justify-center shrink-0">
+                            {thumb ? (
+                              <SafeImage
+                                src={thumb}
+                                alt={row.eventName}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <ImageIcon className="w-3.5 h-3.5 text-[#8E8E9E]" aria-hidden="true" />
+                            )}
+                          </div>
+                          <span className="font-semibold text-[#111114] dark:text-[#F4F4F8] group-hover:text-[#7020F8] dark:group-hover:text-[#A78BFA] truncate transition-colors">
+                            {row.eventName}
+                          </span>
+                        </Link>
+                      </td>
+                      <td className="py-3.5 px-4 text-[#626270] dark:text-[#A1A1B2] hidden sm:table-cell">
+                        {row.category || '—'}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-medium tabular-nums">
+                        {row.visits.toLocaleString()}
+                      </td>
+                      <td className="py-3.5 px-4 text-right tabular-nums text-[#626270] dark:text-[#C8C8D6] hidden md:table-cell">
+                        {row.photoDownloads.toLocaleString()}
+                      </td>
+                      <td className="py-3.5 px-4 text-right tabular-nums text-[#626270] dark:text-[#C8C8D6] hidden md:table-cell">
+                        {row.bulkDownloads.toLocaleString()}
+                      </td>
+                      <td className="py-3.5 pl-4 text-right tabular-nums">
+                        {row.favoritesCount.toLocaleString()}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           )}
         </div>
       </section>
 
-      {/* Most Viewed Galleries Leaderboard */}
-      <section className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 space-y-4">
-        <h2 className="font-editorial text-2xl font-medium">Most viewed galleries</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[#191919]/10 dark:border-white/10 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-                <th className="py-3 pr-4 font-medium">Event</th>
-                <th className="py-3 px-4 font-medium">Category</th>
-                <th className="py-3 px-4 font-medium text-right">Visits</th>
-                <th className="py-3 px-4 font-medium text-right">Downloads</th>
-                <th className="py-3 pl-4 font-medium text-right">Favorites</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#191919]/8 dark:divide-white/8 text-sm">
-              {topGalleries.map((g) => (
-                <tr key={g.id}>
-                  <td className="py-3 pr-4">
-                    <Link
-                      to={`/editor/${g.id}`}
-                      className="font-medium hover:text-[#B98094] transition-colors"
-                    >
-                      {g.eventName}
-                    </Link>
-                  </td>
-                  <td className="py-3 px-4 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-                    {g.category}
-                  </td>
-                  <td className="py-3 px-4 text-right tabular-nums">{g.visitsCount.toLocaleString()}</td>
-                  <td className="py-3 px-4 text-right tabular-nums">{g.downloadsCount.toLocaleString()}</td>
-                  <td className="py-3 pl-4 text-right tabular-nums">{g.favoritesCount.toLocaleString()}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      {/* Honest Data-Scope Disclosure */}
+      <p className="text-[12.5px] text-[#626270] dark:text-[#8E8E9E] leading-relaxed">
+        All totals, bars, and gallery rows above reflect the selected UTC window ({vm.rangeLabel}).{' '}
+        <strong>Photo downloads</strong> counts individual photo downloads and{' '}
+        <strong>ZIP downloads</strong> counts ZIP archives downloaded; Overview’s all-time{' '}
+        <strong>Downloads started</strong> ({vm.allTimeOverviewDownloadsStarted.toLocaleString()}) counts total files delivered across both single photos and ZIP batches.
+      </p>
     </div>
   );
 }

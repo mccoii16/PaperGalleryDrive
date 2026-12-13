@@ -296,20 +296,22 @@ export function GalleryEditorPage() {
         : 'w-full';
 
   return (
-    <div className="h-screen flex flex-col bg-[#E6DDD0] text-[#201D1A] overflow-hidden">
-      {/* Compact Creative Software Top Toolbar */}
-      <header className="h-14 px-3 sm:px-5 bg-[#FCF8F2] border-b border-[#201D1A]/12 flex items-center justify-between gap-3 shrink-0">
+    <div className="h-[calc(100vh-68px)] md:h-[calc(100vh-74px)] flex flex-col bg-[#F4F4F8] dark:bg-[#0D0E12] text-[#111114] dark:text-[#F4F4F8] overflow-hidden">
+      {/* Editor Sub-Toolbar */}
+      <div className="h-14 px-3 sm:px-[4.5vw] bg-white dark:bg-[#17181E] border-b border-[#E5E5EC] dark:border-[#262730] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/galleries"
             aria-label="Back to galleries"
-            className="w-8 h-8 rounded-full flex items-center justify-center border border-[#201D1A]/16 hover:bg-[#201D1A]/6 shrink-0"
+            className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold truncate text-[#201D1A]">{gallery.eventName}</h1>
-            <p className="text-[11px] text-[#554F47] truncate">
+            <h1 className="text-[14.5px] font-semibold truncate text-[#111114] dark:text-[#F4F4F8]">
+              {gallery.eventName}
+            </h1>
+            <p className="text-[11.5px] text-[#626270] dark:text-[#A1A1B2] truncate">
               {autosaveState === 'saving'
                 ? 'Saving draft…'
                 : autosaveState === 'unsaved'
@@ -326,7 +328,7 @@ export function GalleryEditorPage() {
         </div>
 
         {/* Center: Viewport Preview Controls */}
-        <div className="hidden md:flex items-center gap-1 p-0.5 rounded-full border border-[#201D1A]/14 bg-[#F7F1E7]">
+        <div className="hidden md:flex items-center gap-1 p-0.5 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#111216]">
           {[
             { id: 'desktop' as const, icon: Monitor, label: 'Desktop preview' },
             { id: 'tablet' as const, icon: Tablet, label: 'Tablet preview' },
@@ -340,8 +342,10 @@ export function GalleryEditorPage() {
                 onClick={() => setViewport(vp.id)}
                 aria-label={vp.label}
                 aria-pressed={viewport === vp.id}
-                className={`px-2.5 py-1.5 rounded-full text-xs flex items-center gap-1 transition-colors cursor-pointer ${
-                  viewport === vp.id ? 'bg-[#172820] text-[#FFFBF5]' : 'text-[#554F47]'
+                className={`px-2.5 py-1.5 rounded-[8px] text-xs flex items-center gap-1 transition-colors cursor-pointer ${
+                  viewport === vp.id
+                    ? 'bg-[#7020F8] text-white'
+                    : 'text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -357,7 +361,7 @@ export function GalleryEditorPage() {
             onClick={handleUndo}
             disabled={historyIndex <= 0}
             aria-label="Undo change"
-            className="w-8 h-8 rounded-full flex items-center justify-center border border-[#201D1A]/16 disabled:opacity-35 hover:bg-[#201D1A]/6 cursor-pointer"
+            className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] disabled:opacity-35 hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -366,7 +370,7 @@ export function GalleryEditorPage() {
             onClick={handleRedo}
             disabled={historyIndex >= history.length - 1}
             aria-label="Redo change"
-            className="w-8 h-8 rounded-full flex items-center justify-center border border-[#201D1A]/16 disabled:opacity-35 hover:bg-[#201D1A]/6 cursor-pointer"
+            className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] disabled:opacity-35 hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
@@ -374,7 +378,7 @@ export function GalleryEditorPage() {
             type="button"
             onClick={handleResetDefaults}
             aria-label="Reset design settings"
-            className="hidden sm:flex w-8 h-8 rounded-full items-center justify-center border border-[#201D1A]/16 hover:bg-[#201D1A]/6 cursor-pointer"
+            className="hidden sm:flex w-9 h-9 rounded-[10px] items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -385,14 +389,14 @@ export function GalleryEditorPage() {
                 type="button"
                 onClick={() => setShowQrModal(true)}
                 aria-label="Share QR code"
-                className="w-8 h-8 rounded-full flex items-center justify-center border border-[#201D1A]/16 hover:bg-[#201D1A]/6 cursor-pointer"
+                className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
               >
                 <QrCode className="w-3.5 h-3.5" />
               </button>
               <Link
                 to={`/g/${encodeURIComponent(gallery.slug)}`}
                 aria-label="Open published gallery"
-                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs border border-[#201D1A]/16 hover:bg-[#201D1A]/6 whitespace-nowrap"
+                className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] text-[13px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> Live
               </Link>
@@ -403,7 +407,7 @@ export function GalleryEditorPage() {
             type="button"
             onClick={() => setInspectorOpen((o) => !o)}
             aria-label={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs border border-[#201D1A]/16 hover:bg-[#201D1A]/6 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] text-[13px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] whitespace-nowrap cursor-pointer"
           >
             {inspectorOpen ? (
               <PanelRightClose className="w-3.5 h-3.5" />
@@ -417,43 +421,43 @@ export function GalleryEditorPage() {
             type="button"
             disabled={publishing}
             onClick={() => void handlePublish()}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-medium bg-[#A33F30] text-[#FFFBF5] hover:bg-[#8A3326] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] text-[13px] font-semibold bg-[#7020F8] text-white hover:bg-[#5814D4] disabled:opacity-50 whitespace-nowrap cursor-pointer transition-colors"
           >
             <Check className="w-3.5 h-3.5" />
             {publishing
               ? 'Publishing…'
               : gallery.status === 'published'
-                ? 'Publish Revision'
-                : 'Publish Gallery'}
+                ? 'Publish revision'
+                : 'Publish gallery'}
           </button>
         </div>
-      </header>
+      </div>
 
       {resumePublishRequested && gallery.status !== 'published' && (
-        <div className="pg-surface-forest px-4 sm:px-6 py-2.5 bg-[#172820] text-[#FFFBF5] text-xs flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-[4.5vw] py-2.5 bg-[#F4EFFF] dark:bg-[#221A3B] border-b border-[#7020F8]/20 text-[13px] text-[#111114] dark:text-[#F4F4F8] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <span>
             {activeEventPassForGallery
-              ? 'Your 60-day Event Pass is active for this gallery. Click Publish Gallery to make it live.'
-              : 'Your upgrade is active. Click Publish Gallery to make this draft live.'}
+              ? 'Your 60-day Event Pass is active for this gallery. Click Publish gallery to make it live.'
+              : 'Your upgrade is active. Click Publish gallery to make this draft live.'}
           </span>
           <button
             type="button"
             disabled={publishing}
             onClick={() => void handlePublish()}
-            className="px-4 py-1.5 rounded-full bg-[#F3AE93] text-[#172820] font-semibold hover:bg-[#ECA082] disabled:opacity-50 cursor-pointer"
+            className="h-8 px-3.5 rounded-[8px] bg-[#7020F8] text-white text-[12.5px] font-semibold hover:bg-[#5814D4] disabled:opacity-50 cursor-pointer"
           >
-            {publishing ? 'Publishing…' : 'Publish Gallery Now'}
+            {publishing ? 'Publishing…' : 'Publish gallery now'}
           </button>
         </div>
       )}
 
       {/* Main Editor Body: Live Preview Canvas + Collapsible Inspector */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Central Live Preview Stage */}
+        {/* Central Live Preview Stage (Canvas stays faithful to client branding) */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <div className="flex-1 overflow-y-auto p-3 sm:p-6 flex justify-center items-start">
             <div
-              className={`${previewWidthClass} bg-[#F7F1E7] border border-[#201D1A]/16 shadow-lg overflow-hidden transition-all duration-300`}
+              className={`${previewWidthClass} rounded-[12px] border border-[#E5E5EC] dark:border-[#2A2B35] shadow-lg overflow-hidden transition-all duration-300`}
             >
               <GalleryRenderer
                 eventName={gallery.eventName}
@@ -478,20 +482,20 @@ export function GalleryEditorPage() {
           </div>
 
           {/* Collapsible Bottom Photo Collection Panel */}
-          <div className="bg-[#FCF8F2] border-t border-[#201D1A]/12 shrink-0">
-            <div className="px-4 h-10 flex items-center justify-between gap-4">
+          <div className="bg-white dark:bg-[#17181E] border-t border-[#E5E5EC] dark:border-[#262730] shrink-0">
+            <div className="px-4 h-11 flex items-center justify-between gap-4">
               <button
                 type="button"
                 onClick={() => setBottomPanelOpen((v) => !v)}
-                className="inline-flex items-center gap-2 text-xs font-medium"
+                className="inline-flex items-center gap-2 text-[13px] font-semibold cursor-pointer"
               >
                 {bottomPanelOpen ? (
-                  <ChevronDown className="w-4 h-4" />
+                  <ChevronDown className="w-4 h-4 text-[#626270]" />
                 ) : (
-                  <ChevronUp className="w-4 h-4" />
+                  <ChevronUp className="w-4 h-4 text-[#626270]" />
                 )}
                 <span>
-                  Photo Collection Strip (<span className="tabular-nums">{galleryMedia.length}</span>)
+                  Photo strip (<span className="tabular-nums">{galleryMedia.length}</span>)
                 </span>
               </button>
 
@@ -501,7 +505,7 @@ export function GalleryEditorPage() {
                     type="button"
                     disabled={syncingDrive}
                     onClick={() => void handleSyncDriveNow()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12.5px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] disabled:opacity-50 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${syncingDrive ? 'animate-spin' : ''}`} />
                     {syncingDrive ? 'Syncing…' : 'Sync Drive'}
@@ -515,13 +519,13 @@ export function GalleryEditorPage() {
                     onChange={(e) => setNewCollectionName(e.target.value)}
                     placeholder="New chapter name…"
                     aria-label="New collection chapter name"
-                    className="px-2.5 py-1 text-xs bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12 w-40"
+                    className="h-8 px-2.5 rounded-[8px] text-[12.5px] bg-[#FAFAFC] dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] w-40"
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5"
+                    className="inline-flex items-center gap-1 h-8 px-3 rounded-[8px] text-[12.5px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" /> Add Chapter
+                    <Plus className="w-3 h-3" /> Add chapter
                   </button>
                 </form>
               </div>
@@ -538,15 +542,15 @@ export function GalleryEditorPage() {
                       onDragStart={() => setDraggedId(item.id)}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={() => void handleReorderDrop(item.id)}
-                      className={`relative shrink-0 w-24 border transition-opacity ${
+                      className={`relative shrink-0 w-24 rounded-[8px] overflow-hidden border transition-opacity ${
                         item.hidden ? 'opacity-40' : 'opacity-100'
                       } ${
                         isCover
-                          ? 'border-[#B98094] ring-1 ring-[#B98094]'
-                          : 'border-[#191919]/12 dark:border-white/12'
+                          ? 'border-[#7020F8] ring-1 ring-[#7020F8]'
+                          : 'border-[#E5E5EC] dark:border-[#2A2B35]'
                       }`}
                     >
-                      <div className="aspect-[4/3] overflow-hidden bg-[#EFECE6]">
+                      <div className="aspect-[4/3] overflow-hidden bg-[#F2F2F7] dark:bg-[#22232D]">
                         <SafeImage
                           src={item.thumbUrl}
                           alt={item.filename}
@@ -554,11 +558,13 @@ export function GalleryEditorPage() {
                           className="w-full h-full object-cover"
                         />
                       </div>
-                      <div className="p-1 flex items-center justify-between gap-1 bg-white dark:bg-[#1E1D1B]">
+                      <div className="p-1 flex items-center justify-between gap-1 bg-white dark:bg-[#17181E]">
                         <button
                           type="button"
                           onClick={() => applyConfigPatch({ coverMediaId: item.id })}
-                          className="text-[10px] font-medium truncate hover:text-[#B98094]"
+                          className={`text-[10.5px] font-medium truncate cursor-pointer ${
+                            isCover ? 'text-[#7020F8] dark:text-[#A78BFA]' : 'hover:text-[#7020F8]'
+                          }`}
                         >
                           {isCover ? 'Cover' : 'Set cover'}
                         </button>
@@ -566,7 +572,7 @@ export function GalleryEditorPage() {
                           type="button"
                           onClick={() => void handleToggleHidePhoto(item)}
                           aria-label={item.hidden ? `Show ${item.filename}` : `Hide ${item.filename}`}
-                          className="text-[#6E6A67] hover:text-[#191919] dark:hover:text-white"
+                          className="text-[#626270] hover:text-[#111114] dark:hover:text-white cursor-pointer"
                         >
                           {item.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                         </button>
@@ -578,7 +584,7 @@ export function GalleryEditorPage() {
                   <button
                     type="button"
                     onClick={() => setVisibleStripCount((prev) => Math.min(galleryMedia.length, prev + 30))}
-                    className="shrink-0 h-24 px-4 border border-dashed border-[#191919]/20 dark:border-white/20 text-xs text-[#6E6A67] dark:text-[#A9A4A0] hover:border-[#B98094] hover:text-[#B98094] transition-colors"
+                    className="shrink-0 h-24 px-4 rounded-[8px] border border-dashed border-[#D4D4E0] dark:border-[#343642] text-xs text-[#626270] dark:text-[#A1A1B2] hover:border-[#7020F8] hover:text-[#7020F8] transition-colors cursor-pointer"
                   >
                     + Load {Math.min(30, galleryMedia.length - visibleStripCount)} more
                     <span className="block text-[10px] opacity-75">
@@ -595,10 +601,10 @@ export function GalleryEditorPage() {
         {inspectorOpen && (
           <aside
             aria-label="Gallery customization inspector"
-            className="w-[330px] max-w-[90vw] bg-[#F9F8F5] dark:bg-[#161514] border-l border-[#191919]/10 dark:border-white/10 flex flex-col shrink-0"
+            className="w-[336px] max-w-[90vw] bg-white dark:bg-[#17181E] border-l border-[#E5E5EC] dark:border-[#262730] flex flex-col shrink-0"
           >
             {/* Inspector Section Tabs */}
-            <div className="grid grid-cols-5 border-b border-[#191919]/10 dark:border-white/10">
+            <div className="grid grid-cols-5 border-b border-[#E5E5EC] dark:border-[#262730]">
               {[
                 { id: 'cover' as InspectorTab, icon: ImageIcon, label: 'Cover' },
                 { id: 'typography' as InspectorTab, icon: Type, label: 'Type' },
@@ -614,10 +620,10 @@ export function GalleryEditorPage() {
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
                     aria-label={tab.label}
-                    className={`py-3 flex flex-col items-center justify-center gap-1 text-[10px] font-medium border-b-2 transition-colors ${
+                    className={`py-3 flex flex-col items-center justify-center gap-1 text-[11px] font-medium border-b-2 transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#191919] dark:border-[#F5F3EF] text-[#191919] dark:text-[#F5F3EF]'
-                        : 'border-transparent text-[#6E6A67] dark:text-[#A9A4A0]'
+                        ? 'border-[#7020F8] text-[#7020F8] dark:text-[#A78BFA]'
+                        : 'border-transparent text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />

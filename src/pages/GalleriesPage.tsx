@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowUpDown,
@@ -49,7 +49,66 @@ const SORT_OPTIONS: Array<{ value: SortOption; label: string }> = [
   { value: 'name', label: 'Event name' },
 ];
 
+const FILTER_STORAGE_KEY = 'piclaya_galleries_filters_v1';
+
+interface StoredFilters {
+  q: string;
+  category: 'All' | EventCategory;
+  status: 'all' | GalleryStatus;
+  sort: SortOption;
+}
+
+function readInitialFilters(searchParams: URLSearchParams): StoredFilters {
+  const hasUrlParams =
+    searchParams.has('q') ||
+    searchParams.has('category') ||
+    searchParams.has('status') ||
+    searchParams.has('sort');
+
+  if (hasUrlParams) {
+    const q = searchParams.get('q') || '';
+    const cat = searchParams.get('category') || 'All';
+    const st = searchParams.get('status') || 'all';
+    const sort = searchParams.get('sort') || 'updated';
+    return {
+      q,
+      category: DEFAULT_CATEGORIES.includes(cat as EventCategory) ? (cat as EventCategory) : 'All',
+      status: ['published', 'draft', 'archived', 'expired'].includes(st)
+        ? (st as GalleryStatus)
+        : 'all',
+      sort: ['updated', 'date', 'visits', 'name'].includes(sort) ? (sort as SortOption) : 'updated',
+    };
+  }
+
+  try {
+    const raw = window.sessionStorage.getItem(FILTER_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredFilters>;
+      return {
+        q: typeof parsed.q === 'string' ? parsed.q : '',
+        category:
+          parsed.category && DEFAULT_CATEGORIES.includes(parsed.category as EventCategory)
+            ? (parsed.category as EventCategory)
+            : 'All',
+        status:
+          parsed.status && ['published', 'draft', 'archived', 'expired'].includes(parsed.status)
+            ? (parsed.status as GalleryStatus)
+            : 'all',
+        sort:
+          parsed.sort && ['updated', 'date', 'visits', 'name'].includes(parsed.sort)
+            ? (parsed.sort as SortOption)
+            : 'updated',
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  return { q: '', category: 'All', status: 'all', sort: 'updated' };
+}
+
 export function GalleriesPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     loading,
     error,
@@ -67,10 +126,11 @@ export function GalleriesPage() {
 
   const reducedMotion = usePrefersReducedMotion();
 
-  const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<'All' | EventCategory>('All');
-  const [statusFilter, setStatusFilter] = useState<'all' | GalleryStatus>('all');
-  const [sortBy, setSortBy] = useState<SortOption>('updated');
+  const initial = useMemo(() => readInitialFilters(searchParams), []);
+  const [search, setSearch] = useState(initial.q);
+  const [categoryFilter, setCategoryFilter] = useState<'All' | EventCategory>(initial.category);
+  const [statusFilter, setStatusFilter] = useState<'all' | GalleryStatus>(initial.status);
+  const [sortBy, setSortBy] = useState<SortOption>(initial.sort);
 
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [shareGallery, setShareGallery] = useState<GalleryRecord | null>(null);
@@ -78,21 +138,40 @@ export function GalleriesPage() {
   const [limitGallery, setLimitGallery] = useState<GalleryRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Cached natural cover dimensions for covers whose metadata lacked explicit width/height
   const [coverDimCache, setCoverDimCache] = useState<Record<string, { w: number; h: number }>>({});
 
-  // Measure masonry container width for exact 3 / 2 / 1 responsive columns
   const masonryContainerRef = useRef<HTMLDivElement | null>(null);
   const [columnCount, setColumnCount] = useState<number>(() =>
     typeof window !== 'undefined' ? getDashboardMasonryColumns(window.innerWidth) : 3,
   );
-
-  // FLIP animation snapshot for smooth filtering/sorting rearrangements
   const pendingFlipRef = useRef<Map<string, DOMRect> | null>(null);
 
   useEffect(() => {
     document.title = 'Galleries · Piclaya';
   }, []);
+
+  // Persist filters across navigation (URL search params + sessionStorage)
+  useEffect(() => {
+    const nextParams = new URLSearchParams();
+    if (search.trim()) nextParams.set('q', search.trim());
+    if (categoryFilter !== 'All') nextParams.set('category', categoryFilter);
+    if (statusFilter !== 'all') nextParams.set('status', statusFilter);
+    if (sortBy !== 'updated') nextParams.set('sort', sortBy);
+
+    const nextString = nextParams.toString();
+    if (nextString !== searchParams.toString()) {
+      setSearchParams(nextParams, { replace: true });
+    }
+
+    try {
+      window.sessionStorage.setItem(
+        FILTER_STORAGE_KEY,
+        JSON.stringify({ q: search, category: categoryFilter, status: statusFilter, sort: sortBy }),
+      );
+    } catch {
+      // Ignore storage write failures
+    }
+  }, [search, categoryFilter, statusFilter, sortBy, searchParams, setSearchParams]);
 
   useEffect(() => {
     const updateCols = () => {
@@ -117,17 +196,15 @@ export function GalleriesPage() {
     };
   }, []);
 
-  // Build available category options from actual galleries while preserving canonical categories
   const availableCategories = useMemo(() => {
     const existing = new Set<EventCategory>();
     for (const g of galleries) {
-      existing.add(g.category);
+      if (g.category) existing.add(g.category);
     }
     if (existing.size === 0) return DEFAULT_CATEGORIES;
     return DEFAULT_CATEGORIES.filter((c) => existing.has(c));
   }, [galleries]);
 
-  // Index cover media per gallery once
   const coverByGalleryId = useMemo(() => {
     const map = new Map<string, GalleryMediaItem | null>();
     const byGallery = new Map<string, GalleryMediaItem[]>();
@@ -160,7 +237,7 @@ export function GalleriesPage() {
       })
       .sort((a, b) => {
         if (sortBy === 'name') return a.eventName.localeCompare(b.eventName);
-        if (sortBy === 'date') return b.eventDate.localeCompare(a.eventDate);
+        if (sortBy === 'date') return (b.eventDate || '').localeCompare(a.eventDate || '');
         if (sortBy === 'visits') return b.visitsCount - a.visitsCount;
         return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
       });
@@ -179,7 +256,6 @@ export function GalleriesPage() {
     pendingFlipRef.current = rects;
   }, [reducedMotion]);
 
-  // Smooth FLIP rearrangement when search, category, status, or sort updates
   useLayoutEffect(() => {
     const prevRects = pendingFlipRef.current;
     if (!prevRects) return;
@@ -205,7 +281,7 @@ export function GalleriesPage() {
               { transform: 'translate3d(0, 0, 0)' },
             ],
             {
-              duration: 280,
+              duration: 240,
               easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
             },
           );
@@ -214,7 +290,6 @@ export function GalleriesPage() {
     });
   }, [filtered, columnCount, reducedMotion]);
 
-  // Distribute filtered galleries into balanced shortest-column masonry
   const masonryDistribution = useMemo(() => {
     return distributeMasonryColumns(filtered, columnCount, (g) => {
       const cover = coverByGalleryId.get(g.id);
@@ -290,17 +365,17 @@ export function GalleriesPage() {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
 
   return (
-    <div className="w-full px-4 sm:px-[3.5vw] pt-7 sm:pt-10 pb-16 space-y-6 sm:space-y-7">
-      {/* Page Header: Galleries + Live Count + Primary Purple CTA */}
+    <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12 space-y-6 sm:space-y-7">
+      {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-baseline gap-3.5 min-w-0">
-          <h1 className="text-[36px] sm:text-[46px] font-bold tracking-[-0.045em] leading-[1.04] text-[#111114]">
+        <div className="flex items-baseline gap-3 min-w-0">
+          <h1 className="text-[38px] sm:text-[44px] font-semibold tracking-[-0.035em] leading-[1.06] text-[#111114] dark:text-[#F4F4F8]">
             Galleries
           </h1>
           <span
             data-testid="galleries-count"
             aria-label={`${filtered.length} galleries`}
-            className="text-[22px] sm:text-[26px] font-normal text-[#858591] tabular-nums leading-none"
+            className="text-[22px] sm:text-[26px] font-normal text-[#626270] dark:text-[#8E8E9E] tabular-nums leading-none"
           >
             {filtered.length}
           </span>
@@ -309,22 +384,21 @@ export function GalleriesPage() {
         <Link
           to="/galleries/new"
           data-testid="new-gallery-cta"
-          className="h-[46px] px-5 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] active:scale-[0.98] text-white text-[14.5px] font-semibold inline-flex items-center justify-center gap-2 shadow-[0_2px_10px_rgba(112,32,248,0.22)] transition-all duration-150 whitespace-nowrap shrink-0"
+          className="h-[46px] px-5 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] active:scale-[0.98] text-white text-[14.5px] font-semibold inline-flex items-center justify-center gap-2 transition-all duration-150 whitespace-nowrap shrink-0"
         >
           <Plus className="w-[17px] h-[17px]" strokeWidth={2.25} aria-hidden="true" />
           <span>New gallery</span>
         </Link>
       </div>
 
-      {/* Single Horizontal Search & Filter Toolbar */}
+      {/* Horizontal Search & Filter Toolbar */}
       <div
         data-testid="galleries-toolbar"
         className="flex items-center gap-2.5 sm:gap-3"
       >
-        {/* Search Input (largest width) */}
         <div className="relative flex-1 min-w-0">
           <Search
-            className="w-[17px] h-[17px] text-[#858591] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            className="w-[17px] h-[17px] text-[#626270] dark:text-[#8E8E9E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
             strokeWidth={1.8}
             aria-hidden="true"
           />
@@ -338,7 +412,7 @@ export function GalleriesPage() {
             placeholder="Search galleries, clients or links"
             aria-label="Search galleries, clients or links"
             data-testid="galleries-search-input"
-            className="w-full h-[46px] pl-10 pr-9 rounded-[10px] bg-white border border-[#E5E5EC] text-[14px] text-[#111114] placeholder:text-[#858591] focus:outline-none focus:border-[#7020F8] focus:ring-2 focus:ring-[#7020F8]/15 transition-all"
+            className="w-full h-[46px] pl-10 pr-9 rounded-[10px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14.5px] text-[#111114] dark:text-[#F4F4F8] placeholder:text-[#8E8E9E] focus:outline-none focus:border-[#7020F8] transition-colors"
           />
           {search.length > 0 && (
             <button
@@ -348,7 +422,7 @@ export function GalleriesPage() {
                 setSearch('');
               }}
               aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center text-[#858591] hover:text-[#111114] hover:bg-[#F4F4F8] transition-colors cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" strokeWidth={2} />
             </button>
@@ -357,8 +431,7 @@ export function GalleriesPage() {
 
         {/* Desktop Filter & Sort Controls */}
         <div className="hidden md:flex items-center gap-3 shrink-0">
-          {/* Category Select */}
-          <div className="relative w-[178px] lg:w-[196px]">
+          <div className="relative w-[178px] lg:w-[194px]">
             <select
               value={categoryFilter}
               onChange={(e) => {
@@ -367,7 +440,7 @@ export function GalleriesPage() {
               }}
               aria-label="Filter by category"
               data-testid="galleries-category-filter"
-              className="w-full h-[46px] pl-3.5 pr-9 rounded-[10px] bg-white border border-[#E5E5EC] text-[14px] text-[#111114] appearance-none focus:outline-none focus:border-[#7020F8] focus:ring-2 focus:ring-[#7020F8]/15 transition-all cursor-pointer"
+              className="w-full h-[46px] pl-3.5 pr-9 rounded-[10px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] text-[#111114] dark:text-[#F4F4F8] appearance-none focus:outline-none focus:border-[#7020F8] transition-colors cursor-pointer"
             >
               <option value="All">All categories</option>
               {availableCategories.map((cat) => (
@@ -377,14 +450,13 @@ export function GalleriesPage() {
               ))}
             </select>
             <ChevronDown
-              className="w-4 h-4 text-[#60606F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
               strokeWidth={1.75}
               aria-hidden="true"
             />
           </div>
 
-          {/* Status Select */}
-          <div className="relative w-[156px] lg:w-[172px]">
+          <div className="relative w-[156px] lg:w-[168px]">
             <select
               value={statusFilter}
               onChange={(e) => {
@@ -393,7 +465,7 @@ export function GalleriesPage() {
               }}
               aria-label="Filter by status"
               data-testid="galleries-status-filter"
-              className="w-full h-[46px] pl-3.5 pr-9 rounded-[10px] bg-white border border-[#E5E5EC] text-[14px] text-[#111114] appearance-none focus:outline-none focus:border-[#7020F8] focus:ring-2 focus:ring-[#7020F8]/15 transition-all cursor-pointer"
+              className="w-full h-[46px] pl-3.5 pr-9 rounded-[10px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] text-[#111114] dark:text-[#F4F4F8] appearance-none focus:outline-none focus:border-[#7020F8] transition-colors cursor-pointer"
             >
               {STATUS_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -402,16 +474,15 @@ export function GalleriesPage() {
               ))}
             </select>
             <ChevronDown
-              className="w-4 h-4 text-[#60606F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
               strokeWidth={1.75}
               aria-hidden="true"
             />
           </div>
 
-          {/* Sort Select */}
-          <div className="relative w-[204px] lg:w-[220px]">
+          <div className="relative w-[198px] lg:w-[214px]">
             <ArrowUpDown
-              className="w-[15px] h-[15px] text-[#111114]/80 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-[15px] h-[15px] text-[#626270] dark:text-[#A1A1B2] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               strokeWidth={1.75}
               aria-hidden="true"
             />
@@ -423,7 +494,7 @@ export function GalleriesPage() {
               }}
               aria-label="Sort galleries"
               data-testid="galleries-sort-select"
-              className="w-full h-[46px] pl-10 pr-9 rounded-[10px] bg-white border border-[#E5E5EC] text-[14px] text-[#111114] appearance-none focus:outline-none focus:border-[#7020F8] focus:ring-2 focus:ring-[#7020F8]/15 transition-all cursor-pointer"
+              className="w-full h-[46px] pl-10 pr-9 rounded-[10px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] text-[#111114] dark:text-[#F4F4F8] appearance-none focus:outline-none focus:border-[#7020F8] transition-colors cursor-pointer"
             >
               {SORT_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -432,21 +503,21 @@ export function GalleriesPage() {
               ))}
             </select>
             <ChevronDown
-              className="w-4 h-4 text-[#60606F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
               strokeWidth={1.75}
               aria-hidden="true"
             />
           </div>
         </div>
 
-        {/* Mobile Filter & Sort Trigger */}
+        {/* Mobile Filter Trigger */}
         <button
           type="button"
           onClick={() => setMobileFilterOpen(true)}
           aria-label="Open filters and sort options"
-          className="md:hidden h-[46px] px-3.5 rounded-[10px] bg-white border border-[#E5E5EC] text-[13.5px] font-medium text-[#111114] inline-flex items-center gap-2 shrink-0 hover:bg-[#F7F7FA] transition-colors cursor-pointer"
+          className="md:hidden h-[46px] px-3.5 rounded-[10px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13.5px] font-medium text-[#111114] dark:text-[#F4F4F8] inline-flex items-center gap-2 shrink-0 hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors cursor-pointer"
         >
-          <SlidersHorizontal className="w-4 h-4 text-[#60606F]" strokeWidth={1.75} aria-hidden="true" />
+          <SlidersHorizontal className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} aria-hidden="true" />
           <span>Filter</span>
           {activeFilterCount > 0 && (
             <span className="w-5 h-5 rounded-full bg-[#7020F8] text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">
@@ -456,78 +527,56 @@ export function GalleriesPage() {
         </button>
       </div>
 
-      {/* Main Content Area: Error / Loading / Empty / Responsive Masonry Grid */}
+      {/* Main Content Area */}
       <div ref={masonryContainerRef} data-testid="galleries-masonry-container">
         {error && galleries.length === 0 ? (
-          <div className="rounded-2xl border border-[#FECACA] bg-[#FEF2F2]/60 px-6 py-12 text-center space-y-4 max-w-lg mx-auto my-8">
-            <div className="w-10 h-10 rounded-full bg-[#FEE2E2] text-[#DC2626] flex items-center justify-center mx-auto">
+          <div className="rounded-[14px] border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2]/60 dark:bg-[#3A161A]/40 px-6 py-12 text-center space-y-4 max-w-lg mx-auto my-8">
+            <div className="w-10 h-10 rounded-full bg-[#FEE2E2] dark:bg-[#7F1D1D]/50 text-[#DC2626] dark:text-[#FCA5A5] flex items-center justify-center mx-auto">
               <AlertCircle className="w-5 h-5" strokeWidth={1.75} />
             </div>
             <div className="space-y-1">
-              <h2 className="text-[18px] font-semibold text-[#111114]">Unable to load galleries</h2>
-              <p className="text-[13.5px] text-[#60606F]">{error}</p>
+              <h2 className="text-[18px] font-semibold">Unable to load galleries</h2>
+              <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2]">{error}</p>
             </div>
             <button
               type="button"
               onClick={() => void refreshBootstrap()}
-              className="inline-flex items-center gap-2 h-10 px-5 rounded-[10px] bg-[#111114] text-white text-[13.5px] font-semibold hover:bg-[#27272E] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 h-11 px-5 rounded-[10px] bg-[#111114] dark:bg-white text-white dark:text-[#111114] text-[14px] font-semibold hover:opacity-90 transition-opacity cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
               <span>Retry</span>
             </button>
           </div>
         ) : loading && galleries.length === 0 ? (
-          /* Masonry Skeleton Loading State */
           <div
             aria-label="Loading galleries"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-[22px] items-start"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 items-start"
           >
-            {[
-              { aspect: 'aspect-[3/4]' },
-              { aspect: 'aspect-[4/3]' },
-              { aspect: 'aspect-[16/10]' },
-            ].map((skel, idx) => (
+            {['aspect-[3/4]', 'aspect-[4/3]', 'aspect-[16/10]'].map((aspect, idx) => (
               <div
                 key={idx}
-                className="rounded-[16px] border border-[#E5E5EC] bg-white overflow-hidden animate-pulse"
+                className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] overflow-hidden animate-pulse"
               >
-                <div className={`${skel.aspect} w-full bg-[#F2F2F7]`} />
+                <div className={`${aspect} w-full bg-[#F2F2F7] dark:bg-[#22232D]`} />
                 <div className="p-5 space-y-3">
-                  <div className="h-5 w-2/3 rounded bg-[#EFEFF5]" />
-                  <div className="h-3.5 w-1/2 rounded bg-[#F4F4F8]" />
-                  <div className="flex gap-4 pt-2">
-                    <div className="h-3.5 w-20 rounded bg-[#F4F4F8]" />
-                    <div className="h-3.5 w-16 rounded bg-[#F4F4F8]" />
-                    <div className="h-3.5 w-20 rounded bg-[#F4F4F8]" />
-                  </div>
-                </div>
-                <div className="px-5 py-3.5 border-t border-[#E5E5EC]/80 flex justify-between">
-                  <div className="flex gap-4">
-                    <div className="h-4 w-20 rounded bg-[#EFEFF5]" />
-                    <div className="h-4 w-12 rounded bg-[#F4F4F8]" />
-                  </div>
-                  <div className="flex gap-2">
-                    <div className="h-6 w-6 rounded bg-[#F4F4F8]" />
-                    <div className="h-6 w-6 rounded bg-[#F4F4F8]" />
-                  </div>
+                  <div className="h-5 w-2/3 rounded bg-[#EFEFF5] dark:bg-[#262730]" />
+                  <div className="h-3.5 w-1/2 rounded bg-[#F4F4F8] dark:bg-[#22232D]" />
                 </div>
               </div>
             ))}
           </div>
         ) : galleries.length === 0 ? (
-          /* Empty Workspace State (No Galleries Yet) */
-          <div className="rounded-2xl border border-[#E5E5EC] bg-[#FAF9FF]/50 px-6 py-16 text-center space-y-4 my-4">
-            <h2 className="text-[26px] font-bold tracking-[-0.03em] text-[#111114]">
-              Create your first gallery.
+          <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#17181E] px-6 py-16 text-center space-y-4 my-4">
+            <h2 className="text-[24px] font-semibold tracking-[-0.025em]">
+              Create your first gallery
             </h2>
-            <p className="text-[14.5px] text-[#60606F] max-w-md mx-auto leading-relaxed">
-              Connect a Google Drive folder and turn your photographs into a clean, shareable client
-              gallery in minutes.
+            <p className="text-[15px] text-[#626270] dark:text-[#A1A1B2] max-w-md mx-auto leading-relaxed">
+              Connect a Google Drive folder and turn your photographs into a clean, shareable client gallery.
             </p>
-            <div className="pt-2">
+            <div className="pt-1">
               <Link
                 to="/galleries/new"
-                className="h-[46px] px-6 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] active:scale-[0.98] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 shadow-[0_2px_10px_rgba(112,32,248,0.22)] transition-all"
+                className="h-[46px] px-6 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 transition-colors"
               >
                 <Plus className="w-4 h-4" strokeWidth={2.25} />
                 <span>New gallery</span>
@@ -535,12 +584,11 @@ export function GalleriesPage() {
             </div>
           </div>
         ) : filtered.length === 0 ? (
-          /* Empty Filter / Search State */
-          <div className="rounded-2xl border border-[#E5E5EC] bg-[#FAF9FF]/45 px-6 py-16 text-center space-y-4 my-4">
-            <h2 className="text-[24px] font-bold tracking-[-0.03em] text-[#111114]">
-              No galleries found.
+          <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#17181E] px-6 py-16 text-center space-y-4 my-4">
+            <h2 className="text-[22px] font-semibold tracking-[-0.025em]">
+              No matching galleries
             </h2>
-            <p className="text-[14px] text-[#60606F] max-w-md mx-auto">
+            <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2] max-w-md mx-auto">
               No galleries match your current search or filter selection.
             </p>
             {hasActiveFilters && (
@@ -548,7 +596,7 @@ export function GalleriesPage() {
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  className="h-10 px-5 rounded-[10px] border border-[#E5E5EC] bg-white text-[13.5px] font-semibold text-[#111114] hover:border-[#7020F8]/50 hover:text-[#7020F8] transition-colors cursor-pointer"
+                  className="h-11 px-5 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#1E1F27] text-[14px] font-semibold hover:border-[#7020F8] hover:text-[#7020F8] transition-colors cursor-pointer"
                 >
                   Clear filters
                 </button>
@@ -556,7 +604,6 @@ export function GalleriesPage() {
             )}
           </div>
         ) : (
-          /* Responsive 3 / 2 / 1 True Shortest-Column Masonry Layout */
           <div
             data-testid="galleries-masonry-grid"
             data-columns={columnCount}
@@ -592,6 +639,7 @@ export function GalleriesPage() {
                       publicUrl={publicUrl}
                       staggerIndex={sortIdx}
                       reducedMotion={reducedMotion}
+                      showStats
                       onCopyLink={handleCopyLink}
                       onOpenQr={setShareGallery}
                       onDuplicate={(g) => void duplicateGallery(g.id)}
@@ -608,10 +656,10 @@ export function GalleriesPage() {
         )}
       </div>
 
-      {/* Mobile Combined Filter & Sort Bottom Sheet */}
+      {/* Mobile Combined Filter & Sort Sheet */}
       {mobileFilterOpen && (
         <div
-          className="md:hidden fixed inset-0 z-50 flex items-end bg-[#111114]/40 backdrop-blur-[2px]"
+          className="md:hidden fixed inset-0 z-50 flex items-end bg-[#111114]/45 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
           aria-label="Filter and sort galleries"
@@ -619,16 +667,14 @@ export function GalleriesPage() {
             if (e.target === e.currentTarget) setMobileFilterOpen(false);
           }}
         >
-          <div className="w-full rounded-t-3xl bg-white border-t border-[#E5E5EC] p-6 space-y-5 shadow-2xl">
+          <div className="w-full rounded-t-[20px] bg-white dark:bg-[#17181E] border-t border-[#E5E5EC] dark:border-[#2A2B35] p-6 space-y-5 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-[18px] font-bold tracking-[-0.02em] text-[#111114]">
-                Filter &amp; Sort
-              </h2>
+              <h2 className="text-[18px] font-semibold tracking-[-0.02em]">Filter &amp; sort</h2>
               <button
                 type="button"
                 onClick={() => setMobileFilterOpen(false)}
                 aria-label="Close filter sheet"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[#60606F] hover:bg-[#F7F7FA]"
+                className="w-10 h-10 rounded-[10px] flex items-center justify-center text-[#626270] dark:text-[#A1A1B2] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D]"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -636,11 +682,11 @@ export function GalleriesPage() {
 
             <div className="space-y-4">
               <label className="block space-y-1.5">
-                <span className="text-[12.5px] font-semibold text-[#60606F]">Category</span>
+                <span className="text-[13px] font-semibold text-[#626270] dark:text-[#A1A1B2]">Category</span>
                 <select
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value as 'All' | EventCategory)}
-                  className="w-full h-11 px-3.5 rounded-[10px] bg-white border border-[#E5E5EC] text-[14px] text-[#111114]"
+                  className="w-full h-11 px-3.5 rounded-[10px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14.5px]"
                 >
                   <option value="All">All categories</option>
                   {availableCategories.map((cat) => (
@@ -652,11 +698,11 @@ export function GalleriesPage() {
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-[12.5px] font-semibold text-[#60606F]">Status</span>
+                <span className="text-[13px] font-semibold text-[#626270] dark:text-[#A1A1B2]">Status</span>
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as 'all' | GalleryStatus)}
-                  className="w-full h-11 px-3.5 rounded-[10px] bg-white border border-[#E5E5EC] text-[14px] text-[#111114]"
+                  className="w-full h-11 px-3.5 rounded-[10px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14.5px]"
                 >
                   {STATUS_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -667,11 +713,11 @@ export function GalleriesPage() {
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-[12.5px] font-semibold text-[#60606F]">Sort by</span>
+                <span className="text-[13px] font-semibold text-[#626270] dark:text-[#A1A1B2]">Sort by</span>
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortOption)}
-                  className="w-full h-11 px-3.5 rounded-[10px] bg-white border border-[#E5E5EC] text-[14px] text-[#111114]"
+                  className="w-full h-11 px-3.5 rounded-[10px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14.5px]"
                 >
                   {SORT_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -689,7 +735,7 @@ export function GalleriesPage() {
                   handleResetFilters();
                   setSortBy('updated');
                 }}
-                className="flex-1 h-11 rounded-[10px] border border-[#E5E5EC] text-[14px] font-semibold text-[#111114]"
+                className="flex-1 h-11 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] font-semibold"
               >
                 Reset
               </button>
@@ -705,7 +751,6 @@ export function GalleriesPage() {
         </div>
       )}
 
-      {/* Share / QR Modal */}
       {shareGallery && (
         <QrShareModal
           gallery={shareGallery}
@@ -715,7 +760,6 @@ export function GalleriesPage() {
         />
       )}
 
-      {/* Active Gallery Limit Upgrade Modal (when publishing from menu hits plan limit) */}
       {limitGallery && (
         <UpgradeLimitModal
           open={Boolean(limitGallery)}
@@ -729,10 +773,9 @@ export function GalleriesPage() {
         />
       )}
 
-      {/* Non-Destructive Delete Confirmation Dialog */}
       {confirmDelete && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111114]/50 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111114]/55 backdrop-blur-[2px] p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Confirm gallery deletion"
@@ -740,14 +783,11 @@ export function GalleriesPage() {
             if (e.target === e.currentTarget && !deleting) setConfirmDelete(null);
           }}
         >
-          <div className="pc-menu-pop max-w-md w-full rounded-2xl bg-white border border-[#E5E5EC] shadow-[0_24px_60px_rgba(17,17,20,0.18)] p-6 space-y-4">
-            <h2 className="text-[20px] font-bold tracking-[-0.025em] text-[#111114]">
-              Delete gallery?
-            </h2>
-            <p className="text-[14px] text-[#60606F] leading-relaxed">
-              This removes <strong className="text-[#111114]">{confirmDelete.eventName}</strong>{' '}
-              from Piclaya and deactivates its link.{' '}
-              <strong className="text-[#111114]">
+          <div className="pc-menu-pop max-w-md w-full rounded-[14px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] shadow-2xl p-6 space-y-4">
+            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">Delete gallery?</h2>
+            <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+              This removes <strong className="text-[#111114] dark:text-white">{confirmDelete.eventName}</strong> from Piclaya and deactivates its link.{' '}
+              <strong className="text-[#111114] dark:text-white">
                 Your original photographs inside Google Drive will never be deleted or modified.
               </strong>
             </p>
@@ -756,7 +796,7 @@ export function GalleriesPage() {
                 type="button"
                 disabled={deleting}
                 onClick={() => setConfirmDelete(null)}
-                className="h-10 px-4 rounded-[10px] text-[13.5px] font-semibold border border-[#E5E5EC] text-[#111114] hover:bg-[#F7F7FA] transition-colors cursor-pointer"
+                className="h-10 px-4 rounded-[10px] text-[14px] font-semibold border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors cursor-pointer"
               >
                 Cancel
               </button>
@@ -773,7 +813,7 @@ export function GalleriesPage() {
                     setDeleting(false);
                   }
                 }}
-                className="h-10 px-4 rounded-[10px] text-[13.5px] font-semibold bg-[#DC2626] text-white hover:bg-[#B91C1C] disabled:opacity-60 transition-colors cursor-pointer"
+                className="h-10 px-4 rounded-[10px] text-[14px] font-semibold bg-[#DC2626] text-white hover:bg-[#B91C1C] disabled:opacity-60 transition-colors cursor-pointer"
               >
                 {deleting ? 'Deleting…' : 'Delete gallery'}
               </button>

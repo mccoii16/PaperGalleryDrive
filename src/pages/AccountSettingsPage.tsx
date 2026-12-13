@@ -8,7 +8,6 @@ import {
   LogOut,
   MailCheck,
   ShieldAlert,
-  Sparkles,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -103,160 +102,161 @@ export function AccountSettingsPage() {
   const isVerified = Boolean(currentUser.emailVerified || userProfile?.emailVerified);
 
   return (
-    <div className="max-w-[840px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
-      <div className="pb-6 border-b border-[#191919]/10 dark:border-white/10">
-        <Link
-          to="/dashboard"
-          className="inline-flex items-center gap-1.5 text-xs text-[#6E6A67] dark:text-[#A9A4A0] hover:text-[#191919] dark:hover:text-white mb-2"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
-        </Link>
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="text-xs uppercase tracking-[0.2em] text-[#6E6A67] dark:text-[#A9A4A0] mb-1">
-              {isSuperAdmin ? 'SUPER ADMINISTRATOR ACCOUNT' : 'CREATOR ACCOUNT'}
-            </p>
-            <h1 className="font-editorial text-4xl font-medium">Account Settings</h1>
-          </div>
+    <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12">
+      <div className="max-w-[760px] mx-auto space-y-6">
+        <div className="space-y-3">
           <Link
             to="/settings"
-            className="px-4 py-2 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 dark:hover:bg-white/5"
+            className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white transition-colors"
           >
-            Workspace Branding &amp; Defaults
+            <ArrowLeft className="w-4 h-4" /> Settings
           </Link>
-        </div>
-      </div>
-
-      {error && (
-        <div
-          role="alert"
-          className="px-4 py-3 border border-[#C68A96] bg-[#F5EAEF] text-[#6B2D3A] text-xs"
-        >
-          {error}
-        </div>
-      )}
-
-      {/* Personal Details */}
-      <section className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 sm:p-8">
-        <h2 className="font-editorial text-2xl font-medium mb-5">Personal Details</h2>
-        <form onSubmit={handleSaveName} className="space-y-5">
-          <div>
-            <label htmlFor="acct-fullname" className="block text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0] mb-1.5">
-              Full name
-            </label>
-            <input
-              id="acct-fullname"
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              className="w-full max-w-md px-3.5 py-2.5 text-sm bg-transparent border border-[#191919]/15 dark:border-white/15 focus:outline-none focus:border-[#191919] dark:focus:border-white"
-            />
-          </div>
-
-          <div>
-            <span className="block text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0] mb-1.5">
-              Email address
-            </span>
-            <div className="flex flex-wrap items-center gap-3">
-              <p className="text-sm">{currentUser.email}</p>
-              {isVerified ? (
-                <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-[0.14em] text-[#2F5D46] dark:text-emerald-400">
-                  <MailCheck className="w-3.5 h-3.5" />
-                  Verified
-                </span>
-              ) : (
-                <Link
-                  to="/verify-email?next=%2Faccount"
-                  className="inline-flex items-center gap-1.5 text-xs text-[#9E5E73] underline underline-offset-4"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  Not verified — Verify now
-                </Link>
-              )}
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-[12.5px] font-semibold text-[#7020F8] dark:text-[#A78BFA]">
+                {isSuperAdmin ? 'Super Admin' : 'Photographer account'}
+              </p>
+              <h1 className="text-[36px] sm:text-[42px] font-semibold tracking-[-0.035em] leading-[1.08]">
+                Account settings
+              </h1>
             </div>
-          </div>
-
-          <div className="pt-2">
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 disabled:opacity-60 cursor-pointer"
+            <Link
+              to="/settings"
+              className="h-10 px-4 rounded-[10px] text-[13.5px] font-semibold border border-[#E5E5EC] dark:border-[#2A2B35] inline-flex items-center hover:border-[#7020F8] transition-colors"
             >
-              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Save Changes
-            </button>
+              Studio settings
+            </Link>
           </div>
-        </form>
-      </section>
-
-      {/* Plan & Access */}
-      <section className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[#B98094]" />
-            <h2 className="font-editorial text-2xl font-medium">
-              {plan?.name || 'Early Access'} Plan
-            </h2>
-          </div>
-          <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed max-w-md">
-            {plan?.description ||
-              'Full access to all Piclaya studio features at no cost during early access.'}
-          </p>
         </div>
-        <span className="text-xs uppercase tracking-[0.16em] px-3 py-1.5 border border-[#B98094]/40 text-[#9E5E73] dark:text-[#F3D5DE] shrink-0">
-          Active · Free
-        </span>
-      </section>
 
-      {/* Password & Sign-In Security */}
-      <section className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 sm:p-8">
-        <h2 className="font-editorial text-2xl font-medium">Password &amp; Sign-In Security</h2>
-        <p className="mt-2 text-xs leading-relaxed text-[#6E6A67] dark:text-[#A9A4A0]">
-          Need to change or create a password for your email address? We will send a secure reset
-          link directly to <span className="font-medium text-[#191919] dark:text-white">{currentUser.email}</span>.
-        </p>
+        {error && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-[10px] border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2] dark:bg-[#3A161A]/60 text-[13.5px] text-[#B91C1C] dark:text-[#FCA5A5]"
+          >
+            {error}
+          </div>
+        )}
 
-        <div className="mt-5 flex flex-wrap items-center gap-4">
+        <section className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-6">
+          <h2 className="text-[20px] font-semibold tracking-[-0.02em] mb-4">Personal details</h2>
+          <form onSubmit={handleSaveName} className="space-y-4">
+            <div>
+              <label
+                htmlFor="acct-fullname"
+                className="block text-[14px] font-semibold mb-1.5"
+              >
+                Full name
+              </label>
+              <input
+                id="acct-fullname"
+                type="text"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full max-w-md h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35]"
+              />
+            </div>
+
+            <div>
+              <span className="block text-[14px] font-semibold mb-1">Email address</span>
+              <div className="flex flex-wrap items-center gap-3 text-[15px]">
+                <span>{currentUser.email}</span>
+                {isVerified ? (
+                  <span className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#16A34A]">
+                    <MailCheck className="w-4 h-4" />
+                    Verified
+                  </span>
+                ) : (
+                  <Link
+                    to="/verify-email?next=%2Faccount"
+                    className="inline-flex items-center gap-1 text-[13px] font-medium text-[#7020F8] hover:underline"
+                  >
+                    <ShieldAlert className="w-4 h-4" />
+                    Verify email
+                  </Link>
+                )}
+              </div>
+            </div>
+
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-2 h-11 px-5 rounded-[10px] text-[14px] font-semibold bg-[#7020F8] hover:bg-[#5814D4] text-white disabled:opacity-60 cursor-pointer"
+              >
+                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Save changes</span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">
+              {plan?.name || 'Free'} plan
+            </h2>
+            <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2] max-w-md">
+              {plan?.description || 'Manage your gallery limits and package options in Billing.'}
+            </p>
+          </div>
+          <Link
+            to="/billing"
+            className="h-10 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13.5px] font-semibold inline-flex items-center justify-center hover:border-[#7020F8] shrink-0"
+          >
+            Billing &amp; plan
+          </Link>
+        </section>
+
+        <section className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-6 space-y-4">
+          <div className="space-y-1">
+            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">
+              Password &amp; sign-in security
+            </h2>
+            <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2]">
+              Send a secure password reset link directly to <strong className="text-[#111114] dark:text-white">{currentUser.email}</strong>.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleSendPasswordReset}
+              disabled={sendingReset}
+              className="inline-flex items-center gap-2 h-11 px-4 rounded-[10px] text-[14px] font-semibold border border-[#E5E5EC] dark:border-[#2A2B35] hover:border-[#7020F8] disabled:opacity-60 cursor-pointer"
+            >
+              {sendingReset ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <KeyRound className="w-4 h-4 text-[#626270]" />
+              )}
+              <span>Send password reset email</span>
+            </button>
+            {resetSent && (
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#16A34A]">
+                <CheckCircle2 className="w-4 h-4" />
+                Reset link sent
+              </span>
+            )}
+          </div>
+        </section>
+
+        <section className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#17181E] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-[15px] font-semibold">Sign out of this device</h2>
+            <p className="mt-0.5 text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">
+              You can sign back in anytime to manage your galleries and Google Drive connections.
+            </p>
+          </div>
           <button
             type="button"
-            onClick={handleSendPasswordReset}
-            disabled={sendingReset}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:border-[#191919] dark:hover:border-white disabled:opacity-60 cursor-pointer"
+            onClick={handleSignOut}
+            className="inline-flex items-center gap-2 h-10 px-4 rounded-[10px] text-[14px] font-semibold border border-[#FECACA] dark:border-[#7F1D1D] text-[#DC2626] dark:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#3A161A]/60 transition-colors shrink-0 cursor-pointer"
           >
-            {sendingReset ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <KeyRound className="w-3.5 h-3.5 text-[#6E6A67]" />
-            )}
-            Send Password Reset Email
+            <LogOut className="w-4 h-4" />
+            <span>Sign out</span>
           </button>
-
-          {resetSent && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-[#2F5D46] dark:text-emerald-400">
-              <CheckCircle2 className="w-4 h-4" />
-              Reset link sent to your inbox
-            </span>
-          )}
-        </div>
-      </section>
-
-      {/* Sign Out */}
-      <section className="border border-[#191919]/10 dark:border-white/10 bg-white/60 dark:bg-[#1A1918]/60 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-sm font-semibold">Sign out of this device</h2>
-          <p className="mt-1 text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-            You can sign back in anytime to manage your galleries and Google Drive connections.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium border border-[#C68A96] text-[#7A3E48] dark:text-[#F3D5DE] hover:bg-[#F5EAEF] dark:hover:bg-[#7A3E48]/20 transition-colors shrink-0 cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          Sign Out
-        </button>
-      </section>
+        </section>
+      </div>
     </div>
   );
 }

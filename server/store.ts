@@ -2494,6 +2494,17 @@ export class GalleryServerStore {
     if (typeof patch.defaultAllowBulkDownload === 'boolean') {
       sanitized.defaultAllowBulkDownload = patch.defaultAllowBulkDownload;
     }
+    if (
+      patch.defaultAccessMode === '' ||
+      patch.defaultAccessMode === 'unlisted' ||
+      patch.defaultAccessMode === 'password' ||
+      patch.defaultAccessMode === 'private'
+    ) {
+      sanitized.defaultAccessMode = patch.defaultAccessMode;
+    }
+    if (typeof patch.defaultAutoSync === 'boolean') {
+      sanitized.defaultAutoSync = patch.defaultAutoSync;
+    }
     if (patch.defaultTheme === 'light' || patch.defaultTheme === 'dark') {
       sanitized.defaultTheme = patch.defaultTheme;
     }
@@ -2607,6 +2618,12 @@ export class GalleryServerStore {
         }),
       favorites: this.state.favorites.filter((f) => ownedGalleryIds.has(f.galleryId)),
       analytics: this.aggregateAnalyticsForGalleryIds(ownedGalleryIds),
+      analyticsByGallery: Object.fromEntries(
+        ownedGalleries.map((g) => [
+          g.id,
+          (this.state.analyticsByGallery[g.id] || []).map((p) => ({ ...p })),
+        ]),
+      ),
       driveAuthorizations: this.state.driveAuthorizations
         .filter((a) => a.ownerId === freshUser.uid)
         .map((a) => ({ ...a })),
@@ -2833,8 +2850,16 @@ export class GalleryServerStore {
     }
 
     const accessMode = input.gallery.accessMode || 'unlisted';
-    const hasPassword = accessMode === 'password' && Boolean(input.password?.trim());
-    const passwordHash = hasPassword && input.password ? hashGalleryPassword(input.password.trim()) : undefined;
+    const trimmedPassword = typeof input.password === 'string' ? input.password.trim() : '';
+    if (input.gallery.status === 'published' && accessMode === 'password' && trimmedPassword.length < 4) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'A password of at least 4 characters is required to publish a password-protected gallery.',
+      };
+    }
+    const hasPassword = accessMode === 'password' && Boolean(trimmedPassword);
+    const passwordHash = hasPassword ? hashGalleryPassword(trimmedPassword) : undefined;
 
     const ownerSettings = this.getWorkspaceSettings(owner.uid);
     const defaultDesign = createDefaultDesignConfig(ownerSettings, input.media[0]?.id || '');
@@ -2845,6 +2870,10 @@ export class GalleryServerStore {
 
     const newGallery: InternalGallery = {
       ...input.gallery,
+      clientName: typeof input.gallery.clientName === 'string' ? input.gallery.clientName.trim() : '',
+      eventDate: typeof input.gallery.eventDate === 'string' ? input.gallery.eventDate.trim() : '',
+      category: typeof input.gallery.category === 'string' ? input.gallery.category : '',
+      description: typeof input.gallery.description === 'string' ? input.gallery.description.trim() : '',
       id,
       ownerId: owner.uid, // Always assigned server-side; browser cannot forge ownerId
       slug,

@@ -132,6 +132,7 @@ interface AppContextValue {
   media: GalleryMediaItem[];
   favorites: FavoriteSubmission[];
   analytics: DailyAnalyticsPoint[];
+  analyticsByGallery: Record<string, DailyAnalyticsPoint[]>;
   driveAuthorizations: DriveFolderAuthorization[];
   settings: AppSettings;
   driveStatus: DriveProviderStatus;
@@ -175,7 +176,10 @@ interface AppContextValue {
   extendGalleryExpiration: (id: string, extraDays: number) => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   verifyDriveFolder: (folderUrl: string) => Promise<DriveVerifyResult>;
-  syncDriveFolder: (folderUrl: string, options?: { useDemoSample?: boolean }) => Promise<DriveSyncResult>;
+  syncDriveFolder: (
+    folderUrl: string,
+    options?: { useDemoSample?: boolean; signal?: AbortSignal },
+  ) => Promise<DriveSyncResult>;
   syncGalleryNow: (id: string) => Promise<{ ok: boolean; addedCount: number; removedCount: number }>;
 }
 
@@ -208,10 +212,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultExpirationDays: 90,
   defaultAllowIndividualDownload: true,
   defaultAllowBulkDownload: true,
+  defaultAccessMode: '',
+  defaultAutoSync: true,
   defaultTheme: 'light',
-  defaultBackgroundColor: '#F3ECDF',
-  defaultAccentColor: '#B84634',
-  defaultHeadingFont: 'Cormorant Garamond',
+  defaultBackgroundColor: '#FFFFFF',
+  defaultAccentColor: '#7020F8',
+  defaultHeadingFont: 'Manrope',
   defaultBodyFont: 'Manrope',
   hidePlatformAttribution: false,
   maxZipFiles: 50,
@@ -267,6 +273,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [media, setMedia] = useState<GalleryMediaItem[]>([]);
   const [favorites, setFavorites] = useState<FavoriteSubmission[]>([]);
   const [analytics, setAnalytics] = useState<DailyAnalyticsPoint[]>([]);
+  const [analyticsByGallery, setAnalyticsByGallery] = useState<Record<string, DailyAnalyticsPoint[]>>({});
   const [driveAuthorizations, setDriveAuthorizations] = useState<DriveFolderAuthorization[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [driveStatus, setDriveStatus] = useState<DriveProviderStatus>(DEFAULT_DRIVE_STATUS);
@@ -329,6 +336,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setMedia([]);
     setFavorites([]);
     setAnalytics([]);
+    setAnalyticsByGallery({});
     setDriveAuthorizations([]);
     setSettings(DEFAULT_SETTINGS);
     setPlan(null);
@@ -365,6 +373,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setMedia(data.media);
       setFavorites(data.favorites);
       setAnalytics(data.analytics);
+      setAnalyticsByGallery(data.analyticsByGallery || {});
       setDriveAuthorizations(data.driveAuthorizations || []);
       setSettings(data.settings);
       setDriveStatus(data.driveStatus);
@@ -710,12 +719,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const syncDriveFolder = useCallback(
-    async (folderUrl: string, options?: { useDemoSample?: boolean }): Promise<DriveSyncResult> => {
+    async (
+      folderUrl: string,
+      options?: { useDemoSample?: boolean; signal?: AbortSignal },
+    ): Promise<DriveSyncResult> => {
       const headers = await getAuthHeaders();
       const res = await fetch('/api/drive/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({ folderUrl, useDemoSample: Boolean(options?.useDemoSample) }),
+        signal: options?.signal,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -790,6 +803,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         media,
         favorites,
         analytics,
+        analyticsByGallery,
         driveAuthorizations,
         settings,
         driveStatus,

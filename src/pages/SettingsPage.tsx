@@ -1,49 +1,163 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
+  Check,
+  CheckCircle2,
+  ChevronDown,
   Copy,
-  HardDrive,
+  KeyRound,
+  Loader2,
+  LogOut,
+  MailCheck,
   Moon,
-  Save,
-  ShieldCheck,
-  Sparkles,
+  ShieldAlert,
   Sun,
-  User,
 } from 'lucide-react';
 import { WorkspaceApiError, useApp } from '../context/AppContext';
-import type { AppSettings } from '../types/gallery';
+import { SafeImage } from '../components/SafeImage';
+import type { AccessMode, AppSettings } from '../types/gallery';
 import { formatAccessEndDate } from '../../shared/planCatalog';
+import {
+  formatFirebaseAuthError,
+  sendPasswordReset,
+  updateCurrentUserDisplayName,
+} from '../lib/firebase';
+
+type SettingsSectionId = 'studio' | 'defaults' | 'drive' | 'appearance' | 'account' | 'billing';
+
+const SECTIONS: Array<{ id: SettingsSectionId; label: string }> = [
+  { id: 'studio', label: 'Studio profile' },
+  { id: 'defaults', label: 'Gallery defaults' },
+  { id: 'drive', label: 'Google Drive' },
+  { id: 'appearance', label: 'Appearance' },
+  { id: 'account', label: 'Account & password' },
+  { id: 'billing', label: 'Billing & plan' },
+];
+
+function parseSectionParam(raw: string | null): SettingsSectionId {
+  if (
+    raw === 'studio' ||
+    raw === 'defaults' ||
+    raw === 'drive' ||
+    raw === 'appearance' ||
+    raw === 'account' ||
+    raw === 'billing'
+  ) {
+    return raw;
+  }
+  return 'studio';
+}
 
 export function SettingsPage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     settings,
     updateSettings,
+    galleries,
+    media,
     driveStatus,
     driveAuthorizations,
     currentUser,
     userProfile,
     plan,
-    entitlements,
     billing,
     uiTheme,
     toggleUiTheme,
+    getAuthHeaders,
+    syncUserSession,
+    signOutAccount,
     pushToast,
   } = useApp();
 
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(() =>
+    parseSectionParam(searchParams.get('section')),
+  );
   const [form, setForm] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
+
+  // Collapsible sub-groups in Studio profile (matches Settings.png)
+  const [socialOpen, setSocialOpen] = useState(false);
+  const [footerOpen, setFooterOpen] = useState(false);
+
+  // Account section local state
+  const [fullName, setFullName] = useState(userProfile?.fullName || currentUser?.displayName || '');
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [copiedReader, setCopiedReader] = useState(false);
+
+  // Unsaved-changes guard modal when switching sections
+  const [pendingSection, setPendingSection] = useState<SettingsSectionId | null>(null);
 
   useEffect(() => {
     document.title = 'Settings · Piclaya';
   }, []);
 
   useEffect(() => {
+    const paramSection = parseSectionParam(searchParams.get('section'));
+    setActiveSection(paramSection);
+  }, [searchParams]);
+
+  useEffect(() => {
     setForm(settings);
   }, [settings]);
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    setFullName(userProfile?.fullName || currentUser?.displayName || '');
+  }, [userProfile, currentUser]);
+
+  const settingsDirty = useMemo(
+    () => JSON.stringify(form) !== JSON.stringify(settings),
+    [form, settings],
+  );
+  const accountNameDirty = useMemo(
+    () => fullName.trim() !== (userProfile?.fullName || currentUser?.displayName || '').trim(),
+    [fullName, userProfile, currentUser],
+  );
+  const hasUnsavedChanges = settingsDirty || accountNameDirty;
+
+  // Browser tab / reload unsaved-changes guard
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  // Real latest gallery cover for the Brand preview card (never hardcoded sample photos)
+  const previewCoverUrl = useMemo(() => {
+    const latest = [...galleries].sort(
+      (a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''),
+    )[0];
+    if (!latest) return '';
+    const items = media.filter((m) => m.galleryId === latest.id && !m.hidden);
+    const cover = items.find((m) => m.id === latest.draftConfig.coverMediaId) || items[0];
+    return cover?.previewUrl || cover?.thumbUrl || '';
+  }, [galleries, media]);
+
+  const verifiedFolders = useMemo(
+    () => driveAuthorizations.filter((a) => a.status === 'verified'),
+    [driveAuthorizations],
+  );
+
+  const handleSelectSection = (next: SettingsSectionId) => {
+    if (next === activeSection) return;
+    if (hasUnsavedChanges) {
+      setPendingSection(next);
+      return;
+    }
+    setActiveSection(next);
+    setSearchParams({ section: next }, { replace: true });
+  };
+
+  const handleSaveSettings = async () => {
+    if (!settingsDirty) return;
     setSaving(true);
     try {
       const payload: Partial<AppSettings> = billing?.canRemoveAttribution
@@ -61,503 +175,906 @@ export function SettingsPage() {
     }
   };
 
-  const handleCopyShareEmail = async () => {
-    if (!driveStatus.serviceAccountShareEmail) return;
+  const handleSaveAccountName = async () => {
+    setAccountError(null);
+    const cleaned = fullName.trim();
+    if (cleaned.length < 2) {
+      setAccountError('Enter your full name (at least 2 characters).');
+      return;
+    }
+    setSavingAccount(true);
     try {
-      await navigator.clipboard.writeText(driveStatus.serviceAccountShareEmail);
-      pushToast('Drive connector email copied.', 'success');
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/account/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ fullName: cleaned }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAccountError(data.error || 'Unable to update your profile name.');
+        return;
+      }
+      await updateCurrentUserDisplayName(cleaned).catch(() => {});
+      await syncUserSession(cleaned);
+      pushToast('Profile name updated.', 'success');
+    } catch {
+      setAccountError('Unable to save changes right now.');
+    } finally {
+      setSavingAccount(false);
+    }
+  };
+
+  const handlePrimarySave = async () => {
+    if (activeSection === 'account') {
+      await handleSaveAccountName();
+    } else {
+      await handleSaveSettings();
+    }
+  };
+
+  const handleCopyReaderEmail = async () => {
+    const email = driveStatus.serviceAccountShareEmail || driveStatus.serviceAccountEmailMasked;
+    if (!email) return;
+    try {
+      await navigator.clipboard.writeText(email);
+      setCopiedReader(true);
+      pushToast('Reader address copied.', 'success');
+      window.setTimeout(() => setCopiedReader(false), 2000);
     } catch {
       pushToast('Copy failed — select and copy manually.', 'info');
     }
   };
 
-  const verifiedFolders = driveAuthorizations.filter((a) => a.status === 'verified');
+  const handleSendPasswordReset = async () => {
+    if (!currentUser?.email) return;
+    setSendingReset(true);
+    setAccountError(null);
+    try {
+      await sendPasswordReset(currentUser.email);
+      setResetSent(true);
+      pushToast('Password reset email sent.', 'success');
+    } catch (err) {
+      setAccountError(formatFirebaseAuthError(err));
+    } finally {
+      setSendingReset(false);
+    }
+  };
+
+  const canSaveInCurrentSection =
+    activeSection === 'studio' ||
+    activeSection === 'defaults' ||
+    activeSection === 'appearance' ||
+    activeSection === 'account';
+
+  const isCurrentSectionDirty =
+    activeSection === 'account' ? accountNameDirty : settingsDirty;
+  const isSavingAny = saving || savingAccount;
+
+  const isEmailVerified = Boolean(currentUser?.emailVerified || userProfile?.emailVerified);
+  const readerEmail = driveStatus.serviceAccountShareEmail || driveStatus.serviceAccountEmailMasked || '';
 
   return (
-    <div className="max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-10">
-      <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#191919]/10 dark:border-white/10">
-        <div>
-          <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mb-1">
-            Personal Studio Configuration &amp; Defaults
-          </p>
-          <h1 className="font-editorial text-4xl font-medium">Workspace Settings</h1>
-        </div>
-        <Link
-          to="/account"
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[#191919]/15 dark:border-white/15 hover:bg-[#191919]/5 dark:hover:bg-white/5"
-        >
-          <User className="w-3.5 h-3.5" /> Account &amp; Password
-        </Link>
+    <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12 space-y-8">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-[38px] sm:text-[44px] font-semibold tracking-[-0.035em] leading-[1.06] text-[#111114] dark:text-[#F4F4F8]">
+          Settings
+        </h1>
+
+        {canSaveInCurrentSection && (
+          <button
+            type="button"
+            disabled={!isCurrentSectionDirty || isSavingAny}
+            onClick={() => void handlePrimarySave()}
+            data-testid="settings-save-btn"
+            className="h-[46px] px-6 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] disabled:opacity-45 disabled:hover:bg-[#7020F8] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed"
+          >
+            {isSavingAny && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+            <span>{isSavingAny ? 'Saving…' : 'Save changes'}</span>
+          </button>
+        )}
       </div>
 
-      <form onSubmit={handleSave} className="space-y-10">
-        {/* 1. Studio Branding & Social Links */}
-        <section className="grid lg:grid-cols-12 gap-8 pb-10 border-b border-[#191919]/10 dark:border-white/10">
-          <div className="lg:col-span-4 space-y-1.5">
-            <h2 className="font-editorial text-2xl font-medium">Your studio branding</h2>
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-              Isolated to your workspace. Applied automatically to newly created galleries, printable QR display cards, and client footers.
-            </p>
-          </div>
+      {/* Mobile Horizontal Section Nav */}
+      <nav
+        aria-label="Settings sections"
+        className="lg:hidden flex items-center gap-1.5 overflow-x-auto pc-no-scrollbar pb-1 border-b border-[#E5E5EC] dark:border-[#262730]"
+      >
+        {SECTIONS.map((sec) => {
+          const active = activeSection === sec.id;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              aria-current={active ? 'page' : undefined}
+              onClick={() => handleSelectSection(sec.id)}
+              className={`min-h-[42px] px-3.5 rounded-[10px] text-[14px] whitespace-nowrap transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF] font-semibold'
+                  : 'text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white font-medium'
+              }`}
+            >
+              {sec.label}
+            </button>
+          );
+        })}
+      </nav>
 
-          <div className="lg:col-span-8 grid sm:grid-cols-2 gap-4">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Studio or business name</span>
-              <input
-                type="text"
-                required
-                value={form.businessName}
-                onChange={(e) => setForm({ ...form, businessName: e.target.value })}
-                placeholder="e.g., Atelier Lumiere Photography"
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-              />
-            </label>
+      {/* Main Split Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-8 lg:gap-12 items-start">
+        {/* Desktop Vertical Section Nav */}
+        <nav aria-label="Settings sections" className="hidden lg:flex flex-col gap-1 sticky top-[98px]">
+          {SECTIONS.map((sec) => {
+            const active = activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => handleSelectSection(sec.id)}
+                className={`w-full text-left px-4 py-3 rounded-[10px] text-[15px] transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF] font-semibold'
+                    : 'text-[#111114]/85 dark:text-[#D4D4E0] hover:bg-[#F5F5F9] dark:hover:bg-[#1E1F27] font-medium'
+                }`}
+              >
+                {sec.label}
+              </button>
+            );
+          })}
+        </nav>
 
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Logo wordmark</span>
-              <input
-                type="text"
-                value={form.logoText}
-                onChange={(e) => setForm({ ...form, logoText: e.target.value })}
-                placeholder="Displayed in gallery headers"
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-              />
-            </label>
+        {/* Active Section Body */}
+        <div className="min-w-0 pc-panel-enter" key={activeSection}>
+          {/* 1. STUDIO PROFILE */}
+          {activeSection === 'studio' && (
+            <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-8 xl:gap-10 items-start">
+              <div className="space-y-6 max-w-[580px]">
+                <div className="space-y-1">
+                  <h2 className="text-[24px] font-semibold tracking-[-0.025em]">Studio profile</h2>
+                  <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+                    Choose how clients see your studio in new galleries. Existing published galleries keep their own settings.
+                  </p>
+                </div>
 
-            <label className="block sm:col-span-2 space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Studio logo image URL (optional)</span>
-              <input
-                type="url"
-                value={form.logoUrl || ''}
-                onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
-                placeholder="https://yourdomain.com/logo.png"
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-              />
-            </label>
+                <div className="space-y-4">
+                  <label className="block space-y-1.5">
+                    <span className="text-[14px] font-semibold">Studio name</span>
+                    <input
+                      type="text"
+                      value={form.businessName}
+                      onChange={(e) => setForm({ ...form, businessName: e.target.value })}
+                      placeholder="Your studio name"
+                      className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] focus:border-[#7020F8]"
+                    />
+                  </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Contact email</span>
-              <input
-                type="email"
-                value={form.contactEmail}
-                onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-              />
-            </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-[14px] font-semibold">
+                      Logo URL <span className="font-normal text-[#626270] dark:text-[#A1A1B2]">(optional)</span>
+                    </span>
+                    <input
+                      type="url"
+                      value={form.logoUrl || ''}
+                      onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
+                      placeholder="https://yourwebsite.com/logo.png"
+                      className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] focus:border-[#7020F8]"
+                    />
+                  </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Website URL</span>
-              <input
-                type="url"
-                value={form.websiteUrl}
-                onChange={(e) => setForm({ ...form, websiteUrl: e.target.value })}
-                placeholder="https://yourstudio.com"
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-              />
-            </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-[14px] font-semibold">Contact email</span>
+                    <input
+                      type="email"
+                      value={form.contactEmail}
+                      onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
+                      placeholder="hello@yourstudio.com"
+                      className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] focus:border-[#7020F8]"
+                    />
+                  </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Facebook / Social page</span>
-              <input
-                type="url"
-                value={form.facebookUrl}
-                onChange={(e) => setForm({ ...form, facebookUrl: e.target.value })}
-                placeholder="https://facebook.com/yourstudio"
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-              />
-            </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-[14px] font-semibold">Website</span>
+                    <input
+                      type="url"
+                      value={form.websiteUrl}
+                      onChange={(e) => setForm({ ...form, websiteUrl: e.target.value })}
+                      placeholder="https://yourstudio.com"
+                      className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] focus:border-[#7020F8]"
+                    />
+                  </label>
+                </div>
 
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Messenger / Booking inquiry link</span>
-              <input
-                type="url"
-                value={form.messengerUrl}
-                onChange={(e) => setForm({ ...form, messengerUrl: e.target.value })}
-                placeholder="https://m.me/yourstudio"
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-              />
-            </label>
-
-            <label className="block sm:col-span-2 space-y-1.5">
-              <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Default branded footer message</span>
-              <input
-                type="text"
-                value={form.footerMessage}
-                onChange={(e) => setForm({ ...form, footerMessage: e.target.value })}
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-              />
-            </label>
-
-            <div className="sm:col-span-2 pt-2 space-y-2">
-              <label className="inline-flex items-center gap-2.5 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(form.hidePlatformAttribution)}
-                  disabled={!billing?.canRemoveAttribution}
-                  onChange={(e) =>
-                    setForm({ ...form, hidePlatformAttribution: e.target.checked })
-                  }
-                  className="accent-[#195451]"
-                />
-                <span>Remove &ldquo;Powered by Piclaya&rdquo; attribution on client galleries</span>
-              </label>
-              {!billing?.canRemoveAttribution && (
-                <div className="p-3 border border-[#195451]/25 bg-[#FAF6EE] dark:bg-[#1A1918] text-xs text-[#142D2B] dark:text-[#F5F3EF] flex flex-wrap items-center justify-between gap-3">
-                  <span>
-                    Available on <strong>Freelancer (Pay ₱299 for one month)</strong> or per gallery
-                    with a <strong>₱149 Event Pass</strong>.
-                  </span>
-                  <Link
-                    to="/billing?package=freelancer&period=monthly&returnTo=%2Fsettings"
-                    className="inline-flex items-center gap-1 font-medium text-[#B84634] underline underline-offset-4"
+                {/* Expandable: Social and booking links */}
+                <div className="border-t border-[#E5E5EC] dark:border-[#262730]">
+                  <button
+                    type="button"
+                    aria-expanded={socialOpen}
+                    onClick={() => setSocialOpen((v) => !v)}
+                    className="w-full py-4 flex items-center justify-between text-[15px] font-semibold text-[#111114] dark:text-[#F4F4F8] cursor-pointer"
                   >
-                    Upgrade to Freelancer <ArrowRight className="w-3.5 h-3.5" />
+                    <span>Social and booking links</span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#626270] transition-transform duration-200 ${
+                        socialOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  {socialOpen && (
+                    <div className="pc-panel-enter pb-5 space-y-4">
+                      <label className="block space-y-1.5">
+                        <span className="text-[13.5px] font-medium text-[#626270] dark:text-[#A1A1B2]">
+                          Facebook or social page URL
+                        </span>
+                        <input
+                          type="url"
+                          value={form.facebookUrl}
+                          onChange={(e) => setForm({ ...form, facebookUrl: e.target.value })}
+                          placeholder="https://facebook.com/yourstudio"
+                          className="w-full h-11 px-3.5 rounded-[10px] text-[14.5px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        />
+                      </label>
+                      <label className="block space-y-1.5">
+                        <span className="text-[13.5px] font-medium text-[#626270] dark:text-[#A1A1B2]">
+                          Messenger or inquiry link
+                        </span>
+                        <input
+                          type="url"
+                          value={form.messengerUrl}
+                          onChange={(e) => setForm({ ...form, messengerUrl: e.target.value })}
+                          placeholder="https://m.me/yourstudio"
+                          className="w-full h-11 px-3.5 rounded-[10px] text-[14.5px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Expandable: Gallery footer and credits */}
+                <div className="border-t border-b border-[#E5E5EC] dark:border-[#262730]">
+                  <button
+                    type="button"
+                    aria-expanded={footerOpen}
+                    onClick={() => setFooterOpen((v) => !v)}
+                    className="w-full py-4 flex items-center justify-between text-[15px] font-semibold text-[#111114] dark:text-[#F4F4F8] cursor-pointer"
+                  >
+                    <span>Gallery footer and credits</span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#626270] transition-transform duration-200 ${
+                        footerOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  {footerOpen && (
+                    <div className="pc-panel-enter pb-5 space-y-4">
+                      <label className="block space-y-1.5">
+                        <span className="text-[13.5px] font-medium text-[#626270] dark:text-[#A1A1B2]">
+                          Logo wordmark
+                        </span>
+                        <input
+                          type="text"
+                          value={form.logoText}
+                          onChange={(e) => setForm({ ...form, logoText: e.target.value })}
+                          placeholder="Displayed in gallery headers"
+                          className="w-full h-11 px-3.5 rounded-[10px] text-[14.5px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                        />
+                      </label>
+                      <label className="block space-y-1.5">
+                        <span className="text-[13.5px] font-medium text-[#626270] dark:text-[#A1A1B2]">
+                          Default gallery footer message
+                        </span>
+                        <textarea
+                          rows={2}
+                          value={form.footerMessage}
+                          onChange={(e) => setForm({ ...form, footerMessage: e.target.value })}
+                          placeholder="Moments captured by your studio."
+                          className="w-full px-3.5 py-2.5 rounded-[10px] text-[14.5px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] resize-none"
+                        />
+                      </label>
+                      <label className="flex items-start justify-between gap-4 pt-1 cursor-pointer">
+                        <div className="space-y-0.5">
+                          <span className="block text-[14px] font-medium">
+                            Hide “Powered by Piclaya” attribution
+                          </span>
+                          <span className="block text-[12.5px] text-[#626270] dark:text-[#A1A1B2]">
+                            {billing?.canRemoveAttribution
+                              ? 'Included with your current plan.'
+                              : 'Available on Freelancer, Studio, and Event Pass galleries.'}
+                          </span>
+                        </div>
+                        <input
+                          type="checkbox"
+                          disabled={!billing?.canRemoveAttribution}
+                          checked={Boolean(billing?.canRemoveAttribution && form.hidePlatformAttribution)}
+                          onChange={(e) =>
+                            setForm({ ...form, hidePlatformAttribution: e.target.checked })
+                          }
+                          className="mt-1 w-4 h-4 accent-[#7020F8] cursor-pointer disabled:opacity-40"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Column: Live Brand Preview Card */}
+              <div className="space-y-3">
+                <h3 className="text-[16px] font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                  Brand preview
+                </h3>
+                <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] overflow-hidden shadow-[0_6px_24px_rgba(17,17,20,0.05)]">
+                  <div className="px-5 py-4 flex items-center gap-2.5">
+                    {form.logoUrl && (
+                      <img
+                        src={form.logoUrl}
+                        alt=""
+                        className="h-6 w-auto max-w-[90px] object-contain"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    )}
+                    <p className="text-[15px] font-semibold tracking-[-0.015em] truncate">
+                      {form.businessName || form.logoText || 'Your Studio'}
+                    </p>
+                  </div>
+
+                  <div className="h-[132px] w-full bg-[#F3F2F8] dark:bg-[#22232D] overflow-hidden">
+                    {previewCoverUrl ? (
+                      <SafeImage
+                        src={previewCoverUrl}
+                        alt="Latest gallery cover preview"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-[12.5px] text-[#626270] dark:text-[#A1A1B2]">
+                        Your latest gallery cover appears here
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="px-5 py-4 space-y-1">
+                    <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                      {form.footerMessage ||
+                        `Moments captured by ${form.businessName || 'your studio'}.`}
+                    </p>
+                    {form.websiteUrl && (
+                      <p className="text-[12px] text-[#7020F8] dark:text-[#A78BFA] truncate">
+                        {form.websiteUrl}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. GALLERY DEFAULTS */}
+          {activeSection === 'defaults' && (
+            <div className="max-w-[620px] space-y-6">
+              <div className="space-y-1">
+                <h2 className="text-[24px] font-semibold tracking-[-0.025em]">Gallery defaults</h2>
+                <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+                  These defaults pre-fill new galleries only. They never overwrite galleries you have already published.
+                </p>
+              </div>
+
+              <div className="space-y-4">
+                <label className="block space-y-1.5">
+                  <span className="text-[14px] font-semibold">Default sharing mode</span>
+                  <select
+                    value={form.defaultAccessMode || ''}
+                    onChange={(e) =>
+                      setForm({ ...form, defaultAccessMode: e.target.value as AccessMode | '' })
+                    }
+                    className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                  >
+                    <option value="">Ask each time before publishing</option>
+                    <option value="unlisted">Anyone with the gallery link</option>
+                    <option value="password">Password protected</option>
+                    <option value="private">Private (only you)</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-[14px] font-semibold">Default expiration</span>
+                  <select
+                    value={form.defaultExpirationDays || 90}
+                    onChange={(e) =>
+                      setForm({ ...form, defaultExpirationDays: Number(e.target.value) })
+                    }
+                    className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                  >
+                    <option value={14}>14 days</option>
+                    <option value={30}>30 days</option>
+                    <option value={60}>60 days</option>
+                    <option value={90}>90 days</option>
+                    <option value={180}>180 days</option>
+                    <option value={365}>365 days</option>
+                  </select>
+                </label>
+
+                <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] divide-y divide-[#EFEFF5] dark:divide-[#262730] bg-white dark:bg-[#17181E]">
+                  <label className="flex items-center justify-between gap-4 px-4 py-3.5 cursor-pointer">
+                    <div>
+                      <span className="block text-[14.5px] font-medium">Individual photo downloads</span>
+                      <span className="block text-[13px] text-[#626270] dark:text-[#A1A1B2]">
+                        Allow guests to download original full-resolution photos one by one.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={form.defaultAllowIndividualDownload}
+                      onChange={(e) =>
+                        setForm({ ...form, defaultAllowIndividualDownload: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-[#7020F8] cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-4 px-4 py-3.5 cursor-pointer">
+                    <div>
+                      <span className="block text-[14.5px] font-medium">ZIP album downloads</span>
+                      <span className="block text-[13px] text-[#626270] dark:text-[#A1A1B2]">
+                        Allow guests to download full galleries or chapters in bounded ZIP batches.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={form.defaultAllowBulkDownload}
+                      onChange={(e) =>
+                        setForm({ ...form, defaultAllowBulkDownload: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-[#7020F8] cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-4 px-4 py-3.5 cursor-pointer">
+                    <div>
+                      <span className="block text-[14.5px] font-medium">Auto-sync Drive folders</span>
+                      <span className="block text-[13px] text-[#626270] dark:text-[#A1A1B2]">
+                        Automatically check for newly added photos when guests open live galleries.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={form.defaultAutoSync !== false}
+                      onChange={(e) => setForm({ ...form, defaultAutoSync: e.target.checked })}
+                      className="w-4 h-4 accent-[#7020F8] cursor-pointer shrink-0"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1.5 pt-2">
+                  <span className="text-[14px] font-semibold">
+                    Public gallery base URL <span className="font-normal text-[#626270] dark:text-[#A1A1B2]">(optional)</span>
+                  </span>
+                  <input
+                    type="url"
+                    value={form.publicBaseUrl}
+                    onChange={(e) => setForm({ ...form, publicBaseUrl: e.target.value })}
+                    placeholder="https://galleries.yourstudio.com"
+                    className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                  />
+                  <span className="block text-[12.5px] text-[#626270] dark:text-[#A1A1B2]">
+                    Used when copying share links and generating printable QR cards.
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* 3. GOOGLE DRIVE */}
+          {activeSection === 'drive' && (
+            <div className="max-w-[660px] space-y-6">
+              <div className="space-y-1">
+                <h2 className="text-[24px] font-semibold tracking-[-0.025em]">Google Drive</h2>
+                <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+                  Piclaya reads photos directly from folders you share with it. Your files stay in Drive and permissions are never changed automatically.
+                </p>
+              </div>
+
+              <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-5 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        driveStatus.configured ? 'bg-[#16A34A]' : 'bg-[#D97706]'
+                      }`}
+                    />
+                    <span className="text-[15px] font-semibold">
+                      {driveStatus.configured ? 'Google Drive connector active' : 'Google Drive not configured'}
+                    </span>
+                  </div>
+                  <Link
+                    to="/galleries/new"
+                    className="text-[13.5px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline"
+                  >
+                    Connect folder →
                   </Link>
                 </div>
-              )}
+
+                {driveStatus.configured && readerEmail ? (
+                  <div className="space-y-2">
+                    <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">
+                      Share private Google Drive folders with this read-only Viewer address:
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="px-3 py-2 rounded-[10px] bg-[#FAFAFC] dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13px] font-mono break-all">
+                        {readerEmail}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyReaderEmail()}
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13px] font-medium hover:border-[#7020F8] cursor-pointer"
+                      >
+                        {copiedReader ? (
+                          <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedReader ? 'Copied' : 'Copy address'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">
+                    {driveStatus.lastError ||
+                      'Configure GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY on the server to enable live Drive syncing.'}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <h3 className="text-[16px] font-semibold">
+                  Verified folders ({verifiedFolders.length})
+                </h3>
+                {verifiedFolders.length === 0 ? (
+                  <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2]">
+                    No verified Google Drive folders yet. Connect your first folder from New gallery.
+                  </p>
+                ) : (
+                  <ul className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] divide-y divide-[#EFEFF5] dark:divide-[#262730] bg-white dark:bg-[#17181E]">
+                    {verifiedFolders.map((auth) => (
+                      <li
+                        key={auth.folderId}
+                        className="px-4 py-3.5 flex items-center justify-between gap-3 text-[14px]"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium truncate">{auth.folderName || auth.folderId}</p>
+                          <p className="text-[12px] font-mono text-[#626270] dark:text-[#A1A1B2] truncate">
+                            {auth.folderId}
+                          </p>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#16A34A] shrink-0">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Verified
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </div>
-          </div>
-        </section>
+          )}
 
-        {/* 2. Gallery Defaults & Typography */}
-        <section className="grid lg:grid-cols-12 gap-8 pb-10 border-b border-[#191919]/10 dark:border-white/10">
-          <div className="lg:col-span-4 space-y-1.5">
-            <h2 className="font-editorial text-2xl font-medium">Gallery defaults &amp; appearance</h2>
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-              Choose default colors, typography, expiration window, and download permissions for newly created galleries.
-            </p>
-          </div>
-
-          <div className="lg:col-span-8 space-y-5">
-            <div className="grid sm:grid-cols-2 gap-4">
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Public Base URL (optional custom domain)</span>
-                <input
-                  type="url"
-                  value={form.publicBaseUrl}
-                  onChange={(e) => setForm({ ...form, publicBaseUrl: e.target.value })}
-                  placeholder="https://galleries.yourstudio.com"
-                  className="w-full px-3.5 py-2.5 text-sm font-mono bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-                />
-              </label>
-
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Default expiration (days)</span>
-                <input
-                  type="number"
-                  min={7}
-                  max={3650}
-                  value={form.defaultExpirationDays}
-                  onChange={(e) =>
-                    setForm({ ...form, defaultExpirationDays: Number(e.target.value) || 90 })
-                  }
-                  className="w-full px-3.5 py-2.5 text-sm tabular-nums bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-                />
-              </label>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-4">
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Default heading font</span>
-                <select
-                  value={form.defaultHeadingFont || 'Cormorant Garamond'}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      defaultHeadingFont: e.target.value as 'Cormorant Garamond' | 'Manrope',
-                    })
-                  }
-                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-                >
-                  <option value="Cormorant Garamond">Cormorant Garamond (Editorial Serif)</option>
-                  <option value="Manrope">Manrope (Contemporary Sans)</option>
-                </select>
-              </label>
-
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Default body font</span>
-                <select
-                  value={form.defaultBodyFont || 'Manrope'}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      defaultBodyFont: e.target.value as 'Manrope' | 'Cormorant Garamond',
-                    })
-                  }
-                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-                >
-                  <option value="Manrope">Manrope</option>
-                  <option value="Cormorant Garamond">Cormorant Garamond</option>
-                </select>
-              </label>
-
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Default canvas background</span>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    value={form.defaultBackgroundColor || '#F9F8F5'}
-                    onChange={(e) => setForm({ ...form, defaultBackgroundColor: e.target.value })}
-                    className="w-12 h-10 border border-[#191919]/12 cursor-pointer"
-                  />
-                  <input
-                    type="text"
-                    value={form.defaultBackgroundColor || '#F9F8F5'}
-                    onChange={(e) => setForm({ ...form, defaultBackgroundColor: e.target.value })}
-                    className="flex-1 px-3 py-2 text-xs font-mono bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-                  />
+          {/* 4. APPEARANCE (Clearly separates Client Gallery Defaults from Dashboard Theme) */}
+          {activeSection === 'appearance' && (
+            <div className="max-w-[620px] space-y-8">
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <h2 className="text-[24px] font-semibold tracking-[-0.025em]">Studio workspace theme</h2>
+                  <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+                    Controls only your photographer dashboard. It does not change how clients see your galleries.
+                  </p>
                 </div>
-              </label>
 
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">Default accent color</span>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    value={form.defaultAccentColor || '#B98094'}
-                    onChange={(e) => setForm({ ...form, defaultAccentColor: e.target.value })}
-                    className="w-12 h-10 border border-[#191919]/12 cursor-pointer"
-                  />
-                  <input
-                    type="text"
-                    value={form.defaultAccentColor || '#B98094'}
-                    onChange={(e) => setForm({ ...form, defaultAccentColor: e.target.value })}
-                    className="flex-1 px-3 py-2 text-xs font-mono bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
-                  />
+                <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-4 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    {uiTheme === 'dark' ? (
+                      <Moon className="w-5 h-5 text-[#A78BFA]" />
+                    ) : (
+                      <Sun className="w-5 h-5 text-[#7020F8]" />
+                    )}
+                    <div>
+                      <p className="text-[15px] font-semibold">
+                        {uiTheme === 'dark' ? 'Dark mode' : 'Light mode'}
+                      </p>
+                      <p className="text-[13px] text-[#626270] dark:text-[#A1A1B2]">
+                        Saved locally on this browser.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleUiTheme}
+                    className="h-10 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13.5px] font-semibold hover:border-[#7020F8] cursor-pointer"
+                  >
+                    Switch to {uiTheme === 'dark' ? 'light' : 'dark'}
+                  </button>
                 </div>
-              </label>
-            </div>
+              </div>
 
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0] block">
-                  Default client gallery theme
-                </span>
-                <div className="inline-flex border border-[#191919]/12 dark:border-white/12 p-0.5 bg-white dark:bg-[#1A1918]">
-                  {(['light', 'dark'] as const).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setForm({ ...form, defaultTheme: t })}
-                      className={`px-4 py-1.5 text-xs font-medium capitalize cursor-pointer ${
-                        form.defaultTheme === t
-                          ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
-                          : 'text-[#6E6A67] dark:text-[#A9A4A0]'
-                      }`}
+              <div className="pt-6 border-t border-[#E5E5EC] dark:border-[#262730] space-y-4">
+                <div className="space-y-1">
+                  <h2 className="text-[22px] font-semibold tracking-[-0.025em]">
+                    Default client gallery appearance
+                  </h2>
+                  <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+                    Starting visual style for newly created galleries. Existing published galleries remain unchanged.
+                  </p>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <label className="block space-y-1.5">
+                    <span className="text-[14px] font-semibold">Default gallery theme</span>
+                    <select
+                      value={form.defaultTheme}
+                      onChange={(e) => {
+                        const nextTheme = e.target.value as 'light' | 'dark';
+                        setForm({
+                          ...form,
+                          defaultTheme: nextTheme,
+                          defaultBackgroundColor: nextTheme === 'dark' ? '#101014' : '#FFFFFF',
+                        });
+                      }}
+                      className="w-full h-11 px-3.5 rounded-[10px] text-[14.5px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
                     >
-                      {t}
-                    </button>
-                  ))}
+                      <option value="light">Light</option>
+                      <option value="dark">Dark</option>
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-[14px] font-semibold">Heading typography</span>
+                    <select
+                      value={form.defaultHeadingFont}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          defaultHeadingFont: e.target.value as AppSettings['defaultHeadingFont'],
+                        })
+                      }
+                      className="w-full h-11 px-3.5 rounded-[10px] text-[14.5px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                    >
+                      <option value="Manrope">Modern sans (Manrope)</option>
+                      <option value="Cormorant Garamond">Editorial serif (Cormorant Garamond)</option>
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-[14px] font-semibold">Background color</span>
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="color"
+                        value={form.defaultBackgroundColor || '#FFFFFF'}
+                        onChange={(e) => setForm({ ...form, defaultBackgroundColor: e.target.value })}
+                        className="w-11 h-11 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-transparent p-1 cursor-pointer"
+                      />
+                      <input
+                        type="text"
+                        value={form.defaultBackgroundColor}
+                        onChange={(e) => setForm({ ...form, defaultBackgroundColor: e.target.value })}
+                        className="flex-1 h-11 px-3.5 rounded-[10px] text-[14px] font-mono bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                      />
+                    </div>
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-[14px] font-semibold">Accent color</span>
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="color"
+                        value={form.defaultAccentColor || '#7020F8'}
+                        onChange={(e) => setForm({ ...form, defaultAccentColor: e.target.value })}
+                        className="w-11 h-11 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-transparent p-1 cursor-pointer"
+                      />
+                      <input
+                        type="text"
+                        value={form.defaultAccentColor}
+                        onChange={(e) => setForm({ ...form, defaultAccentColor: e.target.value })}
+                        className="flex-1 h-11 px-3.5 rounded-[10px] text-[14px] font-mono bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                      />
+                    </div>
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 5. ACCOUNT & PASSWORD */}
+          {activeSection === 'account' && (
+            <div className="max-w-[580px] space-y-6">
+              <div className="space-y-1">
+                <h2 className="text-[24px] font-semibold tracking-[-0.025em]">Account &amp; password</h2>
+                <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+                  Manage your photographer login details and session security.
+                </p>
+              </div>
+
+              {accountError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-[10px] border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2] dark:bg-[#3A161A]/60 text-[13.5px] text-[#B91C1C] dark:text-[#FCA5A5]"
+                >
+                  {accountError}
+                </div>
+              )}
+
+              <div className="space-y-4">
+                <label className="block space-y-1.5">
+                  <span className="text-[14px] font-semibold">Full name</span>
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
+                  />
+                </label>
+
+                <div className="space-y-1">
+                  <span className="block text-[14px] font-semibold">Email address</span>
+                  <div className="flex flex-wrap items-center gap-3 text-[15px]">
+                    <span>{currentUser?.email}</span>
+                    {isEmailVerified ? (
+                      <span className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#16A34A]">
+                        <MailCheck className="w-4 h-4" /> Verified
+                      </span>
+                    ) : (
+                      <Link
+                        to="/verify-email?next=%2Fsettings%3Fsection%3Daccount"
+                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#7020F8] hover:underline"
+                      >
+                        <ShieldAlert className="w-4 h-4" /> Verify email
+                      </Link>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0] block">
-                  Studio dashboard interface theme
-                </span>
-                <div className="inline-flex border border-[#191919]/12 dark:border-white/12 p-0.5 bg-white dark:bg-[#1A1918]">
+              <div className="pt-5 border-t border-[#E5E5EC] dark:border-[#262730] space-y-3">
+                <h3 className="text-[16px] font-semibold">Password reset</h3>
+                <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2]">
+                  Send a secure password reset link to <strong className="text-[#111114] dark:text-white">{currentUser?.email}</strong>.
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (uiTheme !== 'light') toggleUiTheme();
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium cursor-pointer ${
-                      uiTheme === 'light'
-                        ? 'bg-[#191919] text-[#F9F8F5]'
-                        : 'text-[#6E6A67] dark:text-[#A9A4A0]'
-                    }`}
+                    disabled={sendingReset}
+                    onClick={() => void handleSendPasswordReset()}
+                    className="inline-flex items-center gap-2 h-11 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] font-semibold hover:border-[#7020F8] disabled:opacity-50 cursor-pointer"
                   >
-                    <Sun className="w-3.5 h-3.5" /> Light
+                    {sendingReset ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <KeyRound className="w-4 h-4 text-[#626270]" />
+                    )}
+                    <span>Send password reset email</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (uiTheme !== 'dark') toggleUiTheme();
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium cursor-pointer ${
-                      uiTheme === 'dark'
-                        ? 'bg-[#F5F3EF] text-[#191919]'
-                        : 'text-[#6E6A67] dark:text-[#A9A4A0]'
-                    }`}
-                  >
-                    <Moon className="w-3.5 h-3.5" /> Dark
-                  </button>
+                  {resetSent && (
+                    <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#16A34A]">
+                      <CheckCircle2 className="w-4 h-4" /> Reset email sent
+                    </span>
+                  )}
                 </div>
               </div>
-            </div>
 
-            <div className="flex flex-wrap gap-6 pt-2">
-              <label className="inline-flex items-center gap-2.5 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.defaultAllowIndividualDownload}
-                  onChange={(e) =>
-                    setForm({ ...form, defaultAllowIndividualDownload: e.target.checked })
-                  }
-                  className="accent-[#191919]"
-                />
-                <span>Allow individual original downloads by default</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2.5 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.defaultAllowBulkDownload}
-                  onChange={(e) =>
-                    setForm({ ...form, defaultAllowBulkDownload: e.target.checked })
-                  }
-                  className="accent-[#191919]"
-                />
-                <span>Allow bulk ZIP downloads by default</span>
-              </label>
-            </div>
-          </div>
-        </section>
-
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 px-6 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
-          >
-            <Save className="w-3.5 h-3.5" /> {saving ? 'Saving…' : 'Save Workspace Settings'}
-          </button>
-        </div>
-      </form>
-
-      {/* 3. Early Access Plan & Google Drive Connection */}
-      <section className="grid lg:grid-cols-2 gap-6 pt-4">
-        {/* Google Drive Connection Card */}
-        <div className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <HardDrive className="w-4 h-4 text-[#B98094]" />
-              <h2 className="font-editorial text-2xl font-medium">Google Drive Connection</h2>
-            </div>
-            <span className="text-xs font-medium text-[#6E6A67] dark:text-[#A9A4A0]">
-              {driveStatus.configured ? 'Ready' : 'Setup required'}
-            </span>
-          </div>
-
-          {driveStatus.configured && driveStatus.serviceAccountShareEmail ? (
-            <div className="space-y-2">
-              <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-                Set any Google Drive folder to <strong>Anyone with the link → Viewer</strong> and paste its URL when creating a gallery. Prefer keeping folders restricted? Share as Viewer with this read-only connector email:
-              </p>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 px-3 py-2 text-xs font-mono bg-[#F9F8F5] dark:bg-[#141413] border border-[#191919]/10 dark:border-white/10 truncate">
-                  {driveStatus.serviceAccountShareEmail}
-                </code>
+              <div className="pt-5 border-t border-[#E5E5EC] dark:border-[#262730] flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-[15px] font-semibold">Sign out</h3>
+                  <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">
+                    Sign out of Piclaya on this browser.
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={() => void handleCopyShareEmail()}
-                  className="inline-flex items-center gap-1 px-3 py-2 text-xs border border-[#191919]/15 dark:border-white/15 hover:border-[#191919] dark:hover:border-white cursor-pointer"
+                  onClick={async () => {
+                    await signOutAccount();
+                    navigate('/');
+                  }}
+                  className="inline-flex items-center gap-2 h-10 px-4 rounded-[10px] border border-[#FECACA] dark:border-[#7F1D1D] text-[14px] font-semibold text-[#DC2626] dark:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#3A161A]/60 cursor-pointer"
                 >
-                  <Copy className="w-3.5 h-3.5" /> Copy
+                  <LogOut className="w-4 h-4" />
+                  <span>Sign out</span>
                 </button>
               </div>
             </div>
-          ) : (
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-              Server credentials (GOOGLE_SERVICE_ACCOUNT_EMAIL &amp; GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY) are not configured yet.
-            </p>
           )}
 
-          {verifiedFolders.length > 0 && (
-            <div className="pt-2 border-t border-[#191919]/8 dark:border-white/8 space-y-2">
-              <p className="text-[11px] uppercase tracking-[0.16em] text-[#6E6A67] dark:text-[#A9A4A0]">
-                Connected folders ({verifiedFolders.length})
-              </p>
-              <ul className="space-y-1.5 text-xs">
-                {verifiedFolders.map((folder) => (
-                  <li key={folder.folderId} className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 truncate">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#B98094] shrink-0" />
-                      <span className="truncate">{folder.folderName || folder.folderId}</span>
-                    </span>
-                    <span className="text-[11px] text-[#6E6A67] dark:text-[#A9A4A0] shrink-0">
-                      {folder.verifiedVia === 'drive_owner_email'
-                        ? 'Owner email'
-                        : folder.verifiedVia === 'viewer_link'
-                          ? 'Viewer link'
-                          : 'Connected'}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+          {/* 6. BILLING & PLAN */}
+          {activeSection === 'billing' && (
+            <div className="max-w-[620px] space-y-6">
+              <div className="space-y-1">
+                <h2 className="text-[24px] font-semibold tracking-[-0.025em]">Billing &amp; plan</h2>
+                <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+                  View your active package, gallery allowance, and prepaid renewal dates.
+                </p>
+              </div>
+
+              <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[13px] font-medium text-[#7020F8] dark:text-[#A78BFA]">
+                      Current package
+                    </p>
+                    <h3 className="text-[24px] font-semibold tracking-[-0.025em]">
+                      {billing?.effectivePlanName || plan?.name || 'Free'}
+                    </h3>
+                  </div>
+                  <span className="px-3 py-1 rounded-full bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF] text-[13px] font-semibold tabular-nums">
+                    {billing?.activeGalleriesLimit === null
+                      ? `${billing?.activeGalleriesCount ?? galleries.length} active galleries`
+                      : `${billing?.baseActiveGalleriesCount ?? 0} of ${billing?.activeGalleriesLimit ?? 3} active galleries`}
+                  </span>
+                </div>
+
+                {billing?.paidThroughAt && (
+                  <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2]">
+                    Prepaid access active through{' '}
+                    <strong className="text-[#111114] dark:text-white">
+                      {formatAccessEndDate(billing.paidThroughAt)}
+                    </strong>
+                    . Manual renewal — no recurring auto-charges.
+                  </p>
+                )}
+
+                <div className="pt-2">
+                  <Link
+                    to="/billing"
+                    className="inline-flex items-center gap-2 h-11 px-5 rounded-[10px] bg-[#7020F8] hover:bg-[#5814D4] text-white text-[14.5px] font-semibold transition-colors"
+                  >
+                    <span>Manage billing &amp; packages</span>
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </Link>
+                </div>
+              </div>
             </div>
           )}
         </div>
+      </div>
 
-        {/* Plan & Entitlements Card */}
-        <div className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 space-y-4 flex flex-col justify-between">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#195451] dark:text-[#9FD1CD]" />
-                <h2 className="font-editorial text-2xl font-medium">
-                  {billing?.effectivePlanName || plan?.name || 'Free'}
-                </h2>
-              </div>
-              <span className="text-[11px] uppercase tracking-[0.14em] px-2.5 py-1 border border-[#195451]/35 text-[#195451] dark:text-[#9FD1CD]">
-                {billing?.paidThroughAt
-                  ? `Active through ${formatAccessEndDate(billing.paidThroughAt)}`
-                  : billing?.isGrandfatheredEarlyAccess
-                    ? 'Early Access'
-                    : 'No card required'}
-              </span>
-            </div>
-
-            <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-              {billing?.activeGalleriesLimit !== null && billing?.activeGalleriesLimit !== undefined
-                ? `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit} active galleries used. Drafts and archived galleries do not count.`
-                : plan?.description ||
-                  'Your grandfathered Early Access workspace stays active with unlimited galleries.'}
+      {/* Unsaved-Changes Confirmation Dialog */}
+      {pendingSection && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Unsaved changes"
+          className="fixed inset-0 z-50 bg-[#111114]/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="pc-menu-pop max-w-md w-full rounded-[14px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] shadow-2xl p-6 space-y-4">
+            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">Unsaved changes</h2>
+            <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+              You have unsaved edits in this section. Save your changes first, or discard them to continue.
             </p>
-
-            <dl className="grid grid-cols-2 gap-2 text-xs pt-1">
-              <div className="py-1.5 border-b border-[#191919]/8 dark:border-white/8">
-                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">Active gallery limit</dt>
-                <dd className="font-medium mt-0.5 tabular-nums">
-                  {billing?.activeGalleriesLimit === null
-                    ? 'Unlimited'
-                    : billing?.activeGalleriesLimit ?? entitlements?.maxGalleries ?? 3}
-                </dd>
-              </div>
-              <div className="py-1.5 border-b border-[#191919]/8 dark:border-white/8">
-                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">Renewal mode</dt>
-                <dd className="font-medium mt-0.5">
-                  {billing?.paidThroughAt ? 'Prepaid · Manual renewal' : 'Free · No card'}
-                </dd>
-              </div>
-              <div className="py-1.5">
-                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">White-label branding</dt>
-                <dd className="font-medium mt-0.5">
-                  {billing?.canRemoveAttribution ? 'Included' : 'Freelancer / Event Pass'}
-                </dd>
-              </div>
-              <div className="py-1.5">
-                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">Signed-in account</dt>
-                <dd className="font-medium mt-0.5 truncate">
-                  {userProfile?.email || currentUser?.email || '—'}
-                </dd>
-              </div>
-            </dl>
-          </div>
-
-          <div className="pt-3 border-t border-[#191919]/8 dark:border-white/8 flex items-center justify-between gap-3">
-            <span className="text-[11px] text-[#6E6A67] dark:text-[#A9A4A0]">
-              Prepaid PHP upgrades via PayMongo
-            </span>
-            <Link
-              to="/billing"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#195451] text-[#FFFAF6] hover:bg-[#144340] transition-colors whitespace-nowrap"
-            >
-              Manage Billing <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingSection(null)}
+                className="h-10 px-4 rounded-[10px] text-[14px] font-semibold border border-[#E5E5EC] dark:border-[#2A2B35] cursor-pointer"
+              >
+                Stay here
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingSection;
+                  setForm(settings);
+                  setFullName(userProfile?.fullName || currentUser?.displayName || '');
+                  setPendingSection(null);
+                  setActiveSection(target);
+                  setSearchParams({ section: target }, { replace: true });
+                }}
+                className="h-10 px-4 rounded-[10px] text-[14px] font-semibold bg-[#7020F8] text-white hover:bg-[#5814D4] cursor-pointer"
+              >
+                Discard &amp; switch
+              </button>
+            </div>
           </div>
         </div>
-      </section>
+      )}
     </div>
   );
 }

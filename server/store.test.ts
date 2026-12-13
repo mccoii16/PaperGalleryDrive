@@ -209,3 +209,161 @@ test('GalleryServerStore persists deletions of template galleries and new galler
     await mockRedis.close();
   }
 });
+
+test('GalleryServerStore preserves blank optional metadata, enforces password publish rules, persists new defaults, and isolates analyticsByGallery', async () => {
+  const tmpFile = path.join(os.tmpdir(), `pg-test-new-gallery-${Date.now()}.json`);
+  const store = new GalleryServerStore(tmpFile);
+
+  try {
+    const ownerARes = store.syncAuthenticatedUser({
+      uid: 'uid-owner-a',
+      email: 'owner-a@example.com',
+      emailVerified: true,
+      fullName: 'Owner A',
+      signInProvider: 'password',
+      iat: Math.floor(Date.now() / 1000) - 60,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const ownerBRes = store.syncAuthenticatedUser({
+      uid: 'uid-owner-b',
+      email: 'owner-b@example.com',
+      emailVerified: true,
+      fullName: 'Owner B',
+      signInProvider: 'password',
+      iat: Math.floor(Date.now() / 1000) - 60,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    assert.equal(ownerARes.ok, true);
+    assert.equal(ownerBRes.ok, true);
+    if (!ownerARes.ok || !ownerBRes.ok) return;
+
+    const ownerA = ownerARes.profile;
+    const ownerB = ownerBRes.profile;
+
+    // 1. Settings persistence for defaultAccessMode & defaultAutoSync
+    const updatedSettings = store.updateWorkspaceSettings(ownerA.uid, {
+      defaultAccessMode: 'password',
+      defaultAutoSync: false,
+    });
+    assert.equal(updatedSettings.defaultAccessMode, 'password');
+    assert.equal(updatedSettings.defaultAutoSync, false);
+
+    // 2. Verify Drive folder ownership for ownerA
+    store.verifyDriveFolderOwnership(ownerA, {
+      folderId: 'folder-owner-a-001',
+      folderName: 'Siargao Sessions',
+      ownerEmails: ['owner-a@example.com'],
+      description: '',
+      mimeType: 'application/vnd.google-apps.folder',
+      trashed: false,
+    });
+
+    // 3. Reject publishing password-protected gallery without a >=4 char password
+    const badPublish = store.createGallery(ownerA, {
+      gallery: {
+        slug: 'siargao-bad-pw',
+        eventName: 'Siargao Sessions',
+        clientName: '',
+        eventDate: '',
+        category: '',
+        description: '',
+        status: 'published',
+        accessMode: 'password',
+        hasPassword: false,
+        allowIndividualDownload: true,
+        allowBulkDownload: true,
+        expiresAt: new Date(Date.now() + 86400000 * 90).toISOString(),
+        photoCount: 0,
+        driveFolderId: 'folder-owner-a-001',
+        driveFolderName: 'Siargao Sessions',
+        driveLastSyncedAt: new Date().toISOString(),
+        isSampleDemo: false,
+        draftConfig: createDefaultDesignConfig(updatedSettings, ''),
+        publishedConfig: null,
+        hasUnpublishedChanges: false,
+      },
+      password: '12',
+      collections: [],
+      media: [],
+    });
+    assert.equal(badPublish.ok, false);
+
+    // 4. Create published gallery with empty optional metadata (must NOT fabricate Wedding or today's date)
+    const created = store.createGallery(ownerA, {
+      gallery: {
+        slug: 'siargao-sessions-clean',
+        eventName: 'Siargao Sessions',
+        clientName: '',
+        eventDate: '',
+        category: '',
+        description: '',
+        status: 'published',
+        accessMode: 'unlisted',
+        hasPassword: false,
+        allowIndividualDownload: true,
+        allowBulkDownload: true,
+        expiresAt: new Date(Date.now() + 86400000 * 90).toISOString(),
+        photoCount: 1,
+        driveFolderId: 'folder-owner-a-001',
+        driveFolderName: 'Siargao Sessions',
+        driveLastSyncedAt: new Date().toISOString(),
+        isSampleDemo: false,
+        draftConfig: createDefaultDesignConfig(updatedSettings, 'm1'),
+        publishedConfig: null,
+        hasUnpublishedChanges: false,
+      },
+      collections: [],
+      media: [
+        {
+          id: 'm1',
+          galleryId: 'pending',
+          driveFileId: 'driveFileOwnerA0001',
+          filename: 'IMG_01.jpg',
+          mimeType: 'image/jpeg',
+          width: 1600,
+          height: 1200,
+          sizeBytes: 1200000,
+          collectionId: '',
+          sortOrder: 0,
+          hidden: false,
+          isPhotostrip: false,
+          takenAt: new Date().toISOString(),
+          thumbUrl: '',
+          previewUrl: '',
+        },
+      ],
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    assert.equal(created.gallery.category, '');
+    assert.equal(created.gallery.eventDate, '');
+    assert.equal(created.gallery.clientName, '');
+
+    // 5. Record visit and downloads, then verify analyticsByGallery isolation between Owner A and Owner B
+    store.recordGalleryVisit(created.gallery.slug, true);
+    store.recordDownload(created.gallery.slug, 'single', 1);
+    store.recordDownload(created.gallery.slug, 'bulk', 12);
+
+    const bootstrapA = store.getWorkspaceBootstrapForUser(ownerA);
+    const bootstrapB = store.getWorkspaceBootstrapForUser(ownerB);
+
+    const aPoints = bootstrapA.analyticsByGallery?.[created.gallery.id] || [];
+    assert.ok(aPoints.length >= 1);
+    assert.equal(aPoints[0].visits, 1);
+    assert.equal(aPoints[0].photoDownloads, 1);
+    assert.equal(aPoints[0].bulkDownloads, 1);
+    // Overview downloadsCount tracks total delivered files (1 single + 12 inside ZIP = 13)
+    const refreshedGal = bootstrapA.galleries.find((g) => g.id === created.gallery.id);
+    assert.equal(refreshedGal?.downloadsCount, 13);
+
+    // Owner B must NOT see Owner A's gallery analytics
+    assert.equal(bootstrapB.analyticsByGallery?.[created.gallery.id], undefined);
+  } finally {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // Ignore cleanup
+    }
+  }
+});
+

@@ -37,7 +37,7 @@ export function AccountSettingsPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    document.title = 'Account · PaperGallery';
+    document.title = 'Account · Piclaya';
   }, []);
 
   useEffect(() => {
@@ -200,7 +200,7 @@ export function AccountSettingsPage() {
           </div>
           <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed max-w-md">
             {plan?.description ||
-              'Full access to all PaperGallery studio features at no cost during early access.'}
+              'Full access to all Piclaya studio features at no cost during early access.'}
           </p>
         </div>
         <span className="text-xs uppercase tracking-[0.16em] px-3 py-1.5 border border-[#B98094]/40 text-[#9E5E73] dark:text-[#F3D5DE] shrink-0">

@@ -1,46 +1,43 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import QRCode from 'qrcode';
-import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  Download,
-  Grid2x2,
-  Heart,
-  LayoutGrid,
-  MessageCircle,
-  Package,
-  QrCode,
-  Rows3,
-  Send,
-  Share2,
-  X,
-} from 'lucide-react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { MessageCircle } from 'lucide-react';
 import type {
+  AccessMode,
   GalleryDesignConfig,
-  GalleryLayoutMode,
   PublicGalleryMediaItem,
 } from '../types/gallery';
-import { PhotostripFrame, SafeImage } from './SafeImage';
+import { usePrefersReducedMotion } from '../hooks/useMotion';
+import { buildEditorialBlocks } from '../utils/editorialLayout';
+import { sanitizeExternalUrl, splitIntoZipBatches } from '../utils/galleryUtils';
 import {
-  useCoverDriftVar,
-  useIsCompactViewport,
-  usePrefersReducedMotion,
-  useRevealOnce,
-} from '../hooks/useMotion';
-import { getFirstRowCount } from '../utils/motionUtils';
-import {
-  formatBytes,
-  formatEventDate,
-  sanitizeExternalUrl,
-  splitIntoZipBatches,
-} from '../utils/galleryUtils';
+  PICLAYA_MARK_ASSET,
+  resolveGalleryTheme,
+  resolveInitialGuestLayout,
+  sortGalleryMedia,
+  type DensityLevel,
+  type GallerySortOption,
+  type GalleryViewLayout,
+} from '../utils/galleryGridUtils';
+import { GalleryHeader } from './gallery/GalleryHeader';
+import { GalleryCover } from './gallery/GalleryCover';
+import { GalleryToolbar, type GalleryChapterTab } from './gallery/GalleryToolbar';
+import { GalleryTile } from './gallery/GalleryTile';
+import { GalleryLightbox } from './gallery/GalleryLightbox';
+import { GalleryFavoritesModal, GalleryQrModal } from './gallery/GalleryModals';
+import { PiclayaLogo } from './PiclayaLogo';
 
 interface GalleryRendererProps {
   eventName: string;
   eventDate: string;
   description?: string;
+  accessMode?: AccessMode;
+  isSampleDemo?: boolean;
   config: GalleryDesignConfig;
   collections: Array<{ id: string; name: string; sortOrder: number }>;
   media: PublicGalleryMediaItem[];
@@ -64,25 +61,13 @@ interface GalleryRendererProps {
   }) => Promise<void>;
 }
 
-const LEGACY_LIGHT_BG = new Set(['#f9f8f5', '#f7f6f2']);
-const LEGACY_LIGHT_HEADING = new Set(['#191919', '#171717']);
-const LEGACY_LIGHT_BODY = new Set(['#57534e', '#6e6a67', '#4e4842']);
-const LEGACY_ACCENT = new Set(['#b98094', '#f3d5de', '#d9b7c0']);
-
-const GUEST_LAYOUT_OPTIONS: Array<{
-  id: Exclude<GalleryLayoutMode, 'photostrip'>;
-  label: string;
-  icon: typeof Rows3;
-}> = [
-  { id: 'editorial', label: 'Editorial', icon: Rows3 },
-  { id: 'mosaic', label: 'Mosaic', icon: LayoutGrid },
-  { id: 'classic', label: 'Classic', icon: Grid2x2 },
-];
+const EASE_OUT_QUART = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 export function GalleryRenderer({
   eventName,
   eventDate,
   description,
+  isSampleDemo = false,
   config,
   collections,
   media,
@@ -101,102 +86,105 @@ export function GalleryRenderer({
   onSubmitFavorites,
 }: GalleryRendererProps) {
   const [activeCollection, setActiveCollection] = useState<string>('all');
-  const [activeLayout, setActiveLayout] = useState<GalleryLayoutMode>(config.layout);
+  const [activeLayout, setActiveLayout] = useState<GalleryViewLayout>(() =>
+    resolveInitialGuestLayout(config.layout, isPreview),
+  );
+  const [density, setDensity] = useState<DensityLevel>(0);
+  const [sortBy, setSortBy] = useState<GallerySortOption>('order');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [lightboxClosing, setLightboxClosing] = useState(false);
+
+  const [lightboxState, setLightboxState] = useState<{
+    index: number;
+    originRect: DOMRect | null;
+    slideshow: boolean;
+  } | null>(null);
+
   const [showFavoritesModal, setShowFavoritesModal] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [guestName, setGuestName] = useState('');
-  const [guestEmail, setGuestEmail] = useState('');
-  const [guestNote, setGuestNote] = useState('');
-  const [isPrintInquiry, setIsPrintInquiry] = useState(true);
-  const [submittingFav, setSubmittingFav] = useState(false);
-  const [favSubmittedSuccess, setFavSubmittedSuccess] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [footerMarkError, setFooterMarkError] = useState(false);
 
-  const initialBatchSize = isPreview ? 15 : 24;
+  const initialBatchSize = isPreview ? 15 : 30;
   const [visibleCount, setVisibleCount] = useState(initialBatchSize);
+
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
-  const coverRef = useRef<HTMLElement | null>(null);
-  const collectionHeadingRef = useRef<HTMLDivElement | null>(null);
-  const touchStartX = useRef<number | null>(null);
-  const closeTimerRef = useRef<number | null>(null);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const animatedIdsRef = useRef<Set<string>>(new Set());
+  const prevLayoutPropRef = useRef(config.layout);
+
+  // FLIP & visible scroll-anchor snapshot for smooth 240ms density / filter transitions
+  const pendingFlipRef = useRef<{
+    rects: Map<string, DOMRect>;
+    anchorId: string | null;
+    anchorTop: number;
+  } | null>(null);
 
   const reducedMotion = usePrefersReducedMotion();
-  const isCompactViewport = useIsCompactViewport();
+  const theme = useMemo(() => resolveGalleryTheme(config), [config]);
 
-  useCoverDriftVar(coverRef, reducedMotion, isCompactViewport);
-  const headingRevealed = useRevealOnce(collectionHeadingRef, reducedMotion);
-
-  // Sync layout when photographer updates layout in editor preview
+  // Sync layout when photographer actively changes layout inside the editor live preview
   useEffect(() => {
-    setActiveLayout(config.layout);
-  }, [config.layout]);
-
-  // Generate QR code on demand when guest opens QR share dialog
-  useEffect(() => {
-    if (!showQrModal || typeof window === 'undefined') return;
-    let active = true;
-    QRCode.toDataURL(window.location.href, {
-      width: 480,
-      margin: 2,
-      color: { dark: '#142D2B', light: '#FFFAF6' },
-      errorCorrectionLevel: 'M',
-    })
-      .then((url) => {
-        if (active) setQrDataUrl(url);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [showQrModal]);
-
-  // Cleanup close timer on unmount
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-      }
-    };
-  }, []);
+    if (prevLayoutPropRef.current !== config.layout) {
+      prevLayoutPropRef.current = config.layout;
+      setActiveLayout(resolveInitialGuestLayout(config.layout, isPreview));
+    }
+  }, [config.layout, isPreview]);
 
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
-  const coverMedia = useMemo(() => {
-    return media.find((m) => m.id === config.coverMediaId) || media[0] || null;
+  const coverImages = useMemo(() => {
+    const primary = media.find((m) => m.id === config.coverMediaId) || media[0] || null;
+    return primary ? [primary] : [];
   }, [media, config.coverMediaId]);
 
-  const visibleMedia = useMemo(() => {
-    if (activeCollection === 'favorites') {
-      return media.filter((m) => favoriteSet.has(m.id));
+  // Separate optional "Highlights" chapter (only if actually configured in this gallery) from other chapters
+  const { highlightsTab, chapterTabs } = useMemo(() => {
+    const countsByCollection = new Map<string, number>();
+    for (const item of media) {
+      countsByCollection.set(item.collectionId, (countsByCollection.get(item.collectionId) || 0) + 1);
     }
-    if (activeCollection !== 'all') {
-      return media.filter((m) => m.collectionId === activeCollection);
-    }
-    return media;
-  }, [media, activeCollection, favoriteSet]);
 
-  const activeCollectionLabel = useMemo(() => {
-    if (activeCollection === 'all') return 'All Photographs';
-    if (activeCollection === 'favorites') return 'Your Favorites';
-    return collections.find((c) => c.id === activeCollection)?.name || 'Collection';
-  }, [activeCollection, collections]);
+    let foundHighlights: GalleryChapterTab | null = null;
+    const regular: GalleryChapterTab[] = [];
+
+    for (const col of collections) {
+      const count = countsByCollection.get(col.id) || 0;
+      const tab: GalleryChapterTab = { id: col.id, name: col.name, count };
+      if (!foundHighlights && col.name.trim().toLowerCase() === 'highlights') {
+        foundHighlights = tab;
+      } else {
+        regular.push(tab);
+      }
+    }
+
+    return { highlightsTab: foundHighlights, chapterTabs: regular };
+  }, [collections, media]);
+
+  const filteredAndSortedMedia = useMemo(() => {
+    let list: PublicGalleryMediaItem[];
+    if (activeCollection === 'favorites') {
+      list = media.filter((m) => favoriteSet.has(m.id));
+    } else if (activeCollection !== 'all') {
+      list = media.filter((m) => m.collectionId === activeCollection);
+    } else {
+      list = media;
+    }
+    return sortGalleryMedia(list, sortBy);
+  }, [media, activeCollection, favoriteSet, sortBy]);
 
   useEffect(() => {
     setVisibleCount(initialBatchSize);
   }, [activeCollection, initialBatchSize]);
 
   const displayedMedia = useMemo(
-    () => visibleMedia.slice(0, visibleCount),
-    [visibleMedia, visibleCount],
+    () => filteredAndSortedMedia.slice(0, visibleCount),
+    [filteredAndSortedMedia, visibleCount],
   );
 
-  const hasMoreMedia = displayedMedia.length < visibleMedia.length;
+  const editorialBlocks = useMemo(() => buildEditorialBlocks(displayedMedia), [displayedMedia]);
+  const hasMoreMedia = displayedMedia.length < filteredAndSortedMedia.length;
 
   useEffect(() => {
     if (!hasMoreMedia || !loadMoreRef.current) return;
@@ -204,114 +192,164 @@ export function GalleryRenderer({
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          setVisibleCount((prev) => Math.min(visibleMedia.length, prev + 24));
+          setVisibleCount((prev) => Math.min(filteredAndSortedMedia.length, prev + 25));
         }
       },
       { rootMargin: '500px 0px' },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasMoreMedia, visibleMedia.length]);
+  }, [hasMoreMedia, filteredAndSortedMedia.length]);
 
-  const openLightbox = useCallback((index: number) => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    setLightboxClosing(false);
-    setLightboxIndex(index);
+  // Capture current tile bounds & first visible anchor before density, filter, or sort updates
+  const captureGridSnapshot = useCallback(() => {
+    const container = gridContainerRef.current;
+    if (!container) return;
+    const tiles = container.querySelectorAll<HTMLElement>('[data-photo-tile-id]');
+    const rects = new Map<string, DOMRect>();
+    let anchorId: string | null = null;
+    let anchorTop = 0;
+
+    tiles.forEach((el) => {
+      const id = el.dataset.photoTileId;
+      if (!id) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      rects.set(id, rect);
+      if (anchorId === null && rect.bottom > 96 && rect.top < window.innerHeight) {
+        anchorId = id;
+        anchorTop = rect.top;
+      }
+    });
+
+    pendingFlipRef.current = { rects, anchorId, anchorTop };
   }, []);
 
-  const closeLightbox = useCallback(() => {
-    if (reducedMotion) {
-      setLightboxIndex(null);
-      setLightboxClosing(false);
-      return;
-    }
-    setLightboxClosing(true);
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-    }
-    closeTimerRef.current = window.setTimeout(() => {
-      setLightboxIndex(null);
-      setLightboxClosing(false);
-      closeTimerRef.current = null;
-    }, 155);
-  }, [reducedMotion]);
+  // Restore visible scroll anchor and play 240ms FLIP animation after density/filter/sort change
+  useLayoutEffect(() => {
+    const snapshot = pendingFlipRef.current;
+    if (!snapshot) return;
+    pendingFlipRef.current = null;
 
-  const currentLightboxItem =
-    lightboxIndex !== null && visibleMedia[lightboxIndex] ? visibleMedia[lightboxIndex] : null;
+    const container = gridContainerRef.current;
+    if (!container) return;
 
-  // Preload next & previous lightbox previews so rapid photo navigation is immediate
-  useEffect(() => {
-    if (lightboxIndex === null || visibleMedia.length <= 1) return;
-    const neighborIndices = [
-      (lightboxIndex + 1) % visibleMedia.length,
-      (lightboxIndex - 1 + visibleMedia.length) % visibleMedia.length,
-    ];
-    const preloaded: HTMLImageElement[] = [];
-    for (const idx of neighborIndices) {
-      const item = visibleMedia[idx];
-      if (!item || !item.previewUrl) continue;
-      const img = new Image();
-      img.referrerPolicy = 'no-referrer';
-      img.src = item.previewUrl;
-      preloaded.push(img);
+    // 1. Preserve visible anchor scroll position on full-page views
+    if (!isPreview && snapshot.anchorId) {
+      const anchorEl = container.querySelector<HTMLElement>(
+        `[data-photo-tile-id="${CSS.escape(snapshot.anchorId)}"]`,
+      );
+      if (anchorEl) {
+        const nextTop = anchorEl.getBoundingClientRect().top;
+        const deltaY = nextTop - snapshot.anchorTop;
+        if (Math.abs(deltaY) > 4) {
+          window.scrollBy({ top: deltaY, behavior: 'auto' });
+        }
+      }
     }
-    return () => {
-      preloaded.length = 0;
-    };
-  }, [lightboxIndex, visibleMedia]);
 
-  // Keyboard navigation for Lightbox
-  useEffect(() => {
-    if (lightboxIndex === null) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeLightbox();
-      if (e.key === 'ArrowRight') {
-        setLightboxIndex((prev) =>
-          prev === null ? null : (prev + 1) % Math.max(1, visibleMedia.length),
+    if (reducedMotion) return;
+
+    // 2. Smooth 240ms FLIP transition for surviving tiles (compositor-only transform/opacity)
+    const tiles = container.querySelectorAll<HTMLElement>('[data-photo-tile-id]');
+    tiles.forEach((el) => {
+      const id = el.dataset.photoTileId;
+      if (!id || typeof el.animate !== 'function') return;
+      const prevRect = snapshot.rects.get(id);
+      const nextRect = el.getBoundingClientRect();
+      if (nextRect.bottom < -120 || nextRect.top > window.innerHeight + 120) return;
+
+      if (prevRect) {
+        const dx = prevRect.left - nextRect.left;
+        const dy = prevRect.top - nextRect.top;
+        const sx = prevRect.width / Math.max(1, nextRect.width);
+        const sy = prevRect.height / Math.max(1, nextRect.height);
+        if (
+          Math.abs(dx) > 1 ||
+          Math.abs(dy) > 1 ||
+          Math.abs(sx - 1) > 0.01 ||
+          Math.abs(sy - 1) > 0.01
+        ) {
+          el.animate(
+            [
+              {
+                transformOrigin: 'top left',
+                transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`,
+              },
+              {
+                transformOrigin: 'top left',
+                transform: 'translate3d(0, 0, 0) scale(1, 1)',
+              },
+            ],
+            {
+              duration: 240,
+              easing: EASE_OUT_QUART,
+            },
+          );
+        }
+      } else {
+        el.animate(
+          [
+            { opacity: 0, transform: 'scale(0.97)' },
+            { opacity: 1, transform: 'scale(1)' },
+          ],
+          {
+            duration: 240,
+            easing: EASE_OUT_QUART,
+          },
         );
       }
-      if (e.key === 'ArrowLeft') {
-        setLightboxIndex((prev) =>
-          prev === null ? null : (prev - 1 + visibleMedia.length) % Math.max(1, visibleMedia.length),
-        );
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [lightboxIndex, visibleMedia.length, closeLightbox]);
-
-  const handleSelectChapter = (chapterId: string) => {
-    setActiveCollection(chapterId);
-    if (!isPreview && collectionHeadingRef.current) {
-      const rect = collectionHeadingRef.current.getBoundingClientRect();
-      // Only scroll back up to chapter heading if the guest was scrolled past it
-      if (rect.top < 56) {
-        const targetTop = window.scrollY + rect.top - 78;
-        window.scrollTo({
-          top: Math.max(0, targetTop),
-          behavior: reducedMotion ? 'auto' : 'smooth',
-        });
-      }
-    }
-  };
-
-  const scrollToCollection = () => {
-    if (!collectionHeadingRef.current) return;
-    const top = window.scrollY + collectionHeadingRef.current.getBoundingClientRect().top - 76;
-    window.scrollTo({
-      top: Math.max(0, top),
-      behavior: reducedMotion ? 'auto' : 'smooth',
     });
-  };
+  }, [density, activeCollection, activeLayout, sortBy, isPreview, reducedMotion]);
 
-  const toggleSelect = (mediaId: string) => {
+  const handleSelectTab = useCallback(
+    (tabId: string) => {
+      if (tabId === activeCollection) return;
+      captureGridSnapshot();
+      setActiveCollection(tabId);
+    },
+    [activeCollection, captureGridSnapshot],
+  );
+
+  const handleChangeDensity = useCallback(
+    (nextDensity: DensityLevel) => {
+      if (nextDensity === density) return;
+      captureGridSnapshot();
+      setDensity(nextDensity);
+    },
+    [density, captureGridSnapshot],
+  );
+
+  const handleChangeLayout = useCallback(
+    (nextLayout: GalleryViewLayout) => {
+      if (nextLayout === activeLayout) return;
+      captureGridSnapshot();
+      setActiveLayout(nextLayout);
+    },
+    [activeLayout, captureGridSnapshot],
+  );
+
+  const handleChangeSort = useCallback(
+    (nextSort: GallerySortOption) => {
+      if (nextSort === sortBy) return;
+      captureGridSnapshot();
+      setSortBy(nextSort);
+    },
+    [sortBy, captureGridSnapshot],
+  );
+
+  const toggleSelect = useCallback((mediaId: string) => {
     setSelectedIds((prev) =>
       prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId],
     );
-  };
+  }, []);
+
+  const handleToggleSelectionMode = useCallback(() => {
+    setSelectionMode((prev) => {
+      if (prev) setSelectedIds([]);
+      return !prev;
+    });
+  }, []);
 
   const selectedItems = useMemo(
     () => media.filter((m) => selectedSet.has(m.id)),
@@ -319,1302 +357,495 @@ export function GalleryRenderer({
   );
 
   const zipBatches = useMemo(() => {
-    const target = selectedItems.length > 0 ? selectedItems : visibleMedia;
+    const target = selectedItems.length > 0 ? selectedItems : filteredAndSortedMedia;
     return splitIntoZipBatches(target, maxZipFiles, maxZipMb * 1024 * 1024);
-  }, [selectedItems, visibleMedia, maxZipFiles, maxZipMb]);
+  }, [selectedItems, filteredAndSortedMedia, maxZipFiles, maxZipMb]);
 
-  // Resolve palette while preserving every studio's custom branding colors
-  const isDark = config.theme === 'dark';
-  const resolvedBg = isDark
-    ? config.backgroundColor || '#101F1E'
-    : LEGACY_LIGHT_BG.has((config.backgroundColor || '').toLowerCase())
-      ? '#F3ECDF'
-      : config.backgroundColor || '#F3ECDF';
+  const handleBatchDownload = useCallback(
+    async (items: PublicGalleryMediaItem[], label?: string) => {
+      if (!onDownloadZip || items.length === 0) return;
+      setDownloadingZip(true);
+      try {
+        await onDownloadZip(items, label);
+      } finally {
+        setDownloadingZip(false);
+      }
+    },
+    [onDownloadZip],
+  );
 
-  const resolvedHeadingColor = isDark
-    ? config.headingColor || '#FFFAF6'
-    : LEGACY_LIGHT_HEADING.has((config.headingColor || '').toLowerCase())
-      ? '#142D2B'
-      : config.headingColor || '#142D2B';
+  const handleOpenTile = useCallback((index: number, originRect: DOMRect | null) => {
+    setLightboxState({ index, originRect, slideshow: false });
+  }, []);
 
-  const resolvedBodyColor = isDark
-    ? config.bodyColor || '#D5CFC5'
-    : LEGACY_LIGHT_BODY.has((config.bodyColor || '').toLowerCase())
-      ? '#3B5754'
-      : config.bodyColor || '#3B5754';
+  const handleStartSlideshow = useCallback(() => {
+    if (filteredAndSortedMedia.length === 0) return;
+    const firstId = filteredAndSortedMedia[0]?.id;
+    const tileEl = firstId
+      ? document.querySelector<HTMLElement>(`[data-photo-tile-id="${CSS.escape(firstId)}"]`)
+      : null;
+    setLightboxState({
+      index: 0,
+      originRect: tileEl?.getBoundingClientRect() ?? null,
+      slideshow: true,
+    });
+  }, [filteredAndSortedMedia]);
 
-  const resolvedAccentColor = LEGACY_ACCENT.has((config.accentColor || '').toLowerCase())
-    ? '#B84634'
-    : config.accentColor || '#B84634';
-
-  const tealBandBg = isDark ? '#123A38' : '#195451';
-  const tealText = '#FFFAF6';
-  const borderSubtle = isDark ? 'rgba(255,250,246,0.14)' : 'rgba(20,45,43,0.13)';
-  const surfaceSoft = isDark ? 'rgba(255,250,246,0.06)' : '#FAF6EE';
-
-  const headingFontFamily =
-    config.headingFont === 'Cormorant Garamond' ? 'var(--font-display)' : 'var(--font-sans)';
-  const bodyFontFamily =
-    config.bodyFont === 'Cormorant Garamond' ? 'var(--font-display)' : 'var(--font-sans)';
-
-  const headingSizeClass =
-    config.headingSize === 'sm'
-      ? 'text-3xl sm:text-4xl'
-      : config.headingSize === 'md'
-        ? 'text-4xl sm:text-5xl'
-        : 'text-[40px] sm:text-5xl lg:text-[3.75rem]';
-
-  const bodySizeClass = config.bodySize === 'sm' ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]';
-
-  const coverHeightClass =
-    config.coverHeight === 'compact'
-      ? 'min-h-[46vh]'
-      : config.coverHeight === 'standard'
-        ? 'min-h-[62vh]'
-        : 'min-h-[76vh]';
-
-  const contentWidthClass =
-    config.contentWidth === 'narrow'
-      ? 'max-w-[960px]'
-      : config.contentWidth === 'wide'
-        ? 'max-w-[1400px]'
-        : 'max-w-[1220px]';
-
-  const gapClass =
-    config.imageSpacing === 'tight'
-      ? 'gap-2.5 sm:gap-3.5'
-      : config.imageSpacing === 'airy'
-        ? 'gap-6 sm:gap-9'
-        : 'gap-4 sm:gap-6';
-
-  const titleAlignClass =
-    config.titleAlignment === 'left'
-      ? 'items-start text-left'
-      : config.titleAlignment === 'right'
-        ? 'items-end text-right'
-        : 'items-center text-center';
+  const handleLightboxCloseComplete = useCallback((lastItemId: string) => {
+    setLightboxState(null);
+    window.requestAnimationFrame(() => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        `[data-photo-tile-id="${CSS.escape(lastItemId)}"] button[data-tile-trigger="true"]`,
+      );
+      if (btn && btn.isConnected) {
+        btn.focus({ preventScroll: true });
+      }
+    });
+  }, []);
 
   const safeMessengerUrl = sanitizeExternalUrl(config.messengerUrl);
   const safeWebsiteUrl = sanitizeExternalUrl(config.websiteUrl);
   const safeFacebookUrl = sanitizeExternalUrl(config.facebookUrl);
 
-  const firstRowCount = getFirstRowCount(activeLayout, isCompactViewport);
+  const showPhotostripOption =
+    config.layout === 'photostrip' || media.some((m) => m.isPhotostrip);
 
-  const handleBatchDownload = async (items: PublicGalleryMediaItem[], label?: string) => {
-    if (!onDownloadZip || items.length === 0) return;
-    setDownloadingZip(true);
-    try {
-      await onDownloadZip(items, label);
-    } finally {
-      setDownloadingZip(false);
-    }
-  };
+  const GalleryMainTag = isPreview ? 'div' : 'main';
 
-  const handleFavoriteSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onSubmitFavorites || favoriteIds.length === 0) return;
-    setSubmittingFav(true);
-    try {
-      await onSubmitFavorites({
-        guestName: guestName.trim(),
-        guestEmail: guestEmail.trim(),
-        note: guestNote.trim(),
-        isPrintInquiry,
-      });
-      setFavSubmittedSuccess(true);
-    } finally {
-      setSubmittingFav(false);
-    }
-  };
-
-  const coverDriftStyle: React.CSSProperties = {
-    objectPosition: `${config.coverFocalX}% ${config.coverFocalY}%`,
-    transform: reducedMotion
-      ? undefined
-      : 'translate3d(0, var(--pg-cover-drift, 0px), 0) scale(1.045)',
-    willChange: reducedMotion ? undefined : 'transform',
-  };
-
-  const renderPhotoCard = (
+  const renderTile = (
     item: PublicGalleryMediaItem,
     index: number,
-    aspectOverrideClass?: string,
-  ) => {
-    const isFav = favoriteSet.has(item.id);
-    const isSelected = selectedSet.has(item.id);
-    const isStrip = activeLayout === 'photostrip' || item.isPhotostrip;
-    const shouldAnimateRow = !reducedMotion && headingRevealed && index < firstRowCount;
-
-    return (
-      <figure
-        key={item.id}
-        className={`group relative overflow-hidden ${isStrip ? '' : 'rounded-lg bg-[#142D2B]/5'} ${
-          shouldAnimateRow ? 'pg-row-reveal' : ''
-        }`}
-        style={{
-          outline: isSelected ? `2px solid ${resolvedAccentColor}` : undefined,
-          outlineOffset: isSelected ? '2px' : undefined,
-          animationDelay: shouldAnimateRow ? `${index * 45}ms` : undefined,
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            if (selectionMode) {
-              toggleSelect(item.id);
-            } else {
-              openLightbox(index);
-            }
-          }}
-          aria-label={`View photograph ${item.filename}`}
-          className="block w-full text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
-        >
-          {isStrip && item.stripFrames && item.stripFrames.length > 0 ? (
-            <PhotostripFrame
-              frames={item.stripFrames}
-              caption={item.stripCaption || eventName}
-              alt={item.filename}
-              brandName={config.businessName}
-            />
-          ) : (
-            <div className={`w-full overflow-hidden ${aspectOverrideClass || ''}`}>
-              <SafeImage
-                src={item.thumbUrl}
-                fallbackSrc={item.fallbackThumbUrl}
-                alt={item.filename}
-                loading={index < 6 ? 'eager' : 'lazy'}
-                fetchPriority={index < 3 ? 'high' : 'auto'}
-                className={`w-full ${
-                  aspectOverrideClass ? 'h-full object-cover' : 'h-auto object-cover'
-                } transition-transform duration-300 ease-out group-hover:scale-[1.018]`}
-              />
-            </div>
-          )}
-        </button>
-
-        {/* Selection Checkmark Overlay */}
-        {(selectionMode || isSelected) && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleSelect(item.id);
-            }}
-            aria-label={isSelected ? `Deselect ${item.filename}` : `Select ${item.filename}`}
-            aria-pressed={isSelected}
-            className="absolute top-3 left-3 z-10 w-8 h-8 rounded-full flex items-center justify-center border transition-colors duration-200 cursor-pointer"
-            style={{
-              backgroundColor: isSelected ? resolvedAccentColor : 'rgba(20,45,43,0.65)',
-              borderColor: isSelected ? resolvedAccentColor : 'rgba(255,250,246,0.8)',
-              color: '#FFFAF6',
-            }}
-          >
-            {isSelected && <Check className="w-4 h-4" strokeWidth={2.5} />}
-          </button>
-        )}
-
-        {/* Quiet Hover/Mobile Action Overlay */}
-        <div className="absolute bottom-2.5 right-2.5 z-10 flex items-center gap-1.5 opacity-95 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
-          {onToggleFavorite && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleFavorite(item.id);
-              }}
-              aria-label={isFav ? `Remove ${item.filename} from favorites` : `Favorite ${item.filename}`}
-              aria-pressed={isFav}
-              className="w-10 h-10 sm:w-9 sm:h-9 rounded-full bg-[#142D2B]/72 text-[#FFFAF6] backdrop-blur-xs flex items-center justify-center hover:bg-[#195451] transition-[background-color,transform] duration-200 active:scale-95 cursor-pointer"
-            >
-              <Heart
-                className="w-4 h-4 transition-transform duration-200"
-                fill={isFav ? resolvedAccentColor : 'none'}
-                stroke={isFav ? resolvedAccentColor : 'currentColor'}
-              />
-            </button>
-          )}
-
-          {allowIndividualDownload && onDownloadSingle && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void onDownloadSingle(item);
-              }}
-              aria-label={`Download ${item.filename}`}
-              className="w-10 h-10 sm:w-9 sm:h-9 rounded-full bg-[#142D2B]/72 text-[#FFFAF6] backdrop-blur-xs flex items-center justify-center hover:bg-[#195451] transition-colors duration-200 cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-      </figure>
-    );
-  };
+    options: { isUniformGrid: boolean; aspectOverrideClass?: string },
+  ) => (
+    <GalleryTile
+      key={item.id}
+      item={item}
+      index={index}
+      eventName={eventName}
+      businessName={config.businessName || 'Piclaya'}
+      theme={theme}
+      isUniformGrid={options.isUniformGrid}
+      aspectOverrideClass={options.aspectOverrideClass}
+      isPhotostripLayout={activeLayout === 'photostrip'}
+      isFavorite={favoriteSet.has(item.id)}
+      isSelected={selectedSet.has(item.id)}
+      selectionMode={selectionMode}
+      allowIndividualDownload={allowIndividualDownload}
+      reducedMotion={reducedMotion}
+      animatedIdsRef={animatedIdsRef}
+      onOpen={handleOpenTile}
+      onToggleSelect={toggleSelect}
+      onToggleFavorite={onToggleFavorite}
+      onDownloadSingle={onDownloadSingle}
+    />
+  );
 
   return (
     <div
       style={{
-        backgroundColor: resolvedBg,
-        color: resolvedHeadingColor,
-        fontFamily: bodyFontFamily,
+        backgroundColor: theme.pageBg,
+        color: theme.textPrimary,
       }}
-      className="min-h-full w-full overflow-x-clip transition-colors duration-200"
+      className={`pc-gallery-root min-h-full w-full overflow-x-clip font-sans ${
+        theme.isDark ? 'pc-surface-dark' : ''
+      }`}
     >
-      {/* Branded Top Bar — Deep Teal Structural Navigation */}
+      {/* 1. White / Dark 68px Gallery Header */}
       {config.showHeader && (
-        <header
-          style={{ backgroundColor: tealBandBg, color: tealText }}
-          className="w-full border-b border-[#FFFAF6]/14 px-4 sm:px-8 h-15 flex items-center justify-between gap-4"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            {config.showBranding && config.logoUrl && (
-              <img
-                src={config.logoUrl}
-                alt={config.businessName}
-                referrerPolicy="no-referrer"
-                className="h-7 w-auto object-contain shrink-0"
-              />
-            )}
-            <span
-              style={{ fontFamily: headingFontFamily }}
-              className="text-lg sm:text-xl font-medium tracking-tight truncate text-[#FFFAF6]"
-            >
-              {config.showBranding ? config.businessName : eventName}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {onToggleFavorite && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleSelectChapter('favorites');
-                  if (favoriteIds.length > 0 && !isPreview) {
-                    setShowFavoritesModal(true);
-                  }
-                }}
-                aria-label={`View favorites (${favoriteIds.length})`}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium text-[#FFFAF6] hover:bg-[#FFFAF6]/12 transition-colors duration-200 whitespace-nowrap cursor-pointer focus-visible:outline-[#FFFAF6]"
-              >
-                <Heart
-                  className="w-3.5 h-3.5"
-                  fill={favoriteIds.length > 0 ? resolvedAccentColor : 'none'}
-                  stroke={favoriteIds.length > 0 ? resolvedAccentColor : 'currentColor'}
-                />
-                <span className="tabular-nums">{favoriteIds.length}</span>
-              </button>
-            )}
-
-            {onCopyLink && (
-              <button
-                type="button"
-                onClick={onCopyLink}
-                aria-label="Copy gallery link"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium text-[#FFFAF6]/90 hover:text-[#FFFAF6] hover:bg-[#FFFAF6]/12 transition-colors duration-200 whitespace-nowrap cursor-pointer focus-visible:outline-[#FFFAF6]"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Copy link</span>
-              </button>
-            )}
-
-            {!isPreview && (
-              <button
-                type="button"
-                onClick={() => setShowQrModal(true)}
-                aria-label="Show gallery QR code"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium text-[#FFFAF6]/90 hover:text-[#FFFAF6] hover:bg-[#FFFAF6]/12 transition-colors duration-200 whitespace-nowrap cursor-pointer focus-visible:outline-[#FFFAF6]"
-              >
-                <QrCode className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">QR Code</span>
-              </button>
-            )}
-
-            {onShareLink && (
-              <button
-                type="button"
-                onClick={onShareLink}
-                aria-label="Share gallery"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium text-[#FFFAF6]/90 hover:text-[#FFFAF6] hover:bg-[#FFFAF6]/12 transition-colors duration-200 whitespace-nowrap cursor-pointer focus-visible:outline-[#FFFAF6]"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Share</span>
-              </button>
-            )}
-          </div>
-        </header>
+        <GalleryHeader
+          eventName={eventName}
+          config={config}
+          theme={theme}
+          isPreview={isPreview}
+          isSampleDemo={isSampleDemo}
+          hasPhotos={filteredAndSortedMedia.length > 0}
+          allowBulkDownload={allowBulkDownload}
+          downloadingZip={downloadingZip}
+          selectedCount={selectedIds.length}
+          onStartSlideshow={handleStartSlideshow}
+          onOpenQr={() => setShowQrModal(true)}
+          onCopyLink={onCopyLink}
+          onShareLink={onShareLink}
+          onDownloadAll={
+            onDownloadZip
+              ? () => void handleBatchDownload(zipBatches[0] || filteredAndSortedMedia)
+              : undefined
+          }
+        />
       )}
 
-      {/* Cover Section — Split, Fullscreen, or Minimal with Subtle Frame-Bound Image Drift */}
-      {config.coverStyle === 'split' && (
+      <GalleryMainTag>
+        {/* 2. Full-Width Cover — clamp(240px, 22vw, 360px), 650ms clipped wipe, left-side scrim */}
+        <GalleryCover
+          eventName={eventName}
+          eventDate={eventDate}
+          description={description}
+          config={config}
+          coverImages={coverImages}
+          reducedMotion={reducedMotion}
+        />
+
+        {/* 3. Single Sticky Toolbar — 76-88px desktop, purple active underline, density slider & view menu */}
+        <GalleryToolbar
+          theme={theme}
+          totalCount={media.length}
+          favoritesCount={favoriteIds.length}
+          highlightsTab={highlightsTab}
+          chapterTabs={chapterTabs}
+          activeTab={activeCollection}
+          onSelectTab={handleSelectTab}
+          showFavoritesTab={Boolean(onToggleFavorite)}
+          canSubmitFavorites={Boolean(onSubmitFavorites)}
+          onOpenSubmitFavorites={() => setShowFavoritesModal(true)}
+          activeLayout={activeLayout}
+          onChangeLayout={handleChangeLayout}
+          showPhotostripOption={showPhotostripOption}
+          density={density}
+          onChangeDensity={handleChangeDensity}
+          sortBy={sortBy}
+          onChangeSort={handleChangeSort}
+          allowBulkDownload={allowBulkDownload}
+          selectionMode={selectionMode}
+          selectedCount={selectedIds.length}
+          onToggleSelectionMode={handleToggleSelectionMode}
+        />
+
+        {/* 4. Full-Bleed Five-Column Gallery Grid (2vw horizontal padding, 10px gap, 8px radius, ~0.92 aspect) */}
         <section
-          ref={coverRef}
-          data-testid="gallery-cover"
-          style={{ borderColor: borderSubtle }}
-          className={`w-full border-b grid lg:grid-cols-12 items-stretch ${
-            config.coverHeight === 'compact' ? 'min-h-[420px]' : 'min-h-[540px] lg:min-h-[600px]'
-          }`}
+          aria-label="Gallery photographs"
+          className="w-full px-[2vw] pt-5 sm:pt-6 pb-16"
         >
-          <div className="lg:col-span-5 px-6 sm:px-10 lg:px-14 py-12 sm:py-16 flex flex-col justify-center gap-5">
-            <div className="flex flex-wrap items-center gap-2 text-[13px]" style={{ color: resolvedBodyColor }}>
-              <span>{formatEventDate(eventDate)}</span>
-              {config.showBranding && config.businessName && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{config.businessName}</span>
-                </>
+          {filteredAndSortedMedia.length === 0 ? (
+            <div
+              style={{
+                borderColor: theme.borderSubtle,
+                backgroundColor: theme.surfaceBg,
+              }}
+              className="max-w-xl mx-auto my-10 border rounded-xl px-8 py-12 text-center space-y-3"
+            >
+              <h2 className="text-lg font-semibold tracking-[-0.02em]">
+                {activeCollection === 'favorites'
+                  ? 'No favorites selected yet'
+                  : media.length === 0
+                    ? 'No photographs in this gallery yet'
+                    : 'No photographs in this section'}
+              </h2>
+              <p style={{ color: theme.textMuted }} className="text-[14px] leading-relaxed">
+                {activeCollection === 'favorites'
+                  ? 'Select the heart button on any photograph to collect your favorites here.'
+                  : media.length === 0
+                    ? 'Photographs synced to this event will appear here automatically.'
+                    : 'Choose another section in the toolbar above to keep browsing.'}
+              </p>
+              {activeCollection !== 'all' && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab('all')}
+                    style={{
+                      backgroundColor: theme.primaryBtnBg,
+                      color: theme.primaryBtnText,
+                    }}
+                    className="min-h-[40px] px-5 py-2 rounded-lg text-[13px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    View all photos
+                  </button>
+                </div>
               )}
             </div>
-
-            <h1
-              style={{
-                fontFamily: headingFontFamily,
-                fontWeight: config.headingWeight,
-                color: resolvedHeadingColor,
-              }}
-              className={`${headingSizeClass} italic leading-[1.04] tracking-[-0.015em]`}
+          ) : (
+            <div
+              ref={gridContainerRef}
+              data-testid="gallery-grid"
+              data-layout={activeLayout}
+              data-density={density}
             >
-              {eventName}
-            </h1>
-
-            {(config.welcomeMessage || description) && (
-              <p
-                style={{ color: resolvedBodyColor }}
-                className={`${bodySizeClass} leading-[1.7] max-w-md`}
-              >
-                {config.welcomeMessage || description}
-              </p>
-            )}
-
-            <div className="pt-2 flex flex-wrap items-center gap-3">
-              {allowBulkDownload && onDownloadZip && visibleMedia.length > 0 ? (
-                <button
-                  type="button"
-                  disabled={downloadingZip}
-                  onClick={() => void handleBatchDownload(zipBatches[0] || visibleMedia)}
-                  style={{
-                    backgroundColor: resolvedAccentColor,
-                    color: '#FFFAF6',
-                  }}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-[13px] font-medium hover:brightness-90 disabled:opacity-50 transition-[filter,opacity] duration-200 whitespace-nowrap cursor-pointer"
+              {activeLayout === 'grid' ? (
+                <div
+                  className="pc-gallery-grid"
+                  data-density={density}
+                  data-testid="five-column-grid"
                 >
-                  <Download className="w-4 h-4" />
-                  {downloadingZip ? 'Preparing ZIP…' : 'Download collection'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={scrollToCollection}
-                  style={{
-                    backgroundColor: resolvedAccentColor,
-                    color: '#FFFAF6',
-                  }}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-[13px] font-medium hover:brightness-90 transition-[filter] duration-200 whitespace-nowrap cursor-pointer"
-                >
-                  Browse collection
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={scrollToCollection}
-                style={{
-                  borderColor: borderSubtle,
-                  color: resolvedHeadingColor,
-                }}
-                className="inline-flex items-center gap-1.5 px-5 py-3 rounded-full text-[13px] font-medium border hover:bg-[#195451]/8 transition-colors duration-200 whitespace-nowrap cursor-pointer"
-              >
-                View {media.length} photos
-              </button>
-            </div>
-          </div>
-
-          <div className="lg:col-span-7 relative min-h-[320px] sm:min-h-[400px] lg:h-full overflow-hidden bg-[#142D2B]/10">
-            {coverMedia && (
-              <SafeImage
-                src={coverMedia.previewUrl}
-                fallbackSrc={coverMedia.fallbackPreviewUrl}
-                alt={eventName}
-                loading="eager"
-                fetchPriority="high"
-                className="w-full h-full object-cover"
-                style={coverDriftStyle}
-              />
-            )}
-          </div>
-        </section>
-      )}
-
-      {config.coverStyle === 'fullscreen' && (
-        <section
-          ref={coverRef}
-          data-testid="gallery-cover"
-          className={`relative w-full ${coverHeightClass} flex flex-col justify-end overflow-hidden bg-[#142D2B]`}
-        >
-          {coverMedia && (
-            <SafeImage
-              src={coverMedia.previewUrl}
-              fallbackSrc={coverMedia.fallbackPreviewUrl}
-              alt={eventName}
-              loading="eager"
-              fetchPriority="high"
-              className="absolute inset-0 w-full h-full object-cover"
-              style={coverDriftStyle}
-            />
-          )}
-          <div
-            className="absolute inset-0"
-            style={{
-              background: `linear-gradient(to top, rgba(16,32,31,${Math.min(
-                0.92,
-                config.overlayOpacity / 100 + 0.34,
-              )}) 0%, rgba(16,32,31,${config.overlayOpacity / 100}) 50%, rgba(16,32,31,${
-                config.overlayOpacity / 180
-              }) 100%)`,
-            }}
-          />
-          <div
-            className={`relative z-10 ${contentWidthClass} w-full mx-auto px-6 sm:px-10 py-14 sm:py-20 flex flex-col ${titleAlignClass} text-[#FFFAF6]`}
-          >
-            <p className="text-[13px] tracking-[0.04em] text-[#E3DDD3] mb-3">
-              {formatEventDate(eventDate)}
-              {config.showBranding && config.businessName ? ` · ${config.businessName}` : ''}
-            </p>
-            <h1
-              style={{ fontFamily: headingFontFamily, fontWeight: config.headingWeight }}
-              className={`${headingSizeClass} italic leading-[1.04] max-w-4xl`}
-            >
-              {eventName}
-            </h1>
-            {allowBulkDownload && onDownloadZip && visibleMedia.length > 0 && (
-              <div className="mt-7">
-                <button
-                  type="button"
-                  disabled={downloadingZip}
-                  onClick={() => void handleBatchDownload(zipBatches[0] || visibleMedia)}
-                  style={{ backgroundColor: resolvedAccentColor, color: '#FFFAF6' }}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-[13px] font-medium hover:brightness-90 disabled:opacity-50 transition-[filter,opacity] duration-200 cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  {downloadingZip ? 'Preparing ZIP…' : 'Download collection'}
-                </button>
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {config.coverStyle === 'minimal' && (
-        <section
-          ref={coverRef}
-          data-testid="gallery-cover"
-          className={`${contentWidthClass} mx-auto px-6 sm:px-10 pt-12 pb-8 space-y-8`}
-        >
-          <div
-            className={`space-y-3 flex flex-col ${
-              config.textAlignment === 'center' ? 'items-center text-center' : 'items-start text-left'
-            }`}
-          >
-            <p style={{ color: resolvedBodyColor }} className="text-[13px]">
-              {formatEventDate(eventDate)}
-              {config.showBranding && config.businessName ? ` · ${config.businessName}` : ''}
-            </p>
-            <h1
-              style={{
-                fontFamily: headingFontFamily,
-                fontWeight: config.headingWeight,
-                color: resolvedHeadingColor,
-              }}
-              className={`${headingSizeClass} italic leading-[1.05] max-w-3xl`}
-            >
-              {eventName}
-            </h1>
-            {(config.welcomeMessage || description) && (
-              <p
-                style={{ color: resolvedBodyColor }}
-                className={`${bodySizeClass} leading-relaxed max-w-2xl`}
-              >
-                {config.welcomeMessage || description}
-              </p>
-            )}
-          </div>
-
-          {coverMedia && (
-            <div className="aspect-[16/9] max-h-[60vh] w-full overflow-hidden rounded-xl bg-[#142D2B]/10">
-              <SafeImage
-                src={coverMedia.previewUrl}
-                fallbackSrc={coverMedia.fallbackPreviewUrl}
-                alt={eventName}
-                loading="eager"
-                fetchPriority="high"
-                className="w-full h-full object-cover"
-                style={coverDriftStyle}
-              />
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Welcome Note (shown below fullscreen cover) */}
-      {config.coverStyle === 'fullscreen' && (config.welcomeMessage || description) && (
-        <div
-          className={`${contentWidthClass} mx-auto px-6 sm:px-10 pt-10 pb-3 ${
-            config.textAlignment === 'center' ? 'text-center' : 'text-left'
-          }`}
-        >
-          <p
-            style={{ color: resolvedBodyColor }}
-            className={`${bodySizeClass} leading-relaxed max-w-2xl ${
-              config.textAlignment === 'center' ? 'mx-auto' : ''
-            }`}
-          >
-            {config.welcomeMessage || description}
-          </p>
-        </div>
-      )}
-
-      {/* Sticky Chapter Navigation, Layout Controls & Download Bar */}
-      <div
-        style={{
-          borderColor: borderSubtle,
-          backgroundColor: isDark ? 'rgba(16,31,30,0.94)' : 'rgba(243,236,223,0.95)',
-        }}
-        className="sticky top-0 z-20 border-b backdrop-blur-md"
-      >
-        <div
-          className={`${contentWidthClass} mx-auto px-3 sm:px-8 py-2.5 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2`}
-        >
-          {/* Chapters — Deep Teal Selected Control */}
-          <nav
-            aria-label="Gallery chapters"
-            className="flex items-center gap-1.5 overflow-x-auto min-w-0 w-full sm:w-auto sm:flex-1 py-0.5"
-          >
-            <button
-              type="button"
-              onClick={() => handleSelectChapter('all')}
-              aria-pressed={activeCollection === 'all'}
-              className="px-3.5 py-2 sm:py-1.5 rounded-full text-xs font-medium transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer"
-              style={
-                activeCollection === 'all'
-                  ? { backgroundColor: tealBandBg, color: tealText }
-                  : { color: resolvedBodyColor, backgroundColor: 'transparent' }
-              }
-            >
-              All Photos ({media.length})
-            </button>
-            {collections.map((col) => {
-              const isSelected = activeCollection === col.id;
-              return (
-                <button
-                  key={col.id}
-                  type="button"
-                  onClick={() => handleSelectChapter(col.id)}
-                  aria-pressed={isSelected}
-                  className="px-3.5 py-2 sm:py-1.5 rounded-full text-xs font-medium transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer"
-                  style={
-                    isSelected
-                      ? { backgroundColor: tealBandBg, color: tealText }
-                      : { color: resolvedBodyColor, backgroundColor: 'transparent' }
-                  }
-                >
-                  {col.name}
-                </button>
-              );
-            })}
-            {onToggleFavorite && (
-              <button
-                type="button"
-                onClick={() => handleSelectChapter('favorites')}
-                aria-pressed={activeCollection === 'favorites'}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 sm:py-1.5 rounded-full text-xs font-medium transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer"
-                style={
-                  activeCollection === 'favorites'
-                    ? { backgroundColor: tealBandBg, color: tealText }
-                    : { color: resolvedBodyColor, backgroundColor: 'transparent' }
-                }
-              >
-                <Heart className="w-3 h-3" /> Favorites ({favoriteIds.length})
-              </button>
-            )}
-          </nav>
-
-          {/* Layout Switcher, Selection & Coral Download Collection Control */}
-          <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 min-w-0 w-full sm:w-auto flex-wrap">
-            {config.layout !== 'photostrip' && (
-              <div
-                role="group"
-                aria-label="Gallery layout"
-                style={{ borderColor: borderSubtle, backgroundColor: surfaceSoft }}
-                className="inline-flex items-center p-0.5 rounded-full border"
-              >
-                {GUEST_LAYOUT_OPTIONS.map((opt) => {
-                  const Icon = opt.icon;
-                  const active = activeLayout === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setActiveLayout(opt.id)}
-                      aria-label={`${opt.label} layout`}
-                      aria-pressed={active}
-                      title={`${opt.label} layout`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap"
-                      style={
-                        active
-                          ? { backgroundColor: tealBandBg, color: tealText }
-                          : { color: resolvedBodyColor }
-                      }
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span className="hidden md:inline">{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {allowBulkDownload && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (selectionMode) {
-                    setSelectionMode(false);
-                    setSelectedIds([]);
-                  } else {
-                    setSelectionMode(true);
-                  }
-                }}
-                style={{
-                  borderColor: borderSubtle,
-                  backgroundColor: selectionMode ? tealBandBg : 'transparent',
-                  color: selectionMode ? tealText : resolvedHeadingColor,
-                }}
-                className="px-3.5 py-2 sm:py-1.5 rounded-full text-xs font-medium border transition-colors duration-200 whitespace-nowrap cursor-pointer"
-              >
-                {selectionMode ? `Done (${selectedIds.length})` : 'Select'}
-              </button>
-            )}
-
-            {allowBulkDownload && onDownloadZip && visibleMedia.length > 0 && (
-              <button
-                type="button"
-                disabled={downloadingZip}
-                onClick={() => void handleBatchDownload(zipBatches[0] || visibleMedia)}
-                style={{
-                  backgroundColor: resolvedAccentColor,
-                  color: '#FFFAF6',
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 sm:py-1.5 rounded-full text-xs font-medium hover:brightness-90 disabled:opacity-50 transition-[filter,opacity] duration-200 whitespace-nowrap cursor-pointer"
-              >
-                <Package className="w-3.5 h-3.5" />
-                {downloadingZip
-                  ? 'Preparing ZIP…'
-                  : selectedIds.length > 0
-                    ? `Download Selected (${selectedIds.length})`
-                    : 'Download collection'}
-              </button>
-            )}
-
-            {onSubmitFavorites && favoriteIds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFavSubmittedSuccess(false);
-                  setShowFavoritesModal(true);
-                }}
-                style={{
-                  borderColor: resolvedAccentColor,
-                  color: resolvedAccentColor,
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 sm:py-1.5 rounded-full text-xs font-medium border hover:opacity-85 transition-opacity duration-200 whitespace-nowrap cursor-pointer"
-              >
-                <Send className="w-3 h-3" /> Submit Favorites
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Photo Gallery Canvas — Chapter Heading + 4 Distinct Layout Systems */}
-      <section className={`${contentWidthClass} mx-auto px-4 sm:px-8 py-10 sm:py-14`}>
-        {/* Chapter Heading with Gentle Reveal */}
-        <div
-          ref={collectionHeadingRef}
-          data-testid="chapter-heading"
-          className={`flex items-baseline justify-between gap-4 pb-6 mb-7 border-b transition-[opacity,transform] duration-250 ease-out`}
-          style={{
-            borderColor: borderSubtle,
-            opacity: reducedMotion || headingRevealed ? 1 : 0,
-            transform:
-              reducedMotion || headingRevealed
-                ? 'translate3d(0, 0, 0)'
-                : 'translate3d(0, 9px, 0)',
-          }}
-        >
-          <h2
-            style={{ fontFamily: headingFontFamily, color: resolvedHeadingColor }}
-            className="text-2xl sm:text-3xl italic font-normal"
-          >
-            {activeCollectionLabel}
-          </h2>
-          <p
-            style={{ color: resolvedBodyColor }}
-            className="text-xs sm:text-[13px] tabular-nums shrink-0"
-          >
-            {visibleMedia.length} photograph{visibleMedia.length === 1 ? '' : 's'}
-          </p>
-        </div>
-
-        {visibleMedia.length === 0 ? (
-          <div
-            style={{ borderColor: borderSubtle, backgroundColor: surfaceSoft }}
-            className="border rounded-2xl p-12 sm:p-16 text-center space-y-3"
-          >
-            <h3
-              style={{ fontFamily: headingFontFamily, color: resolvedHeadingColor }}
-              className="text-2xl sm:text-3xl italic"
-            >
-              {activeCollection === 'favorites'
-                ? 'No favorites selected yet'
-                : 'No photographs in this chapter'}
-            </h3>
-            <p style={{ color: resolvedBodyColor }} className="text-sm max-w-md mx-auto">
-              {activeCollection === 'favorites'
-                ? 'Tap the heart icon on any photograph to build your shortlist for album picks or prints.'
-                : 'Select another chapter above to continue browsing the gallery.'}
-            </p>
-            {activeCollection !== 'all' && (
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => handleSelectChapter('all')}
-                  style={{ backgroundColor: tealBandBg, color: tealText }}
-                  className="px-5 py-2.5 rounded-full text-xs font-medium hover:opacity-90 transition-opacity duration-200 cursor-pointer"
-                >
-                  View all photographs
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div
-            key={`${activeCollection}-${activeLayout}`}
-            data-testid="gallery-grid"
-            className={reducedMotion ? '' : 'pg-grid-switch'}
-          >
-            {activeLayout === 'editorial' ? (
-              /* LAYOUT 1: EDITORIAL — rhythmic hero spread + alternating diptych & asymmetric sections */
-              <div className="space-y-5 sm:space-y-9">
-                {displayedMedia.map((item, idx) => {
-                  const mod = idx % 5;
-                  if (mod === 0) {
-                    return (
-                      <div key={item.id} className="w-full">
-                        {renderPhotoCard(item, idx, 'aspect-[16/10] sm:aspect-[16/9]')}
-                      </div>
-                    );
-                  }
-                  if (mod === 1) {
-                    const pair = displayedMedia[idx + 1];
-                    return (
-                      <div key={item.id} className={`grid sm:grid-cols-2 ${gapClass}`}>
-                        {renderPhotoCard(item, idx, 'aspect-[3/4]')}
-                        {pair && renderPhotoCard(pair, idx + 1, 'aspect-[3/4]')}
-                      </div>
-                    );
-                  }
-                  if (mod === 2) return null;
-                  if (mod === 3) {
-                    const pair = displayedMedia[idx + 1];
-                    return (
-                      <div key={item.id} className={`grid md:grid-cols-12 ${gapClass} items-stretch`}>
-                        <div className="md:col-span-7">
-                          {renderPhotoCard(item, idx, 'aspect-[4/3] md:h-full')}
+                  {displayedMedia.map((item, idx) =>
+                    renderTile(item, idx, { isUniformGrid: true }),
+                  )}
+                </div>
+              ) : activeLayout === 'editorial' ? (
+                <div className="space-y-4 sm:space-y-5">
+                  {editorialBlocks.map((block, blockIdx) => {
+                    if (block.kind === 'feature') {
+                      const entry = block.items[0];
+                      return (
+                        <div key={`ed-feat-${entry.item.id}`} className="w-full">
+                          {renderTile(entry.item, entry.index, {
+                            isUniformGrid: false,
+                            aspectOverrideClass: 'aspect-[16/10] sm:aspect-[16/9]',
+                          })}
                         </div>
-                        {pair && (
-                          <div className="md:col-span-5">
-                            {renderPhotoCard(pair, idx + 1, 'aspect-[3/4] md:h-full')}
-                          </div>
-                        )}
+                      );
+                    }
+                    if (block.kind === 'diptych') {
+                      return (
+                        <div
+                          key={`ed-dip-${blockIdx}-${block.items[0].item.id}`}
+                          className="grid sm:grid-cols-2 gap-[10px]"
+                        >
+                          {block.items.map((entry) =>
+                            renderTile(entry.item, entry.index, {
+                              isUniformGrid: false,
+                              aspectOverrideClass: 'aspect-[4/5]',
+                            }),
+                          )}
+                        </div>
+                      );
+                    }
+                    const [first, second] = block.items;
+                    const firstWide = !block.flip;
+                    return (
+                      <div
+                        key={`ed-asym-${blockIdx}-${first.item.id}`}
+                        className="grid md:grid-cols-12 gap-[10px] items-stretch"
+                      >
+                        <div className={firstWide ? 'md:col-span-7' : 'md:col-span-5'}>
+                          {renderTile(first.item, first.index, {
+                            isUniformGrid: false,
+                            aspectOverrideClass: firstWide
+                              ? 'aspect-[4/3] md:h-full'
+                              : 'aspect-[3/4] md:h-full',
+                          })}
+                        </div>
+                        <div className={firstWide ? 'md:col-span-5' : 'md:col-span-7'}>
+                          {renderTile(second.item, second.index, {
+                            isUniformGrid: false,
+                            aspectOverrideClass: firstWide
+                              ? 'aspect-[3/4] md:h-full'
+                              : 'aspect-[4/3] md:h-full',
+                          })}
+                        </div>
                       </div>
                     );
-                  }
-                  return null;
-                })}
+                  })}
+                </div>
+              ) : activeLayout === 'mosaic' ? (
+                <div className="columns-2 md:columns-3 lg:columns-4 gap-[10px] space-y-[10px]">
+                  {displayedMedia.map((item, idx) => (
+                    <div key={item.id} className="break-inside-avoid">
+                      {renderTile(item, idx, { isUniformGrid: false })}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                /* Uncut vertical 2x6 photostrips */
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-[14px]">
+                  {displayedMedia.map((item, idx) =>
+                    renderTile(item, idx, { isUniformGrid: false }),
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Progressive pagination sentinel + explicit Load More button */}
+          {hasMoreMedia && (
+            <div ref={loadMoreRef} className="mt-10 flex justify-center">
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleCount((prev) => Math.min(filteredAndSortedMedia.length, prev + 25))
+                }
+                style={{
+                  borderColor: theme.borderSubtle,
+                  color: theme.textPrimary,
+                }}
+                className="min-h-[44px] px-6 py-2.5 rounded-lg text-[13px] font-medium border hover:bg-current/5 transition-colors cursor-pointer"
+              >
+                Load more photos ({filteredAndSortedMedia.length - displayedMedia.length} remaining)
+              </button>
+            </div>
+          )}
+
+          {/* Multi-batch ZIP notice when selection exceeds single ZIP cap */}
+          {allowBulkDownload && zipBatches.length > 1 && onDownloadZip && (
+            <div
+              style={{
+                borderColor: theme.borderSubtle,
+                backgroundColor: theme.surfaceBg,
+              }}
+              className="mt-10 p-5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div className="space-y-1">
+                <p className="text-[14px] font-semibold">
+                  Download split into {zipBatches.length} ZIP parts
+                </p>
+                <p style={{ color: theme.textMuted }} className="text-[12.5px]">
+                  Each ZIP stays under {maxZipFiles} files / {maxZipMb} MB to keep original files
+                  reliable on every device.
+                </p>
               </div>
-            ) : activeLayout === 'mosaic' ? (
-              /* LAYOUT 2: MOSAIC — responsive natural-aspect masonry columns */
-              <div className="columns-1 sm:columns-2 lg:columns-3 gap-5 space-y-5">
-                {displayedMedia.map((item, idx) => (
-                  <div key={item.id} className="break-inside-avoid">
-                    {renderPhotoCard(item, idx)}
-                  </div>
+              <div className="flex flex-wrap gap-2">
+                {zipBatches.map((batch, bIdx) => (
+                  <button
+                    key={bIdx}
+                    type="button"
+                    disabled={downloadingZip}
+                    onClick={() => void handleBatchDownload(batch, `part-${bIdx + 1}`)}
+                    style={{
+                      borderColor: theme.borderSubtle,
+                      color: theme.textPrimary,
+                    }}
+                    className="min-h-[40px] px-4 py-2 rounded-lg text-[12.5px] font-medium border hover:bg-current/6 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Download Part {bIdx + 1} ({batch.length})
+                  </button>
                 ))}
               </div>
-            ) : activeLayout === 'classic' ? (
-              /* LAYOUT 3: CLASSIC — balanced uniform photography grid */
-              <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 ${gapClass}`}>
-                {displayedMedia.map((item, idx) => renderPhotoCard(item, idx, 'aspect-[4/3]'))}
-              </div>
-            ) : (
-              /* LAYOUT 4: PHOTOSTRIP — vertical 2x6 photobooth strips with zero cropping */
-              <div className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 ${gapClass}`}>
-                {displayedMedia.map((item, idx) => renderPhotoCard(item, idx))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Progressive Infinite-Scroll Sentinel + Explicit Load More Control */}
-        {hasMoreMedia && (
-          <div ref={loadMoreRef} className="mt-10 flex flex-col items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => setVisibleCount((prev) => Math.min(visibleMedia.length, prev + 24))}
-              style={{ borderColor: borderSubtle, color: resolvedHeadingColor }}
-              className="px-6 py-2.5 rounded-full text-xs font-medium tracking-wide border hover:bg-[#195451]/8 transition-colors duration-200 cursor-pointer"
-            >
-              Load more photographs ({visibleMedia.length - displayedMedia.length} remaining)
-            </button>
-          </div>
-        )}
-
-        {/* Batch Split Info (if selection exceeds single ZIP cap) */}
-        {allowBulkDownload && zipBatches.length > 1 && onDownloadZip && (
-          <div
-            style={{ borderColor: borderSubtle, backgroundColor: surfaceSoft }}
-            className="mt-10 p-5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-          >
-            <div className="space-y-1">
-              <p className="text-sm font-medium">
-                Large download automatically split into {zipBatches.length} ZIP batches
-              </p>
-              <p style={{ color: resolvedBodyColor }} className="text-xs">
-                Each ZIP stays under {maxZipFiles} files / {maxZipMb} MB for fast, reliable downloads.
-              </p>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {zipBatches.map((batch, bIdx) => (
-                <button
-                  key={bIdx}
-                  type="button"
-                  disabled={downloadingZip}
-                  onClick={() => void handleBatchDownload(batch, `part-${bIdx + 1}`)}
-                  style={{ borderColor: borderSubtle }}
-                  className="px-4 py-2 rounded-full text-xs font-medium border hover:bg-[#195451]/10 transition-colors duration-200 whitespace-nowrap cursor-pointer"
-                >
-                  Download Batch {bIdx + 1} ({batch.length})
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
+          )}
+        </section>
+      </GalleryMainTag>
 
-      {/* Branded Footer — Deep Teal Band with Optional Messenger Booking CTA */}
+      {/* Understated Studio Footer */}
       {config.showFooter && (
         <footer
-          style={{ backgroundColor: tealBandBg, color: tealText }}
-          className="border-t border-[#FFFAF6]/14 py-14 px-6 text-center space-y-5"
+          style={{
+            borderColor: theme.borderSubtle,
+            backgroundColor: theme.pageBg,
+            color: theme.textMuted,
+          }}
+          className="w-full border-t px-[3vw] py-10 text-center space-y-4"
         >
           {config.bookingCtaEnabled && safeMessengerUrl && (
-            <div className="space-y-3 pb-3">
-              <p className="text-xs text-[#E3DDD3]">
-                Planning an upcoming wedding, celebration, or event?
-              </p>
+            <div className="pb-1">
               <a
                 href={safeMessengerUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{
-                  backgroundColor: resolvedAccentColor,
-                  color: '#FFFAF6',
+                  backgroundColor: theme.primaryBtnBg,
+                  color: theme.primaryBtnText,
                 }}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full text-xs font-medium hover:brightness-90 transition-[filter] duration-200 whitespace-nowrap focus-visible:outline-[#FFFAF6]"
+                className="min-h-[40px] inline-flex items-center gap-2 px-5 py-2 rounded-lg text-[13px] font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
               >
-                <MessageCircle className="w-4 h-4" />
-                {config.bookingCtaLabel || 'Inquire Now'}
+                <MessageCircle className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                {config.bookingCtaLabel || 'Inquire now'}
               </a>
             </div>
           )}
 
-          <p
-            style={{ fontFamily: headingFontFamily }}
-            className="text-2xl sm:text-3xl italic text-[#FFFAF6]"
-          >
-            {config.footerMessage || `Photographs delivered by ${config.businessName || 'PaperGallery'}.`}
-          </p>
+          {(config.footerMessage || config.businessName) && (
+            <p style={{ color: theme.textPrimary }} className="text-[14px] font-medium">
+              {config.footerMessage || `Photographs by ${config.businessName || 'Piclaya'}`}
+            </p>
+          )}
 
-          <div className="flex items-center justify-center gap-5 text-xs text-[#E3DDD3]">
-            {safeWebsiteUrl && (
-              <a
-                href={safeWebsiteUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-[#FFFAF6] hover:underline underline-offset-4 transition-colors duration-150 focus-visible:outline-[#FFFAF6]"
-              >
-                Website
-              </a>
-            )}
-            {safeFacebookUrl && (
-              <a
-                href={safeFacebookUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-[#FFFAF6] hover:underline underline-offset-4 transition-colors duration-150 focus-visible:outline-[#FFFAF6]"
-              >
-                Facebook
-              </a>
-            )}
-            {safeMessengerUrl && (
-              <a
-                href={safeMessengerUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-[#FFFAF6] hover:underline underline-offset-4 transition-colors duration-150 focus-visible:outline-[#FFFAF6]"
-              >
-                Messenger
-              </a>
-            )}
-          </div>
+          {(safeWebsiteUrl || safeFacebookUrl || safeMessengerUrl) && (
+            <div className="flex items-center justify-center gap-5 text-[13px]">
+              {safeWebsiteUrl && (
+                <a
+                  href={safeWebsiteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:underline underline-offset-4 transition-colors"
+                >
+                  Website
+                </a>
+              )}
+              {safeFacebookUrl && (
+                <a
+                  href={safeFacebookUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:underline underline-offset-4 transition-colors"
+                >
+                  Facebook
+                </a>
+              )}
+              {safeMessengerUrl && (
+                <a
+                  href={safeMessengerUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:underline underline-offset-4 transition-colors"
+                >
+                  Messenger
+                </a>
+              )}
+            </div>
+          )}
 
           {showPlatformAttribution && (
-            <p className="pt-4 text-[12px] text-[#E3DDD3]/75">
-              Delivered with{' '}
+            <div className="pt-2 flex items-center justify-center gap-1.5 text-[12px]">
+              <span>Delivered with</span>
               <a
                 href="/"
-                className="underline underline-offset-4 text-[#FFFAF6] hover:opacity-90 focus-visible:outline-[#FFFAF6]"
+                style={{ color: theme.textPrimary }}
+                className="inline-flex items-center gap-1 font-semibold hover:underline underline-offset-4"
               >
-                PaperGallery
+                {!footerMarkError ? (
+                  <img
+                    src={PICLAYA_MARK_ASSET}
+                    alt=""
+                    aria-hidden="true"
+                    onError={() => setFooterMarkError(true)}
+                    className="w-3.5 h-3.5 object-contain"
+                  />
+                ) : (
+                  <PiclayaLogo
+                    variant="symbol"
+                    size="sm"
+                    tone={theme.isDark ? 'purple-on-dark' : 'light'}
+                    className="scale-75"
+                  />
+                )}
+                <span>Piclaya</span>
               </a>
-            </p>
+            </div>
           )}
         </footer>
       )}
 
-      {/* Fullscreen Photo Viewer (Lightbox) — Fade & Slight Scale Open/Close, Rapid Navigation */}
-      {currentLightboxItem && lightboxIndex !== null && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Fullscreen view of ${currentLightboxItem.filename}`}
-          data-testid="gallery-lightbox"
-          className={`fixed inset-0 z-50 bg-[#0E201F]/96 text-[#FFFAF6] flex flex-col ${
-            reducedMotion
-              ? ''
-              : lightboxClosing
-                ? 'pg-lightbox-backdrop-out'
-                : 'pg-lightbox-backdrop-in'
-          }`}
-          onTouchStart={(e) => {
-            touchStartX.current = e.touches[0]?.clientX ?? null;
-          }}
-          onTouchEnd={(e) => {
-            if (touchStartX.current === null) return;
-            const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
-            const delta = endX - touchStartX.current;
-            if (Math.abs(delta) > 48) {
-              if (delta < 0) {
-                setLightboxIndex((lightboxIndex + 1) % visibleMedia.length);
-              } else {
-                setLightboxIndex((lightboxIndex - 1 + visibleMedia.length) % visibleMedia.length);
-              }
-            }
-            touchStartX.current = null;
-          }}
-        >
-          {/* Lightbox Top Bar */}
-          <div className="flex items-center justify-between px-4 sm:px-6 h-15 border-b border-[#FFFAF6]/14 shrink-0">
-            <div className="min-w-0">
-              <p className="text-xs font-mono truncate text-[#FFFAF6]">
-                {currentLightboxItem.filename}
-              </p>
-              <p className="text-[11px] text-[#E3DDD3]/80 tabular-nums">
-                {lightboxIndex + 1} / {visibleMedia.length} · {formatBytes(currentLightboxItem.sizeBytes)}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {onToggleFavorite && (
-                <button
-                  type="button"
-                  onClick={() => onToggleFavorite(currentLightboxItem.id)}
-                  aria-label="Toggle favorite"
-                  aria-pressed={favoriteSet.has(currentLightboxItem.id)}
-                  className="h-9 px-3.5 rounded-full text-xs inline-flex items-center gap-1.5 border border-[#FFFAF6]/20 hover:bg-[#FFFAF6]/12 transition-colors duration-150 cursor-pointer focus-visible:outline-[#FFFAF6]"
-                >
-                  <Heart
-                    className="w-4 h-4"
-                    fill={favoriteSet.has(currentLightboxItem.id) ? resolvedAccentColor : 'none'}
-                    stroke={favoriteSet.has(currentLightboxItem.id) ? resolvedAccentColor : 'currentColor'}
-                  />
-                  <span className="hidden sm:inline">
-                    {favoriteSet.has(currentLightboxItem.id) ? 'Favorited' : 'Favorite'}
-                  </span>
-                </button>
-              )}
-
-              {allowIndividualDownload && onDownloadSingle && (
-                <button
-                  type="button"
-                  onClick={() => void onDownloadSingle(currentLightboxItem)}
-                  style={{ backgroundColor: resolvedAccentColor, color: '#FFFAF6' }}
-                  className="h-9 px-4 rounded-full text-xs font-medium inline-flex items-center gap-1.5 hover:brightness-90 transition-[filter] duration-150 cursor-pointer focus-visible:outline-[#FFFAF6]"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Download Original</span>
-                  <span className="sm:hidden">Download</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={closeLightbox}
-                aria-label="Close fullscreen viewer"
-                className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[#FFFAF6]/12 transition-colors duration-150 cursor-pointer focus-visible:outline-[#FFFAF6]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Uncropped Image Stage */}
-          <div
-            className={`flex-1 relative flex items-center justify-center p-4 sm:p-8 min-h-0 ${
-              reducedMotion
-                ? ''
-                : lightboxClosing
-                  ? 'pg-lightbox-stage-out'
-                  : 'pg-lightbox-stage-in'
-            }`}
-          >
-            {visibleMedia.length > 1 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setLightboxIndex((lightboxIndex - 1 + visibleMedia.length) % visibleMedia.length)
-                }
-                aria-label="Previous photograph"
-                className="absolute left-3 sm:left-6 z-10 w-11 h-11 rounded-full bg-[#195451]/75 border border-[#FFFAF6]/20 flex items-center justify-center hover:bg-[#195451] transition-colors duration-150 cursor-pointer focus-visible:outline-[#FFFAF6]"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-            )}
-
-            {currentLightboxItem.isPhotostrip && currentLightboxItem.stripFrames?.length ? (
-              <div className="h-full max-h-[82vh] aspect-[1/3]">
-                <PhotostripFrame
-                  frames={currentLightboxItem.stripFrames}
-                  caption={currentLightboxItem.stripCaption || eventName}
-                  alt={currentLightboxItem.filename}
-                  brandName={config.businessName}
-                  className="h-full w-auto mx-auto"
-                />
-              </div>
-            ) : (
-              <div className="relative flex items-center justify-center max-h-[82vh] max-w-full">
-                <SafeImage
-                  key={currentLightboxItem.id}
-                  src={currentLightboxItem.previewUrl}
-                  fallbackSrc={currentLightboxItem.fallbackPreviewUrl || currentLightboxItem.thumbUrl}
-                  alt={currentLightboxItem.filename}
-                  loading="eager"
-                  fetchPriority="high"
-                  className="max-h-[82vh] max-w-full object-contain select-none rounded-md"
-                />
-              </div>
-            )}
-
-            {visibleMedia.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setLightboxIndex((lightboxIndex + 1) % visibleMedia.length)}
-                aria-label="Next photograph"
-                className="absolute right-3 sm:right-6 z-10 w-11 h-11 rounded-full bg-[#195451]/75 border border-[#FFFAF6]/20 flex items-center justify-center hover:bg-[#195451] transition-colors duration-150 cursor-pointer focus-visible:outline-[#FFFAF6]"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            )}
-          </div>
-        </div>
+      {/* Fullscreen Lightbox & 4s Slideshow Viewer */}
+      {lightboxState !== null && filteredAndSortedMedia.length > 0 && (
+        <GalleryLightbox
+          items={filteredAndSortedMedia}
+          activeIndex={lightboxState.index}
+          originRect={lightboxState.originRect}
+          initialSlideshow={lightboxState.slideshow}
+          eventName={eventName}
+          businessName={config.businessName || 'Piclaya'}
+          theme={theme}
+          favoriteSet={favoriteSet}
+          allowIndividualDownload={allowIndividualDownload}
+          reducedMotion={reducedMotion}
+          onChangeIndex={(nextIdx) =>
+            setLightboxState((prev) => (prev ? { ...prev, index: nextIdx } : null))
+          }
+          onCloseComplete={handleLightboxCloseComplete}
+          onToggleFavorite={onToggleFavorite}
+          onDownloadSingle={onDownloadSingle}
+        />
       )}
 
-      {/* Guest QR Share Modal */}
-      {showQrModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Share gallery QR code"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#142D2B]/65 backdrop-blur-xs p-4"
-        >
-          <div className="max-w-sm w-full bg-[#F3ECDF] text-[#142D2B] border border-[#142D2B]/16 rounded-2xl p-6 space-y-5 shadow-xl text-center">
-            <div className="flex items-start justify-between gap-4 text-left">
-              <div>
-                <p className="text-[12px] font-medium text-[#195451]">Share Gallery</p>
-                <h2 className="font-editorial italic text-3xl text-[#142D2B] mt-0.5 leading-tight">
-                  {eventName}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowQrModal(false)}
-                aria-label="Close QR dialog"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[#3B5754] hover:text-[#142D2B] hover:bg-[#142D2B]/8 transition-colors duration-150 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {/* Real-URL QR Share Modal */}
+      <GalleryQrModal
+        open={showQrModal}
+        eventName={eventName}
+        theme={theme}
+        onClose={() => setShowQrModal(false)}
+        onCopyLink={onCopyLink}
+        onShareLink={onShareLink}
+      />
 
-            <div className="bg-[#FFFAF6] p-4 rounded-xl border border-[#142D2B]/12 inline-flex flex-col items-center gap-2 mx-auto">
-              {qrDataUrl ? (
-                <img
-                  src={qrDataUrl}
-                  alt={`QR code for ${eventName}`}
-                  className="w-44 h-44 object-contain"
-                />
-              ) : (
-                <div className="w-44 h-44 bg-[#E8DFCE] rounded-lg" />
-              )}
-              <span className="text-[11px] text-[#3B5754]">Scan with any phone camera</span>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-              {onCopyLink && (
-                <button
-                  type="button"
-                  onClick={onCopyLink}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-medium bg-[#195451] text-[#FFFAF6] hover:bg-[#13413E] transition-colors duration-150 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" /> Copy link
-                </button>
-              )}
-              {qrDataUrl && (
-                <a
-                  href={qrDataUrl}
-                  download={`${eventName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-qr.png`}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-medium border border-[#142D2B]/20 text-[#142D2B] hover:bg-[#142D2B]/6 transition-colors duration-150"
-                >
-                  <Download className="w-3.5 h-3.5" /> Save QR PNG
-                </a>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Optional Named Favorites / Print Inquiry Modal */}
-      {showFavoritesModal && onSubmitFavorites && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Submit favorites collection"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#142D2B]/65 backdrop-blur-xs p-4"
-        >
-          <div className="max-w-md w-full bg-[#F3ECDF] text-[#142D2B] border border-[#142D2B]/16 rounded-2xl p-6 space-y-5 shadow-xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="font-editorial italic text-3xl text-[#142D2B]">
-                  Your Favorites ({favoriteIds.length})
-                </h2>
-                <p className="text-xs text-[#3B5754] mt-1">
-                  Share your curated list with {config.businessName} for album design or extra fine-art prints.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowFavoritesModal(false)}
-                aria-label="Close favorites modal"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[#3B5754] hover:text-[#142D2B] hover:bg-[#142D2B]/8 transition-colors duration-150 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {favSubmittedSuccess ? (
-              <div className="py-4 space-y-4 text-center">
-                <p className="font-editorial italic text-3xl text-[#195451]">Shortlist received</p>
-                <p className="text-xs text-[#3B5754]">
-                  Your {favoriteIds.length} favorite photographs have been sent to {config.businessName}.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShowFavoritesModal(false)}
-                  className="px-6 py-2.5 rounded-full text-xs font-medium bg-[#195451] text-[#FFFAF6] hover:bg-[#13413E] transition-colors duration-150 cursor-pointer"
-                >
-                  Return to gallery
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleFavoriteSubmit} className="space-y-4">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#3B5754]">
-                    Collection name or your name {isPrintInquiry ? '(recommended for prints)' : '(optional)'}
-                  </span>
-                  <input
-                    type="text"
-                    required={isPrintInquiry}
-                    value={guestName}
-                    onChange={(e) => setGuestName(e.target.value)}
-                    placeholder="e.g., Isabella’s Album Picks"
-                    className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[#FFFAF6] border border-[#142D2B]/18 text-[#142D2B]"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#3B5754]">
-                    Email (optional — only for print quotes)
-                  </span>
-                  <input
-                    type="email"
-                    value={guestEmail}
-                    onChange={(e) => setGuestEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[#FFFAF6] border border-[#142D2B]/18 text-[#142D2B]"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#3B5754]">Print sizes or notes (optional)</span>
-                  <textarea
-                    rows={3}
-                    value={guestNote}
-                    onChange={(e) => setGuestNote(e.target.value)}
-                    placeholder="e.g., 5R matte prints or 10x10 linen album"
-                    className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[#FFFAF6] border border-[#142D2B]/18 text-[#142D2B]"
-                  />
-                </label>
-
-                <label className="inline-flex items-center gap-2 text-xs text-[#142D2B] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isPrintInquiry}
-                    onChange={(e) => setIsPrintInquiry(e.target.checked)}
-                    className="accent-[#195451]"
-                  />
-                  <span>Request additional print / album quote from {config.businessName || 'the studio'}</span>
-                </label>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowFavoritesModal(false)}
-                    className="px-4 py-2 rounded-full text-xs border border-[#142D2B]/20 text-[#142D2B] hover:bg-[#142D2B]/6 transition-colors duration-150 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submittingFav}
-                    style={{ backgroundColor: resolvedAccentColor, color: '#FFFAF6' }}
-                    className="px-5 py-2 rounded-full text-xs font-medium hover:brightness-90 disabled:opacity-50 transition-[filter,opacity] duration-150 cursor-pointer"
-                  >
-                    {submittingFav ? 'Sending…' : 'Send Favorites'}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
+      {/* Named Favorites / Shortlist Modal */}
+      {onSubmitFavorites && (
+        <GalleryFavoritesModal
+          open={showFavoritesModal}
+          favoriteCount={favoriteIds.length}
+          businessName={config.businessName || 'the studio'}
+          theme={theme}
+          onClose={() => setShowFavoritesModal(false)}
+          onSubmit={onSubmitFavorites}
+        />
       )}
     </div>
   );

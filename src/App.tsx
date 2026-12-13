@@ -18,6 +18,7 @@ import { CreateGalleryWizardPage } from './pages/CreateGalleryWizardPage';
 import { GalleryEditorPage } from './pages/GalleryEditorPage';
 import { PublicGalleryPage } from './pages/PublicGalleryPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
+import { BillingPage } from './pages/BillingPage';
 
 function LegacyAdminEditorRedirect() {
   const { galleryId } = useParams<{ galleryId: string }>();
@@ -56,6 +57,7 @@ export default function App() {
               <Route path="/collections" element={<CollectionsPage />} />
               <Route path="/analytics" element={<AnalyticsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/billing" element={<BillingPage />} />
               <Route path="/account" element={<AccountSettingsPage />} />
             </Route>
 

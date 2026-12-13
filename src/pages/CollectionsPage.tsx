@@ -55,7 +55,7 @@ export function CollectionsPage() {
       pushToast('No favorite filenames available to export.', 'info');
       return;
     }
-    exportCsv(rows, 'papergallery-favorites-export.csv');
+    exportCsv(rows, 'piclaya-favorites-export.csv');
   };
 
   return (

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowRight,
   Copy,
   HardDrive,
   Moon,
@@ -10,8 +11,9 @@ import {
   Sun,
   User,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { WorkspaceApiError, useApp } from '../context/AppContext';
 import type { AppSettings } from '../types/gallery';
+import { formatAccessEndDate } from '../../shared/planCatalog';
 
 export function SettingsPage() {
   const {
@@ -23,6 +25,7 @@ export function SettingsPage() {
     userProfile,
     plan,
     entitlements,
+    billing,
     uiTheme,
     toggleUiTheme,
     pushToast,
@@ -32,7 +35,7 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    document.title = 'Settings · PaperGallery';
+    document.title = 'Settings · Piclaya';
   }, []);
 
   useEffect(() => {
@@ -43,7 +46,16 @@ export function SettingsPage() {
     e.preventDefault();
     setSaving(true);
     try {
-      await updateSettings(form);
+      const payload: Partial<AppSettings> = billing?.canRemoveAttribution
+        ? form
+        : { ...form, hidePlatformAttribution: false };
+      await updateSettings(payload);
+    } catch (err) {
+      if (err instanceof WorkspaceApiError && err.code === 'FREELANCER_FEATURE_REQUIRED') {
+        pushToast(err.message, 'error');
+      } else {
+        pushToast(err instanceof Error ? err.message : 'Unable to save settings.', 'error');
+      }
     } finally {
       setSaving(false);
     }
@@ -175,6 +187,35 @@ export function SettingsPage() {
                 className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#1A1918] border border-[#191919]/12 dark:border-white/12"
               />
             </label>
+
+            <div className="sm:col-span-2 pt-2 space-y-2">
+              <label className="inline-flex items-center gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.hidePlatformAttribution)}
+                  disabled={!billing?.canRemoveAttribution}
+                  onChange={(e) =>
+                    setForm({ ...form, hidePlatformAttribution: e.target.checked })
+                  }
+                  className="accent-[#195451]"
+                />
+                <span>Remove &ldquo;Powered by Piclaya&rdquo; attribution on client galleries</span>
+              </label>
+              {!billing?.canRemoveAttribution && (
+                <div className="p-3 border border-[#195451]/25 bg-[#FAF6EE] dark:bg-[#1A1918] text-xs text-[#142D2B] dark:text-[#F5F3EF] flex flex-wrap items-center justify-between gap-3">
+                  <span>
+                    Available on <strong>Freelancer (Pay ₱299 for one month)</strong> or per gallery
+                    with a <strong>₱149 Event Pass</strong>.
+                  </span>
+                  <Link
+                    to="/billing?package=freelancer&period=monthly&returnTo=%2Fsettings"
+                    className="inline-flex items-center gap-1 font-medium text-[#B84634] underline underline-offset-4"
+                  >
+                    Upgrade to Freelancer <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              )}
+            </div>
           </div>
         </section>
 
@@ -448,45 +489,51 @@ export function SettingsPage() {
           )}
         </div>
 
-        {/* Plan & Entitlements Card (No paywalls during Early Access) */}
+        {/* Plan & Entitlements Card */}
         <div className="border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-6 space-y-4 flex flex-col justify-between">
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#B98094]" />
+                <Sparkles className="w-4 h-4 text-[#195451] dark:text-[#9FD1CD]" />
                 <h2 className="font-editorial text-2xl font-medium">
-                  {plan?.name || 'Early Access'}
+                  {billing?.effectivePlanName || plan?.name || 'Free'}
                 </h2>
               </div>
-              <span className="text-[11px] uppercase tracking-[0.16em] px-2.5 py-1 border border-[#B98094]/40 text-[#9E5E73] dark:text-[#F3D5DE]">
-                Free during Early Access
+              <span className="text-[11px] uppercase tracking-[0.14em] px-2.5 py-1 border border-[#195451]/35 text-[#195451] dark:text-[#9FD1CD]">
+                {billing?.paidThroughAt
+                  ? `Active through ${formatAccessEndDate(billing.paidThroughAt)}`
+                  : billing?.isGrandfatheredEarlyAccess
+                    ? 'Early Access'
+                    : 'No card required'}
               </span>
             </div>
 
             <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-              {plan?.description ||
-                'All PaperGallery features are unlocked at no cost during early access.'}
+              {billing?.activeGalleriesLimit !== null && billing?.activeGalleriesLimit !== undefined
+                ? `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit} active galleries used. Drafts and archived galleries do not count.`
+                : plan?.description ||
+                  'Your grandfathered Early Access workspace stays active with unlimited galleries.'}
             </p>
 
             <dl className="grid grid-cols-2 gap-2 text-xs pt-1">
               <div className="py-1.5 border-b border-[#191919]/8 dark:border-white/8">
-                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">Galleries</dt>
-                <dd className="font-medium mt-0.5">
-                  {entitlements?.maxGalleries === null ? 'Unlimited' : entitlements?.maxGalleries ?? 'Unlimited'}
+                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">Active gallery limit</dt>
+                <dd className="font-medium mt-0.5 tabular-nums">
+                  {billing?.activeGalleriesLimit === null
+                    ? 'Unlimited'
+                    : billing?.activeGalleriesLimit ?? entitlements?.maxGalleries ?? 3}
                 </dd>
               </div>
               <div className="py-1.5 border-b border-[#191919]/8 dark:border-white/8">
-                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">Photos per gallery</dt>
+                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">Renewal mode</dt>
                 <dd className="font-medium mt-0.5">
-                  {entitlements?.maxPhotosPerGallery === null
-                    ? 'Unlimited'
-                    : entitlements?.maxPhotosPerGallery ?? 'Unlimited'}
+                  {billing?.paidThroughAt ? 'Prepaid · Manual renewal' : 'Free · No card'}
                 </dd>
               </div>
               <div className="py-1.5">
-                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">Custom branding &amp; QR</dt>
+                <dt className="text-[#6E6A67] dark:text-[#A9A4A0]">White-label branding</dt>
                 <dd className="font-medium mt-0.5">
-                  {entitlements?.customBranding !== false ? 'Included' : 'Standard'}
+                  {billing?.canRemoveAttribution ? 'Included' : 'Freelancer / Event Pass'}
                 </dd>
               </div>
               <div className="py-1.5">
@@ -496,6 +543,18 @@ export function SettingsPage() {
                 </dd>
               </div>
             </dl>
+          </div>
+
+          <div className="pt-3 border-t border-[#191919]/8 dark:border-white/8 flex items-center justify-between gap-3">
+            <span className="text-[11px] text-[#6E6A67] dark:text-[#A9A4A0]">
+              Prepaid PHP upgrades via PayMongo
+            </span>
+            <Link
+              to="/billing"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#195451] text-[#FFFAF6] hover:bg-[#144340] transition-colors whitespace-nowrap"
+            >
+              Manage Billing <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
         </div>
       </section>

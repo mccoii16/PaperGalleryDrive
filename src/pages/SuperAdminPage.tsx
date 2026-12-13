@@ -51,7 +51,7 @@ export function SuperAdminPage() {
   const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
-    document.title = 'Super Admin Console · PaperGallery';
+    document.title = 'Super Admin Console · Piclaya';
   }, []);
 
   useEffect(() => {
@@ -259,7 +259,7 @@ export function SuperAdminPage() {
             <div className="flex items-center gap-2 min-w-0">
               <Shield className="w-4 h-4 text-[#7A3E48] shrink-0" />
               <span className="font-editorial text-xl tracking-tight truncate">
-                PaperGallery · Super Admin
+                Piclaya · Super Admin
               </span>
             </div>
           </div>

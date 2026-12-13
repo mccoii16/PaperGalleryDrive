@@ -5,14 +5,20 @@ import type {
   AccountStatus,
   AppSettings,
   BillingInterval,
+  BillingOrder,
+  BillingPayment,
+  CheckoutBillingPeriod,
   DailyAnalyticsPoint,
   DriveFolderAuthorization,
+  EventPassGrant,
   FavoriteSubmission,
   GalleryCollection,
   GalleryDesignConfig,
   GalleryMediaItem,
   GalleryMembership,
   GalleryRecord,
+  PaidPackageId,
+  PayMongoMode,
   PendingEmailAssignment,
   PlanDefinition,
   PlanEntitlements,
@@ -24,6 +30,7 @@ import type {
   SuperAdminUserSummary,
   UserProfile,
   UserRole,
+  WorkspaceBillingSummary,
 } from '../src/types/gallery.js';
 import {
   addDaysIso,
@@ -31,6 +38,12 @@ import {
   isGalleryExpired,
   normalizePublicBaseUrl,
 } from '../src/utils/galleryUtils.js';
+import {
+  calculatePrepaidAccessEndDate,
+  resolvePrepaidOffer,
+  ROLLOUT_POLICY,
+  SERVER_PLAN_CATALOG,
+} from '../shared/planCatalog.js';
 import {
   hashGalleryPassword,
   normalizeEmail,
@@ -52,6 +65,9 @@ export const DEMO_PHOTO_ASSETS = {
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'martiligando@gmail.com';
 export const LEGACY_SUPER_ADMIN_OWNER_ID = 'super-admin-owner';
 export const EARLY_ACCESS_PLAN_ID = 'early_access';
+export const FREE_PLAN_ID = 'free';
+export const FREELANCER_PLAN_ID = 'freelancer';
+export const STUDIO_PLAN_ID = 'studio';
 
 export function isAdminEmail(email: string): boolean {
   const normalized = normalizeEmail(email);
@@ -92,6 +108,10 @@ export interface ServerStoreState {
   analytics: DailyAnalyticsPoint[];
   analyticsByGallery: Record<string, DailyAnalyticsPoint[]>;
   users: UserProfile[];
+  // Prepaid PayMongo billing orders, confirmed payments, and gallery-bound Event Passes
+  billingOrders: BillingOrder[];
+  billingPayments: BillingPayment[];
+  eventPasses: EventPassGrant[];
   // Preserved non-destructively for migration auditing; no longer used for onboarding
   memberships: GalleryMembership[];
   invitations: LegacyGalleryInvitationRecord[];
@@ -109,10 +129,10 @@ function resolveDefaultPublicBaseUrl(): string {
 
 export function makeDefaultPlatformSettings(): PlatformSettings {
   return {
-    appName: 'PaperGallery',
-    brandingTagline: 'Editorial photography galleries powered directly by your Google Drive.',
+    appName: 'Piclaya',
+    brandingTagline: 'Turn Google Drive folders into professional photo galleries.',
     earlyAccessEnabled: true,
-    earlyAccessBannerText: 'Free access to all features during early access.',
+    earlyAccessBannerText: 'All available features are free during early access. No payment is required today.',
     registrationOpen: true,
     defaultExpirationDays: 90,
     maxZipFiles: 50,
@@ -127,19 +147,19 @@ export function makeDefaultPlans(): PlanDefinition[] {
   const allLayouts: PlanEntitlements['allowedLayouts'] = ['editorial', 'mosaic', 'classic', 'photostrip'];
   return [
     {
-      id: EARLY_ACCESS_PLAN_ID,
-      name: 'Early Access',
-      description: 'Full access to all photography gallery features during early access at no cost.',
+      id: FREE_PLAN_ID,
+      name: SERVER_PLAN_CATALOG.free.name,
+      description: SERVER_PLAN_CATALOG.free.shortTagline,
       active: true,
       isDefault: true,
       priceMonthlyUsd: 0,
       priceAnnualUsd: 0,
-      entitlementVersion: 1,
+      entitlementVersion: 2,
       entitlements: {
-        maxGalleries: null,
+        maxGalleries: SERVER_PLAN_CATALOG.free.activeGalleryLimit,
         maxPhotosPerGallery: null,
         allowedLayouts: [...allLayouts],
-        customBranding: true,
+        customBranding: false,
         removePlatformAttribution: false,
         advancedAnalytics: true,
         customDomain: false,
@@ -150,40 +170,17 @@ export function makeDefaultPlans(): PlanDefinition[] {
       updatedAt: now,
     },
     {
-      id: 'free',
-      name: 'Starter (Future)',
-      description: 'Planned entry tier for emerging photographers after early access.',
-      active: false,
+      id: FREELANCER_PLAN_ID,
+      name: SERVER_PLAN_CATALOG.freelancer.name,
+      description: SERVER_PLAN_CATALOG.freelancer.shortTagline,
+      active: true,
       isDefault: false,
-      priceMonthlyUsd: 0,
-      priceAnnualUsd: 0,
-      entitlementVersion: 1,
+      priceMonthlyUsd: SERVER_PLAN_CATALOG.freelancer.monthlyPricePhp || 299,
+      priceAnnualUsd: SERVER_PLAN_CATALOG.freelancer.annualPricePhp || 2990,
+      entitlementVersion: 2,
       entitlements: {
-        maxGalleries: 5,
-        maxPhotosPerGallery: 300,
-        allowedLayouts: ['editorial', 'classic'],
-        customBranding: false,
-        removePlatformAttribution: false,
-        advancedAnalytics: false,
-        customDomain: false,
-        videoSupport: false,
-        galleryExpirationControl: true,
-        bulkDownloads: true,
-      },
-      updatedAt: now,
-    },
-    {
-      id: 'pro',
-      name: 'Pro (Future)',
-      description: 'Planned studio tier with custom branding, all layouts, and attribution removal.',
-      active: false,
-      isDefault: false,
-      priceMonthlyUsd: 19,
-      priceAnnualUsd: 180,
-      entitlementVersion: 1,
-      entitlements: {
-        maxGalleries: 100,
-        maxPhotosPerGallery: 2500,
+        maxGalleries: SERVER_PLAN_CATALOG.freelancer.activeGalleryLimit,
+        maxPhotosPerGallery: null,
         allowedLayouts: [...allLayouts],
         customBranding: true,
         removePlatformAttribution: true,
@@ -196,16 +193,16 @@ export function makeDefaultPlans(): PlanDefinition[] {
       updatedAt: now,
     },
     {
-      id: 'studio',
-      name: 'Studio (Future)',
-      description: 'Planned unlimited tier for high-volume wedding, event, and photobooth studios.',
-      active: false,
+      id: STUDIO_PLAN_ID,
+      name: SERVER_PLAN_CATALOG.studio.name,
+      description: SERVER_PLAN_CATALOG.studio.shortTagline,
+      active: false, // Planned team features not yet open for self-serve checkout
       isDefault: false,
-      priceMonthlyUsd: 39,
-      priceAnnualUsd: 360,
-      entitlementVersion: 1,
+      priceMonthlyUsd: SERVER_PLAN_CATALOG.studio.monthlyPricePhp || 699,
+      priceAnnualUsd: SERVER_PLAN_CATALOG.studio.annualPricePhp || 6990,
+      entitlementVersion: 2,
       entitlements: {
-        maxGalleries: null,
+        maxGalleries: SERVER_PLAN_CATALOG.studio.activeGalleryLimit,
         maxPhotosPerGallery: null,
         allowedLayouts: [...allLayouts],
         customBranding: true,
@@ -218,13 +215,37 @@ export function makeDefaultPlans(): PlanDefinition[] {
       },
       updatedAt: now,
     },
+    {
+      id: EARLY_ACCESS_PLAN_ID,
+      name: 'Early Access',
+      description:
+        'Grandfathered plan preserving existing early-access workspaces and published client links.',
+      active: true,
+      isDefault: false,
+      priceMonthlyUsd: 0,
+      priceAnnualUsd: 0,
+      entitlementVersion: 1,
+      entitlements: {
+        maxGalleries: null,
+        maxPhotosPerGallery: null,
+        allowedLayouts: [...allLayouts],
+        customBranding: true,
+        removePlatformAttribution: true,
+        advancedAnalytics: true,
+        customDomain: false,
+        videoSupport: true,
+        galleryExpirationControl: true,
+        bulkDownloads: true,
+      },
+      updatedAt: now,
+    },
   ];
 }
 
 function makeLegacyOwnerSettings(): AppSettings {
   return {
     businessName: 'Paper Dreams Cebu',
-    logoText: 'PaperGallery',
+    logoText: 'Piclaya',
     logoUrl: '',
     contactEmail: 'hello@paperdreamscebu.com',
     websiteUrl: 'https://paperdreamscebu.com',
@@ -1094,6 +1115,9 @@ function createInitialStore(): ServerStoreState {
       'gal-cebu-wedding': demoAnalytics.map((p) => ({ ...p, galleryId: 'gal-cebu-wedding' })),
     },
     users: [],
+    billingOrders: [],
+    billingPayments: [],
+    eventPasses: [],
     memberships: [],
     invitations: [],
     pendingEmailAssignments: [],
@@ -1180,14 +1204,31 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
     ),
   };
 
-  // Merge plans, preserving Super Admin edits while ensuring early_access exists
-  const plans: PlanDefinition[] =
-    Array.isArray(parsed.plans) && parsed.plans.length > 0
-      ? parsed.plans
-      : fallback.plans;
-  if (!plans.some((p) => p.id === EARLY_ACCESS_PLAN_ID)) {
-    plans.unshift(fallback.plans[0]);
+  // Merge plans against the authoritative server-owned plan catalog while keeping grandfathered early_access
+  const defaultPlans = makeDefaultPlans();
+  const parsedPlans = Array.isArray(parsed.plans) ? parsed.plans : [];
+  const planMap = new Map<string, PlanDefinition>();
+  for (const dp of defaultPlans) {
+    planMap.set(dp.id, structuredClone(dp));
   }
+  for (const pp of parsedPlans) {
+    if (!pp?.id) continue;
+    if (pp.id === FREE_PLAN_ID || pp.id === FREELANCER_PLAN_ID || pp.id === STUDIO_PLAN_ID) {
+      // Keep canonical catalog limits/pricing for core packages
+      continue;
+    }
+    if (pp.id === EARLY_ACCESS_PLAN_ID) {
+      planMap.set(EARLY_ACCESS_PLAN_ID, {
+        ...planMap.get(EARLY_ACCESS_PLAN_ID)!,
+        ...pp,
+        isDefault: false,
+        active: true,
+      });
+      continue;
+    }
+    planMap.set(pp.id, pp);
+  }
+  const plans: PlanDefinition[] = Array.from(planMap.values());
 
   // Migrate legacy user records idempotently (admin -> super_admin, client -> user, disabled -> suspended)
   const hydratedUsers: UserProfile[] = (Array.isArray(parsed.users) ? parsed.users : []).map((raw) => {
@@ -1295,6 +1336,9 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
     analytics,
     analyticsByGallery,
     users: hydratedUsers,
+    billingOrders: Array.isArray(parsed.billingOrders) ? parsed.billingOrders : [],
+    billingPayments: Array.isArray(parsed.billingPayments) ? parsed.billingPayments : [],
+    eventPasses: Array.isArray(parsed.eventPasses) ? parsed.eventPasses : [],
     // Non-destructively preserved legacy records
     memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
     invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
@@ -1336,6 +1380,9 @@ export class GalleryServerStore {
         analytics: [],
         analyticsByGallery: {},
         users: [],
+        billingOrders: [],
+        billingPayments: [],
+        eventPasses: [],
         memberships: [],
         invitations: [],
         pendingEmailAssignments: [],
@@ -1541,20 +1588,21 @@ export class GalleryServerStore {
 
   getPublicSiteInfo(): PublicSiteInfo {
     const p = this.state.platformSettings;
+    const brandName = !p.appName || p.appName === 'PaperGallery' ? 'Piclaya' : p.appName;
     return {
-      appName: p.appName || 'PaperGallery',
+      appName: brandName,
       brandingTagline: p.brandingTagline,
       earlyAccessEnabled: p.earlyAccessEnabled,
       earlyAccessBannerText: p.earlyAccessBannerText,
       registrationOpen: p.registrationOpen,
       supportEmail: p.supportEmail,
-      businessName: p.appName || 'PaperGallery',
-      logoText: p.appName || 'PaperGallery',
+      businessName: brandName,
+      logoText: brandName,
       contactEmail: p.supportEmail,
       websiteUrl: p.publicBaseUrl,
       facebookUrl: '',
       messengerUrl: '',
-      footerMessage: `${p.appName || 'PaperGallery'} — Editorial photography galleries powered by Google Drive.`,
+      footerMessage: `${brandName} — Turn Google Drive folders into professional photo galleries.`,
     };
   }
 
@@ -1569,18 +1617,650 @@ export class GalleryServerStore {
   getPlanById(planId: string): PlanDefinition {
     return (
       this.state.plans.find((p) => p.id === planId) ||
-      this.state.plans.find((p) => p.id === EARLY_ACCESS_PLAN_ID) ||
+      this.state.plans.find((p) => p.id === FREE_PLAN_ID) ||
       this.state.plans[0] ||
       makeDefaultPlans()[0]
     );
   }
 
-  getUserPlanAndEntitlements(user: UserProfile): { plan: PlanDefinition; entitlements: PlanEntitlements } {
-    const plan = this.getPlanById(user.planId || EARLY_ACCESS_PLAN_ID);
-    // During Early Access (active plan = early_access), all implemented features are enabled freely
+  /**
+   * Lazily and consistently reconciles expired prepaid plans and expired gallery-bound Event Passes.
+   * - Expired Freelancer/Studio plan returns the workspace to Free while preserving all galleries,
+   *   photos, and client selections.
+   * - Expired Event Pass automatically archives ONLY its assigned gallery while retaining its
+   *   settings, selections, and order records.
+   */
+  reconcileWorkspaceExpirations(uid: string, nowIso: string = new Date().toISOString()): boolean {
+    const nowMs = Date.parse(nowIso);
+    if (Number.isNaN(nowMs)) return false;
+
+    let mutated = false;
+    const user = this.getUserByUid(uid);
+    if (
+      user &&
+      (user.planId === FREELANCER_PLAN_ID || user.planId === STUDIO_PLAN_ID) &&
+      user.subscriptionEndDate
+    ) {
+      const endMs = Date.parse(user.subscriptionEndDate);
+      if (Number.isFinite(endMs) && endMs <= nowMs) {
+        user.planId = FREE_PLAN_ID;
+        user.subscriptionStatus = 'active';
+        user.billingInterval = 'none';
+        user.subscriptionEndDate = null;
+        user.entitlementVersion = (user.entitlementVersion || 1) + 1;
+        user.updatedAt = nowIso;
+        mutated = true;
+      }
+    }
+
+    for (const pass of this.state.eventPasses) {
+      if (pass.ownerId !== uid || pass.status !== 'active') continue;
+      const expMs = Date.parse(pass.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= nowMs) {
+        pass.status = 'expired';
+        mutated = true;
+        const gal = this.findGalleryById(pass.galleryId);
+        if (gal && gal.ownerId === uid && gal.status !== 'archived') {
+          gal.status = 'archived';
+          gal.updatedAt = nowIso;
+          pass.archivedAtExpiry = true;
+        }
+      }
+    }
+
+    if (mutated) {
+      this.persistState();
+    }
+    return mutated;
+  }
+
+  getActiveEventPassForGallery(
+    ownerUid: string,
+    galleryId: string,
+    nowIso: string = new Date().toISOString(),
+  ): EventPassGrant | null {
+    const nowMs = Date.parse(nowIso);
+    const pass = this.state.eventPasses.find(
+      (p) =>
+        p.ownerId === ownerUid &&
+        p.galleryId === galleryId &&
+        p.status === 'active' &&
+        Date.parse(p.expiresAt) > nowMs,
+    );
+    return pass ? { ...pass } : null;
+  }
+
+  hasFreelancerToolsForGallery(
+    owner: UserProfile,
+    galleryId: string | null,
+    nowIso: string = new Date().toISOString(),
+  ): boolean {
+    this.reconcileWorkspaceExpirations(owner.uid, nowIso);
+    const { entitlements } = this.getUserPlanAndEntitlements(owner, nowIso);
+    if (entitlements.customBranding && entitlements.removePlatformAttribution) {
+      return true;
+    }
+    if (galleryId) {
+      return Boolean(this.getActiveEventPassForGallery(owner.uid, galleryId, nowIso));
+    }
+    return false;
+  }
+
+  getUserPlanAndEntitlements(
+    user: UserProfile,
+    nowIso: string = new Date().toISOString(),
+  ): { plan: PlanDefinition; entitlements: PlanEntitlements } {
+    this.reconcileWorkspaceExpirations(user.uid, nowIso);
+    const freshUser = this.getUserByUid(user.uid) || user;
+    const plan = this.getPlanById(freshUser.planId || FREE_PLAN_ID);
     return {
       plan: structuredClone(plan),
       entitlements: structuredClone(plan.entitlements),
+    };
+  }
+
+  /**
+   * Computes active published gallery usage.
+   * Drafts, archived galleries, and expired galleries NEVER count toward the active limit.
+   * Galleries covered by an active Event Pass occupy their own dedicated pass slot.
+   */
+  getActiveGalleryUsage(
+    ownerUid: string,
+    nowIso: string = new Date().toISOString(),
+  ): {
+    effectivePlan: PlanDefinition;
+    entitlements: PlanEntitlements;
+    totalPublishedCount: number;
+    basePublishedCount: number;
+    eventPassPublishedCount: number;
+    activeEventPasses: EventPassGrant[];
+    baseLimit: number | null;
+    isOverBaseLimit: boolean;
+  } {
+    this.reconcileWorkspaceExpirations(ownerUid, nowIso);
+    const nowMs = Date.parse(nowIso);
+    const user = this.getUserByUid(ownerUid);
+    const effectivePlan = this.getPlanById(user?.planId || FREE_PLAN_ID);
+    const entitlements = structuredClone(effectivePlan.entitlements);
+
+    const activeEventPasses = this.state.eventPasses
+      .filter((p) => p.ownerId === ownerUid && p.status === 'active' && Date.parse(p.expiresAt) > nowMs)
+      .map((p) => ({ ...p }));
+    const activePassGalleryIds = new Set(activeEventPasses.map((p) => p.galleryId));
+
+    const publishedGalleries = this.state.galleries.filter((g) => {
+      if (g.ownerId !== ownerUid) return false;
+      if (g.status !== 'published') return false;
+      const expMs = Date.parse(g.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+      return true;
+    });
+
+    let basePublishedCount = 0;
+    let eventPassPublishedCount = 0;
+    for (const g of publishedGalleries) {
+      if (activePassGalleryIds.has(g.id)) {
+        eventPassPublishedCount += 1;
+      } else {
+        basePublishedCount += 1;
+      }
+    }
+
+    const baseLimit = entitlements.maxGalleries;
+    return {
+      effectivePlan: structuredClone(effectivePlan),
+      entitlements,
+      totalPublishedCount: publishedGalleries.length,
+      basePublishedCount,
+      eventPassPublishedCount,
+      activeEventPasses,
+      baseLimit,
+      isOverBaseLimit: baseLimit !== null && basePublishedCount > baseLimit,
+    };
+  }
+
+  checkCanPublishGallery(
+    ownerUid: string,
+    targetGalleryId: string | null,
+    nowIso: string = new Date().toISOString(),
+  ):
+    | { allowed: true }
+    | {
+        allowed: false;
+        status: 403;
+        code: 'ACTIVE_GALLERY_LIMIT_REACHED';
+        error: string;
+        activeCount: number;
+        limit: number;
+        planId: string;
+        galleryId?: string;
+      } {
+    const usage = this.getActiveGalleryUsage(ownerUid, nowIso);
+    const existing = targetGalleryId ? this.findGalleryById(targetGalleryId) : undefined;
+
+    // Re-publishing updates to an already active gallery does not consume an additional slot
+    if (
+      existing &&
+      existing.ownerId === ownerUid &&
+      existing.status === 'published' &&
+      Date.parse(existing.expiresAt) > Date.parse(nowIso)
+    ) {
+      return { allowed: true };
+    }
+
+    // An active Event Pass bound specifically to this gallery unlocks THIS gallery only
+    if (targetGalleryId && this.getActiveEventPassForGallery(ownerUid, targetGalleryId, nowIso)) {
+      return { allowed: true };
+    }
+
+    if (usage.baseLimit !== null && usage.basePublishedCount >= usage.baseLimit) {
+      const isFree = usage.effectivePlan.id === FREE_PLAN_ID;
+      return {
+        allowed: false,
+        status: 403,
+        code: 'ACTIVE_GALLERY_LIMIT_REACHED',
+        error: isFree
+          ? 'You’re using all 3 Free galleries.'
+          : `You’re using all ${usage.baseLimit} active galleries on ${usage.effectivePlan.name}.`,
+        activeCount: usage.basePublishedCount,
+        limit: usage.baseLimit,
+        planId: usage.effectivePlan.id,
+        ...(targetGalleryId ? { galleryId: targetGalleryId } : {}),
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  getWorkspaceBillingSummary(
+    uid: string,
+    paymongoMeta: { mode: PayMongoMode; configured: boolean; paymentMethods: string[] },
+    nowIso: string = new Date().toISOString(),
+  ): WorkspaceBillingSummary {
+    const usage = this.getActiveGalleryUsage(uid, nowIso);
+    const user = this.getUserByUid(uid);
+    const orders = this.state.billingOrders
+      .filter((o) => o.ownerId === uid)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .map((o) => ({ ...o }));
+    const payments = this.state.billingPayments
+      .filter((p) => p.ownerId === uid)
+      .sort((a, b) => Date.parse(b.paidAt) - Date.parse(a.paidAt))
+      .map((p) => ({ ...p }));
+    const expiredEventPasses = this.state.eventPasses
+      .filter((p) => p.ownerId === uid && p.status === 'expired')
+      .sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt))
+      .map((p) => ({ ...p }));
+
+    const lastPlanPayment = payments.find(
+      (p) => p.packageId === FREELANCER_PLAN_ID || p.packageId === STUDIO_PLAN_ID,
+    );
+    const isNowFreeAfterPaid =
+      usage.effectivePlan.id === FREE_PLAN_ID &&
+      Boolean(lastPlanPayment && Date.parse(lastPlanPayment.accessEndAt) <= Date.parse(nowIso));
+
+    const userGalleries = this.state.galleries.filter((g) => g.ownerId === uid);
+    const draftGalleriesCount = userGalleries.filter((g) => g.status === 'draft').length;
+    const archivedGalleriesCount = userGalleries.filter((g) => g.status === 'archived').length;
+    const canRemoveAttribution =
+      usage.effectivePlan.id === FREELANCER_PLAN_ID ||
+      usage.effectivePlan.id === STUDIO_PLAN_ID ||
+      usage.effectivePlan.id === EARLY_ACCESS_PLAN_ID;
+
+    return {
+      effectivePlanId: usage.effectivePlan.id,
+      effectivePlanName: usage.effectivePlan.name,
+      isGrandfatheredEarlyAccess: usage.effectivePlan.id === EARLY_ACCESS_PLAN_ID,
+      canRemoveAttribution,
+      activeGalleriesCount: usage.totalPublishedCount,
+      baseActiveGalleriesCount: usage.basePublishedCount,
+      draftGalleriesCount,
+      archivedGalleriesCount,
+      activeGalleriesLimit: usage.baseLimit,
+      activeEventPassesCount: usage.activeEventPasses.length,
+      isOverFreeLimitAfterExpiry: usage.effectivePlan.id === FREE_PLAN_ID && usage.isOverBaseLimit,
+      paidThroughAt: user?.subscriptionEndDate || null,
+      lastExpiredPlanId: isNowFreeAfterPaid && lastPlanPayment ? lastPlanPayment.packageId : null,
+      lastExpiredAt: isNowFreeAfterPaid && lastPlanPayment ? lastPlanPayment.accessEndAt : null,
+      billingMode: paymongoMeta.mode,
+      paymongoConfigured: paymongoMeta.configured,
+      paymentMethods: [...paymongoMeta.paymentMethods],
+      activeEventPasses: usage.activeEventPasses,
+      expiredEventPasses,
+      orders,
+      payments,
+      rolloutPolicy: { ...ROLLOUT_POLICY },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Prepaid Billing Orders, Atomic Webhook Confirmation & Event Passes
+  // ---------------------------------------------------------------------------
+
+  createPendingBillingOrder(input: {
+    owner: UserProfile;
+    packageId: PaidPackageId;
+    billingPeriod: CheckoutBillingPeriod;
+    galleryId?: string | null;
+    mode: PayMongoMode;
+    nowIso?: string;
+  }):
+    | { ok: true; order: BillingOrder; accessEndDatePreview: string; durationLabel: string; shortDescription: string }
+    | { ok: false; status: number; error: string } {
+    const nowIso = input.nowIso || new Date().toISOString();
+    const offer = resolvePrepaidOffer(input.packageId, input.billingPeriod);
+    if (!offer) {
+      return { ok: false, status: 400, error: 'Unsupported package or billing period.' };
+    }
+    if (!offer.checkoutEnabled) {
+      const catEntry = SERVER_PLAN_CATALOG[input.packageId];
+      return {
+        ok: false,
+        status: 400,
+        error:
+          catEntry?.checkoutDisabledReason ||
+          'Checkout is not enabled for this package yet because its paid features are still planned.',
+      };
+    }
+
+    let boundGalleryId: string | null = null;
+    let boundGalleryName: string | null = null;
+    if (input.packageId === 'event-pass') {
+      const targetId = typeof input.galleryId === 'string' ? input.galleryId.trim() : '';
+      if (!targetId) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'An Event Pass must be attached to one of your galleries.',
+        };
+      }
+      const gal = this.findGalleryById(targetId);
+      if (!gal) {
+        return { ok: false, status: 404, error: 'Selected gallery not found.' };
+      }
+      if (gal.ownerId !== input.owner.uid) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'You can only purchase an Event Pass for a gallery in your own workspace.',
+        };
+      }
+      boundGalleryId = gal.id;
+      boundGalleryName = gal.eventName;
+    }
+
+    // Preview the access end date (early renewal extends existing paid-through date)
+    this.reconcileWorkspaceExpirations(input.owner.uid, nowIso);
+    const freshOwner = this.getUserByUid(input.owner.uid) || input.owner;
+    let previewBase = nowIso;
+    if (
+      input.packageId !== 'event-pass' &&
+      freshOwner.planId === input.packageId &&
+      freshOwner.subscriptionEndDate &&
+      Date.parse(freshOwner.subscriptionEndDate) > Date.parse(nowIso)
+    ) {
+      previewBase = freshOwner.subscriptionEndDate;
+    } else if (input.packageId === 'event-pass' && boundGalleryId) {
+      const existingPass = this.getActiveEventPassForGallery(input.owner.uid, boundGalleryId, nowIso);
+      if (existingPass && Date.parse(existingPass.expiresAt) > Date.parse(nowIso)) {
+        previewBase = existingPass.expiresAt;
+      }
+    }
+    const accessEndDatePreview = calculatePrepaidAccessEndDate(previewBase, offer.billingPeriod);
+
+    const order: BillingOrder = {
+      id: `ord_${crypto.randomBytes(8).toString('hex')}`,
+      ownerId: input.owner.uid,
+      packageId: offer.packageId,
+      billingPeriod: offer.billingPeriod,
+      galleryId: boundGalleryId,
+      galleryName: boundGalleryName,
+      amountPhp: offer.amountPhp,
+      amountCentavos: offer.amountCentavos,
+      currency: 'PHP',
+      mode: input.mode,
+      status: 'pending',
+      checkoutSessionId: null,
+      checkoutUrl: null,
+      paymentId: null,
+      paymentMethod: null,
+      grantedAccessStartAt: null,
+      grantedAccessEndAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      paidAt: null,
+    };
+
+    this.state.billingOrders.unshift(order);
+    this.persistState();
+    return {
+      ok: true,
+      order: { ...order },
+      accessEndDatePreview,
+      durationLabel: offer.durationLabel,
+      shortDescription: offer.shortDescription,
+    };
+  }
+
+  attachCheckoutSessionToOrder(
+    orderId: string,
+    checkoutSessionId: string,
+    checkoutUrl: string,
+  ): BillingOrder | null {
+    const order = this.state.billingOrders.find((o) => o.id === orderId);
+    if (!order) return null;
+    order.checkoutSessionId = checkoutSessionId;
+    order.checkoutUrl = checkoutUrl;
+    order.updatedAt = new Date().toISOString();
+    this.persistState();
+    return { ...order };
+  }
+
+  getBillingOrderById(orderId: string): BillingOrder | undefined {
+    const found = this.state.billingOrders.find((o) => o.id === orderId);
+    return found ? { ...found } : undefined;
+  }
+
+  markBillingOrderStatus(
+    orderId: string,
+    status: 'canceled' | 'failed' | 'expired',
+    nowIso: string = new Date().toISOString(),
+  ): BillingOrder | null {
+    const order = this.state.billingOrders.find((o) => o.id === orderId);
+    if (!order) return null;
+    // Never downgrade an already paid order
+    if (order.status === 'paid') return { ...order };
+    order.status = status;
+    order.updatedAt = nowIso;
+    this.persistState();
+    return { ...order };
+  }
+
+  /**
+   * Atomically verifies and confirms a PayMongo payment against a stored order, records the
+   * payment, and grants or extends the paid entitlement (or gallery-bound Event Pass).
+   * Strictly idempotent on both orderId and paymongoPaymentId / paymongoEventId.
+   */
+  confirmOrderPaymentAtomically(input: {
+    orderId?: string | null;
+    checkoutSessionId?: string | null;
+    paymongoPaymentId: string;
+    paymongoEventId?: string | null;
+    amountCentavos: number;
+    currency: string;
+    livemode: boolean;
+    paymentMethod?: string | null;
+    paidAt?: string | null;
+    nowIso?: string;
+  }):
+    | {
+        ok: true;
+        idempotentDuplicate: boolean;
+        order: BillingOrder;
+        payment: BillingPayment;
+        eventPass?: EventPassGrant;
+      }
+    | { ok: false; status: number; error: string } {
+    const nowIso = input.nowIso || new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
+
+    // 1. Check global payment/event idempotency first
+    const existingPaymentByProviderId = this.state.billingPayments.find(
+      (p) =>
+        p.paymongoPaymentId === input.paymongoPaymentId ||
+        (input.paymongoEventId && p.paymongoEventId === input.paymongoEventId),
+    );
+    if (existingPaymentByProviderId) {
+      const existingOrder = this.state.billingOrders.find(
+        (o) => o.id === existingPaymentByProviderId.orderId,
+      );
+      if (existingOrder) {
+        return {
+          ok: true,
+          idempotentDuplicate: true,
+          order: { ...existingOrder },
+          payment: { ...existingPaymentByProviderId },
+        };
+      }
+    }
+
+    // 2. Match stored order by orderId or checkoutSessionId
+    const order =
+      (input.orderId
+        ? this.state.billingOrders.find((o) => o.id === input.orderId)
+        : undefined) ||
+      (input.checkoutSessionId
+        ? this.state.billingOrders.find((o) => o.checkoutSessionId === input.checkoutSessionId)
+        : undefined);
+
+    if (!order) {
+      return { ok: false, status: 404, error: 'Stored billing order not found for payment.' };
+    }
+
+    // If the order was already confirmed paid, treat as idempotent duplicate
+    if (order.status === 'paid') {
+      const existingPayment = this.state.billingPayments.find((p) => p.orderId === order.id);
+      if (existingPayment) {
+        return {
+          ok: true,
+          idempotentDuplicate: true,
+          order: { ...order },
+          payment: { ...existingPayment },
+        };
+      }
+    }
+
+    // 3. Strict amount, currency, checkout session, and test/live mode verification
+    if (
+      order.checkoutSessionId &&
+      input.checkoutSessionId &&
+      order.checkoutSessionId !== input.checkoutSessionId
+    ) {
+      return { ok: false, status: 400, error: 'Checkout session ID does not match stored order.' };
+    }
+
+    if (input.amountCentavos !== order.amountCentavos) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Paid amount (${input.amountCentavos}) does not match order amount (${order.amountCentavos}).`,
+      };
+    }
+
+    if ((input.currency || '').toUpperCase() !== order.currency) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Paid currency (${input.currency}) does not match order currency (${order.currency}).`,
+      };
+    }
+
+    const expectedLivemode = order.mode === 'live';
+    if (input.livemode !== expectedLivemode) {
+      return {
+        ok: false,
+        status: 400,
+        error: `PayMongo mode mismatch: order is ${order.mode} mode but payment livemode=${String(input.livemode)}.`,
+      };
+    }
+
+    const owner = this.getUserByUid(order.ownerId);
+    if (!owner) {
+      return { ok: false, status: 404, error: 'Workspace owner account no longer exists.' };
+    }
+
+    // 4. Reconcile any prior expirations at nowIso before granting/extending
+    this.reconcileWorkspaceExpirations(owner.uid, nowIso);
+
+    let accessStartAt = nowIso;
+    let accessEndAt = calculatePrepaidAccessEndDate(nowIso, order.billingPeriod);
+    let grantedEventPass: EventPassGrant | undefined;
+
+    if (order.packageId === 'event-pass') {
+      if (!order.galleryId) {
+        return { ok: false, status: 400, error: 'Event Pass order is missing its target gallery.' };
+      }
+      const gallery = this.findGalleryById(order.galleryId);
+      if (!gallery || gallery.ownerId !== owner.uid) {
+        return { ok: false, status: 404, error: 'Event Pass target gallery not found.' };
+      }
+
+      const existingPass = this.state.eventPasses.find(
+        (p) =>
+          p.ownerId === owner.uid &&
+          p.galleryId === gallery.id &&
+          p.status === 'active' &&
+          Date.parse(p.expiresAt) > nowMs,
+      );
+
+      if (existingPass) {
+        accessStartAt = existingPass.expiresAt;
+        accessEndAt = calculatePrepaidAccessEndDate(existingPass.expiresAt, 'one_time_60d');
+        existingPass.expiresAt = accessEndAt;
+        existingPass.orderId = order.id;
+        existingPass.paymentId = input.paymongoPaymentId;
+        grantedEventPass = { ...existingPass };
+      } else {
+        accessStartAt = nowIso;
+        accessEndAt = calculatePrepaidAccessEndDate(nowIso, 'one_time_60d');
+        const createdPass: EventPassGrant = {
+          id: `ep_${crypto.randomBytes(6).toString('hex')}`,
+          ownerId: owner.uid,
+          galleryId: gallery.id,
+          galleryName: gallery.eventName,
+          orderId: order.id,
+          paymentId: input.paymongoPaymentId,
+          status: 'active',
+          startsAt: accessStartAt,
+          expiresAt: accessEndAt,
+          archivedAtExpiry: false,
+          createdAt: nowIso,
+        };
+        this.state.eventPasses.unshift(createdPass);
+        grantedEventPass = { ...createdPass };
+      }
+    } else {
+      // Freelancer or Studio prepaid workspace plan
+      // Early renewal of the same active package extends from existing subscriptionEndDate (not today)
+      const isEarlyRenewal =
+        owner.planId === order.packageId &&
+        Boolean(owner.subscriptionEndDate) &&
+        Date.parse(owner.subscriptionEndDate!) > nowMs;
+
+      accessStartAt = isEarlyRenewal ? owner.subscriptionEndDate! : nowIso;
+      accessEndAt = calculatePrepaidAccessEndDate(accessStartAt, order.billingPeriod);
+
+      owner.planId = order.packageId;
+      owner.subscriptionStatus = 'active';
+      owner.billingInterval = order.billingPeriod === 'annual' ? 'annual' : 'monthly';
+      if (!isEarlyRenewal) {
+        owner.subscriptionStartDate = nowIso;
+      }
+      owner.subscriptionEndDate = accessEndAt;
+      owner.entitlementVersion = (owner.entitlementVersion || 1) + 1;
+      owner.updatedAt = nowIso;
+    }
+
+    const paidAtIso = input.paidAt || nowIso;
+    const payment: BillingPayment = {
+      id: `pay_${crypto.randomBytes(8).toString('hex')}`,
+      orderId: order.id,
+      ownerId: owner.uid,
+      packageId: order.packageId,
+      billingPeriod: order.billingPeriod,
+      galleryId: order.galleryId,
+      paymongoPaymentId: input.paymongoPaymentId,
+      paymongoEventId: input.paymongoEventId || null,
+      checkoutSessionId: input.checkoutSessionId || order.checkoutSessionId || '',
+      amountPhp: order.amountPhp,
+      amountCentavos: order.amountCentavos,
+      currency: order.currency,
+      mode: order.mode,
+      paymentMethod: input.paymentMethod || null,
+      accessStartAt,
+      accessEndAt,
+      paidAt: paidAtIso,
+      createdAt: nowIso,
+    };
+
+    order.status = 'paid';
+    order.paymentId = input.paymongoPaymentId;
+    order.paymentMethod = input.paymentMethod || null;
+    order.grantedAccessStartAt = accessStartAt;
+    order.grantedAccessEndAt = accessEndAt;
+    order.paidAt = paidAtIso;
+    order.updatedAt = nowIso;
+
+    this.state.billingPayments.unshift(payment);
+    // Single atomic persistence write for order + payment + user/eventPass entitlement
+    this.persistState();
+
+    return {
+      ok: true,
+      idempotentDuplicate: false,
+      order: { ...order },
+      payment: { ...payment },
+      ...(grantedEventPass ? { eventPass: grantedEventPass } : {}),
     };
   }
 
@@ -1672,7 +2352,7 @@ export class GalleryServerStore {
       } else if (!existing.fullName && claims.fullName) {
         existing.fullName = claims.fullName.slice(0, 120);
       }
-      if (!existing.planId) existing.planId = EARLY_ACCESS_PLAN_ID;
+      if (!existing.planId) existing.planId = FREE_PLAN_ID;
       if (!existing.subscriptionStatus) existing.subscriptionStatus = 'active';
       if (!existing.billingInterval) existing.billingInterval = 'none';
       if (!existing.subscriptionStartDate) existing.subscriptionStartDate = existing.createdAt || now;
@@ -1682,8 +2362,12 @@ export class GalleryServerStore {
       profile = existing;
     } else {
       isNewUser = true;
+      // Every new photographer automatically starts on Free (3 active galleries, no card required).
+      // Bootstrapped super_admin preserves early_access so legacy seeded galleries remain active.
       const defaultPlan =
-        this.state.plans.find((p) => p.isDefault && p.active) || this.getPlanById(EARLY_ACCESS_PLAN_ID);
+        resolvedRole === 'super_admin'
+          ? this.getPlanById(EARLY_ACCESS_PLAN_ID)
+          : this.getPlanById(FREE_PLAN_ID);
       profile = {
         uid: claims.uid,
         fullName: cleanOverride || claims.fullName || normalized.split('@')[0] || 'Creator',
@@ -1786,7 +2470,11 @@ export class GalleryServerStore {
     return { ...created };
   }
 
-  updateWorkspaceSettings(uid: string, patch: Partial<AppSettings>): AppSettings {
+  updateWorkspaceSettings(
+    uid: string,
+    patch: Partial<AppSettings>,
+    nowIso: string = new Date().toISOString(),
+  ): AppSettings {
     const current = this.getWorkspaceSettings(uid);
     const sanitized: Partial<AppSettings> = {};
     if (typeof patch.businessName === 'string') sanitized.businessName = patch.businessName.trim().slice(0, 120);
@@ -1823,7 +2511,9 @@ export class GalleryServerStore {
     }
     if (typeof patch.hidePlatformAttribution === 'boolean') {
       const user = this.getUserByUid(uid);
-      const canRemove = user ? this.getUserPlanAndEntitlements(user).entitlements.removePlatformAttribution : false;
+      const canRemove = user
+        ? this.getUserPlanAndEntitlements(user, nowIso).entitlements.removePlatformAttribution
+        : false;
       sanitized.hidePlatformAttribution = canRemove ? patch.hidePlatformAttribution : false;
     }
     if (typeof patch.publicBaseUrl === 'string') {
@@ -1878,17 +2568,30 @@ export class GalleryServerStore {
     return Array.from(byDate.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
   }
 
-  getWorkspaceBootstrapForUser(user: UserProfile, ownerMediaToken?: string) {
-    const ownedGalleries = this.state.galleries.filter((g) => g.ownerId === user.uid);
+  getWorkspaceBootstrapForUser(
+    user: UserProfile,
+    ownerMediaToken?: string,
+    paymongoMeta: { mode: PayMongoMode; configured: boolean; paymentMethods: string[] } = {
+      mode: 'test',
+      configured: false,
+      paymentMethods: ['gcash', 'paymaya', 'card', 'qrph', 'grab_pay'],
+    },
+    nowIso: string = new Date().toISOString(),
+  ) {
+    this.reconcileWorkspaceExpirations(user.uid, nowIso);
+    const freshUser = this.getUserByUid(user.uid) || user;
+    const ownedGalleries = this.state.galleries.filter((g) => g.ownerId === freshUser.uid);
     const ownedGalleryIds = new Set(ownedGalleries.map((g) => g.id));
-    const { plan, entitlements } = this.getUserPlanAndEntitlements(user);
+    const { plan, entitlements } = this.getUserPlanAndEntitlements(freshUser, nowIso);
+    const billing = this.getWorkspaceBillingSummary(freshUser.uid, paymongoMeta, nowIso);
 
     return {
-      userProfile: { ...user },
+      userProfile: { ...freshUser },
       plan,
       entitlements,
+      billing,
       platformSettings: this.getPlatformSettings(),
-      settings: this.getWorkspaceSettings(user.uid),
+      settings: this.getWorkspaceSettings(freshUser.uid),
       galleries: ownedGalleries.map((g) => this.stripInternalGallery(g)),
       collections: this.state.collections.filter((c) => ownedGalleryIds.has(c.galleryId)),
       media: this.state.media
@@ -1905,7 +2608,7 @@ export class GalleryServerStore {
       favorites: this.state.favorites.filter((f) => ownedGalleryIds.has(f.galleryId)),
       analytics: this.aggregateAnalyticsForGalleryIds(ownedGalleryIds),
       driveAuthorizations: this.state.driveAuthorizations
-        .filter((a) => a.ownerId === user.uid)
+        .filter((a) => a.ownerId === freshUser.uid)
         .map((a) => ({ ...a })),
       persistence: this.getPersistenceStatus(),
     };
@@ -1938,7 +2641,7 @@ export class GalleryServerStore {
         ok: false,
         status: 403,
         error:
-          'This Google Drive folder is already authorized to another PaperGallery account and cannot be imported into your workspace.',
+          'This Google Drive folder is already authorized to another Piclaya account and cannot be imported into your workspace.',
       };
     }
 
@@ -1976,7 +2679,7 @@ export class GalleryServerStore {
         ok: false,
         status: 403,
         error:
-          'This Google Drive folder is already authorized to another PaperGallery account and cannot be connected here.',
+          'This Google Drive folder is already authorized to another Piclaya account and cannot be connected here.',
       };
     }
 
@@ -2065,18 +2768,35 @@ export class GalleryServerStore {
       collections: GalleryCollection[];
       media: GalleryMediaItem[];
     },
-  ): { ok: true; gallery: GalleryRecord; collections: GalleryCollection[]; media: GalleryMediaItem[] } | { ok: false; status: number; error: string } {
-    const { entitlements } = this.getUserPlanAndEntitlements(owner);
-    const ownerActiveGalleries = this.state.galleries.filter(
-      (g) => g.ownerId === owner.uid && g.status !== 'archived',
-    ).length;
+    nowIso: string = new Date().toISOString(),
+  ):
+    | { ok: true; gallery: GalleryRecord; collections: GalleryCollection[]; media: GalleryMediaItem[] }
+    | {
+        ok: false;
+        status: number;
+        error: string;
+        code?: 'ACTIVE_GALLERY_LIMIT_REACHED';
+        activeCount?: number;
+        limit?: number;
+        planId?: string;
+      } {
+    const { entitlements } = this.getUserPlanAndEntitlements(owner, nowIso);
 
-    if (entitlements.maxGalleries !== null && ownerActiveGalleries >= entitlements.maxGalleries) {
-      return {
-        ok: false,
-        status: 403,
-        error: `Your current plan allows up to ${entitlements.maxGalleries} active galleries.`,
-      };
+    // Drafts and archived galleries NEVER count against the active gallery limit.
+    // Enforce the active gallery limit ONLY when creating a directly published gallery.
+    if (input.gallery.status === 'published') {
+      const limitCheck = this.checkCanPublishGallery(owner.uid, null, nowIso);
+      if (!limitCheck.allowed) {
+        return {
+          ok: false,
+          status: limitCheck.status,
+          code: limitCheck.code,
+          error: limitCheck.error,
+          activeCount: limitCheck.activeCount,
+          limit: limitCheck.limit,
+          planId: limitCheck.planId,
+        };
+      }
     }
 
     if (
@@ -2226,21 +2946,56 @@ export class GalleryServerStore {
       collections?: GalleryCollection[];
       media?: GalleryMediaItem[];
     },
-  ): { ok: true; gallery: GalleryRecord } | { ok: false; status: number; error: string } {
+    nowIso: string = new Date().toISOString(),
+  ):
+    | { ok: true; gallery: GalleryRecord }
+    | {
+        ok: false;
+        status: number;
+        error: string;
+        code?: 'ACTIVE_GALLERY_LIMIT_REACHED';
+        activeCount?: number;
+        limit?: number;
+        planId?: string;
+        galleryId?: string;
+      } {
     const gallery = this.findGalleryById(id);
     if (!gallery) return { ok: false, status: 404, error: 'Gallery not found.' };
     if (gallery.ownerId !== ownerUid) {
       return { ok: false, status: 403, error: 'You do not have permission to modify this gallery.' };
     }
 
-    const now = new Date().toISOString();
+    // Enforce active gallery limit whenever transitioning an inactive gallery to published
+    if (patch.status === 'published' && gallery.status !== 'published') {
+      const limitCheck = this.checkCanPublishGallery(ownerUid, gallery.id, nowIso);
+      if (!limitCheck.allowed) {
+        return {
+          ok: false,
+          status: limitCheck.status,
+          code: limitCheck.code,
+          error: limitCheck.error,
+          activeCount: limitCheck.activeCount,
+          limit: limitCheck.limit,
+          planId: limitCheck.planId,
+          galleryId: gallery.id,
+        };
+      }
+    }
+
+    const now = nowIso;
 
     if (typeof patch.eventName === 'string') gallery.eventName = patch.eventName.trim() || gallery.eventName;
     if (typeof patch.clientName === 'string') gallery.clientName = patch.clientName.trim() || gallery.clientName;
     if (typeof patch.eventDate === 'string') gallery.eventDate = patch.eventDate;
     if (patch.category) gallery.category = patch.category;
     if (typeof patch.description === 'string') gallery.description = patch.description;
-    if (patch.status) gallery.status = patch.status;
+    if (patch.status) {
+      gallery.status = patch.status;
+      if (patch.status === 'published' && !gallery.publishedConfig) {
+        gallery.publishedConfig = structuredClone(gallery.draftConfig);
+        gallery.hasUnpublishedChanges = false;
+      }
+    }
     if (typeof patch.allowIndividualDownload === 'boolean') {
       gallery.allowIndividualDownload = patch.allowIndividualDownload;
     }
@@ -2305,17 +3060,43 @@ export class GalleryServerStore {
   publishGallery(
     id: string,
     ownerUid: string,
-  ): { ok: true; gallery: GalleryRecord } | { ok: false; status: number; error: string } {
+    nowIso: string = new Date().toISOString(),
+  ):
+    | { ok: true; gallery: GalleryRecord }
+    | {
+        ok: false;
+        status: number;
+        error: string;
+        code?: 'ACTIVE_GALLERY_LIMIT_REACHED';
+        activeCount?: number;
+        limit?: number;
+        planId?: string;
+        galleryId?: string;
+      } {
     const gallery = this.findGalleryById(id);
     if (!gallery) return { ok: false, status: 404, error: 'Gallery not found.' };
     if (gallery.ownerId !== ownerUid) {
       return { ok: false, status: 403, error: 'You do not have permission to publish this gallery.' };
     }
 
+    const limitCheck = this.checkCanPublishGallery(ownerUid, gallery.id, nowIso);
+    if (!limitCheck.allowed) {
+      return {
+        ok: false,
+        status: limitCheck.status,
+        code: limitCheck.code,
+        error: limitCheck.error,
+        activeCount: limitCheck.activeCount,
+        limit: limitCheck.limit,
+        planId: limitCheck.planId,
+        galleryId: gallery.id,
+      };
+    }
+
     gallery.status = 'published';
     gallery.publishedConfig = structuredClone(gallery.draftConfig);
     gallery.hasUnpublishedChanges = false;
-    gallery.updatedAt = new Date().toISOString();
+    gallery.updatedAt = nowIso;
     this.persistState();
     return { ok: true, gallery: this.stripInternalGallery(gallery) };
   }
@@ -2565,9 +3346,13 @@ export class GalleryServerStore {
       privateMediaToken?: string | null;
       resolveDirectThumbUrl?: (driveFileId: string) => string | null;
       resolveDirectPreviewUrl?: (driveFileId: string) => string | null;
+      nowIso?: string;
     } = {},
   ): PublicGalleryResponse {
     const gallery = this.findGalleryBySlug(slug);
+    if (gallery) {
+      this.reconcileWorkspaceExpirations(gallery.ownerId, options.nowIso);
+    }
     if (!gallery || gallery.status === 'draft' || gallery.status === 'archived' || !gallery.publishedConfig) {
       return {
         status: 'unavailable',
@@ -2610,8 +3395,8 @@ export class GalleryServerStore {
         lockedPreview: {
           eventName: gallery.eventName,
           eventDate: gallery.eventDate,
-          businessName: config.businessName || 'PaperGallery',
-          coverPreviewUrl: `/api/public/galleries/${encodeURIComponent(gallery.slug)}/cover`,
+          businessName: config.businessName || 'Piclaya',
+          coverPreviewUrl: '',
           theme: config.theme,
           accentColor: config.accentColor,
         },
@@ -2675,12 +3460,16 @@ export class GalleryServerStore {
     const coverItem = visibleMedia.find((m) => m.id === config.coverMediaId) || visibleMedia[0];
 
     // Check whether "Powered by PaperGallery" attribution should be shown
+    // Allowed only if owner has Freelancer/Studio/Early Access OR an active Event Pass on THIS gallery
     const ownerProfile = this.getUserByUid(gallery.ownerId);
     const ownerSettings = this.getWorkspaceSettings(gallery.ownerId);
-    const ownerCanRemoveAttribution = ownerProfile
-      ? this.getUserPlanAndEntitlements(ownerProfile).entitlements.removePlatformAttribution
+    const ownerHasFreelancerForGallery = ownerProfile
+      ? this.hasFreelancerToolsForGallery(ownerProfile, gallery.id, options.nowIso)
       : false;
-    const showPlatformAttribution = !(ownerCanRemoveAttribution && ownerSettings.hidePlatformAttribution);
+    const requestedHideAttribution = Boolean(
+      ownerSettings.hidePlatformAttribution || config.hidePlatformAttribution,
+    );
+    const showPlatformAttribution = !(ownerHasFreelancerForGallery && requestedHideAttribution);
 
     return {
       status: 'ready',
@@ -2702,6 +3491,7 @@ export class GalleryServerStore {
         maxZipFiles: this.state.platformSettings.maxZipFiles || 50,
         maxZipMb: this.state.platformSettings.maxZipMb || 250,
         showPlatformAttribution,
+        isSampleDemo: Boolean(gallery.isSampleDemo),
         autoSyncEnabled:
           gallery.autoSyncEnabled !== false && Boolean(gallery.driveFolderId && !gallery.isSampleDemo),
         driveLastSyncedAt: gallery.driveLastSyncedAt,

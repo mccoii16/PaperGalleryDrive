@@ -19,9 +19,10 @@ import {
   ShieldCheck,
   Star,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { WorkspaceApiError, useApp } from '../context/AppContext';
 import { SafeImage } from '../components/SafeImage';
 import { QrShareModal } from '../components/QrShareModal';
+import { UpgradeLimitModal } from '../components/UpgradeLimitModal';
 import type {
   AccessMode,
   EventCategory,
@@ -66,6 +67,7 @@ export function CreateGalleryWizardPage() {
     driveAuthorizations,
     syncDriveFolder,
     createGallery,
+    publishGallery,
     pushToast,
   } = useApp();
 
@@ -128,6 +130,8 @@ export function CreateGalleryWizardPage() {
   // Step 6: Published record
   const [creating, setCreating] = useState(false);
   const [createdGallery, setCreatedGallery] = useState<GalleryRecord | null>(null);
+  const [savedDraftForLimit, setSavedDraftForLimit] = useState<GalleryRecord | null>(null);
+  const [showLimitModal, setShowLimitModal] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
 
   const driveExtraction = useMemo(() => extractDriveFolderId(driveUrl), [driveUrl]);
@@ -283,29 +287,42 @@ export function CreateGalleryWizardPage() {
       setStepError('Please enter a gallery password of at least 4 characters.');
       return;
     }
+
+    const baseGalleryPayload = {
+      slug: slugifyEventName(slug || eventName),
+      eventName: eventName.trim(),
+      clientName: clientName.trim(),
+      eventDate,
+      category,
+      description: description.trim(),
+      accessMode,
+      hasPassword: accessMode === 'password',
+      allowIndividualDownload,
+      allowBulkDownload,
+      expiresAt: addDaysIso(expirationDays),
+      photoCount: mediaItems.filter((m) => !m.hidden).length,
+      driveFolderId: isDemoImport ? '' : driveFolderId,
+      driveFolderName,
+      driveLastSyncedAt: new Date().toISOString(),
+      autoSyncEnabled: !isDemoImport && Boolean(driveFolderId) && autoSyncEnabled,
+      isSampleDemo: isDemoImport,
+      draftConfig: designConfig,
+    };
+
     setCreating(true);
     try {
+      // If we already saved this wizard as a draft while resolving the limit, just publish it now
+      if (status === 'published' && savedDraftForLimit) {
+        const live = await publishGallery(savedDraftForLimit.id);
+        setCreatedGallery(live);
+        setStep(6);
+        return;
+      }
+
       const saved = await createGallery({
         gallery: {
-          slug: slugifyEventName(slug || eventName),
-          eventName: eventName.trim(),
-          clientName: clientName.trim(),
-          eventDate,
-          category,
-          description: description.trim(),
+          ...baseGalleryPayload,
           status,
-          accessMode,
-          hasPassword: accessMode === 'password',
-          allowIndividualDownload,
-          allowBulkDownload,
-          expiresAt: addDaysIso(expirationDays),
-          photoCount: mediaItems.filter((m) => !m.hidden).length,
-          driveFolderId: isDemoImport ? '' : driveFolderId,
-          driveFolderName,
-          driveLastSyncedAt: new Date().toISOString(),
-          autoSyncEnabled: !isDemoImport && Boolean(driveFolderId) && autoSyncEnabled,
-          isSampleDemo: isDemoImport,
-          draftConfig: designConfig,
           publishedConfig: status === 'published' ? structuredClone(designConfig) : null,
           hasUnpublishedChanges: status !== 'published',
         },
@@ -316,7 +333,36 @@ export function CreateGalleryWizardPage() {
       setCreatedGallery(saved);
       setStep(6);
     } catch (err) {
-      setStepError(err instanceof Error ? err.message : 'Unable to create gallery.');
+      if (
+        status === 'published' &&
+        err instanceof WorkspaceApiError &&
+        err.code === 'ACTIVE_GALLERY_LIMIT_REACHED'
+      ) {
+        // Preserve the user's work as a draft immediately so Event Pass or post-checkout resume works cleanly
+        try {
+          const draftRecord =
+            savedDraftForLimit ||
+            (await createGallery({
+              gallery: {
+                ...baseGalleryPayload,
+                status: 'draft',
+                publishedConfig: null,
+                hasUnpublishedChanges: true,
+              },
+              password: accessMode === 'password' ? galleryPassword.trim() : undefined,
+              collections,
+              media: mediaItems,
+            }));
+          setSavedDraftForLimit(draftRecord);
+          setShowLimitModal(true);
+        } catch (draftErr) {
+          setStepError(
+            draftErr instanceof Error ? draftErr.message : err.message,
+          );
+        }
+      } else {
+        setStepError(err instanceof Error ? err.message : 'Unable to create gallery.');
+      }
     } finally {
       setCreating(false);
     }
@@ -325,20 +371,18 @@ export function CreateGalleryWizardPage() {
   return (
     <div className="max-w-[1080px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
       {/* Header & Stepper */}
-      <div className="space-y-6 pb-6 border-b border-[#191919]/10 dark:border-white/10">
+      <div className="space-y-6 pb-6 border-b border-[#201D1A]/12">
         <div className="flex items-center justify-between gap-4">
           <div>
             <Link
               to="/galleries"
-              className="inline-flex items-center gap-1.5 text-xs text-[#6E6A67] dark:text-[#A9A4A0] hover:text-[#191919] dark:hover:text-white mb-2"
+              className="inline-flex items-center gap-1.5 text-xs text-[#554F47] hover:text-[#201D1A] mb-2"
             >
-              <ArrowLeft className="w-3.5 h-3.5" /> Back to Galleries
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" /> Back to Galleries
             </Link>
-            <h1 className="font-editorial text-4xl font-medium">Create Gallery</h1>
+            <h1 className="font-editorial text-4xl font-normal text-[#201D1A]">Create Gallery</h1>
           </div>
-          <span className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] tabular-nums">
-            Step {step} of 6
-          </span>
+          <span className="text-xs text-[#554F47] tabular-nums">Step {step} of 6</span>
         </div>
 
         <ol className="grid grid-cols-3 sm:grid-cols-6 gap-2">
@@ -348,15 +392,15 @@ export function CreateGalleryWizardPage() {
             return (
               <li
                 key={s.num}
-                className={`py-2 px-3 border text-xs transition-colors ${
+                className={`py-2 px-3 rounded-lg border text-xs transition-colors ${
                   active
-                    ? 'border-[#191919] dark:border-[#F5F3EF] bg-white dark:bg-[#1A1918] font-medium'
+                    ? 'border-[#172820] bg-[#172820] text-[#FFFBF5] font-medium'
                     : done
-                      ? 'border-[#B98094]/40 text-[#191919] dark:text-[#F5F3EF]'
-                      : 'border-[#191919]/10 dark:border-white/10 text-[#6E6A67] dark:text-[#A9A4A0]'
+                      ? 'border-[#A33F30]/35 bg-[#FCF8F2] text-[#201D1A]'
+                      : 'border-[#201D1A]/12 bg-[#FCF8F2]/60 text-[#554F47]'
                 }`}
               >
-                <span className="tabular-nums mr-1.5 opacity-60">0{s.num}</span>
+                <span className="tabular-nums mr-1.5 opacity-70">0{s.num}</span>
                 <span className="truncate">{s.title}</span>
               </li>
             );
@@ -367,9 +411,9 @@ export function CreateGalleryWizardPage() {
       {stepError && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 p-4 border border-red-600/35 bg-red-50 dark:bg-red-950/30 text-xs text-red-800 dark:text-red-200"
+          className="flex items-start gap-2.5 p-4 rounded-xl border border-[#A33F30]/40 bg-[#A33F30]/10 text-xs text-[#8A3326]"
         >
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>{stepError}</span>
         </div>
       )}
@@ -964,7 +1008,7 @@ export function CreateGalleryWizardPage() {
           <div className="space-y-1">
             <h2 className="font-editorial text-3xl">Privacy &amp; availability</h2>
             <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0]">
-              Choose how your clients and event guests open this gallery. Visitors never need to create a PaperGallery account for Unlisted or Password-Protected galleries.
+              Choose how your clients and event guests open this gallery. Visitors never need to create a Piclaya account for Unlisted or Password-Protected galleries.
             </p>
           </div>
 
@@ -1079,12 +1123,12 @@ export function CreateGalleryWizardPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-[#191919]/8 dark:border-white/8">
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-[#201D1A]/10">
             <button
               type="button"
               disabled={creating}
               onClick={() => void handleCreateAndPublish('draft')}
-              className="px-5 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20 cursor-pointer"
+              className="px-5 py-2.5 rounded-full text-xs font-medium border border-[#201D1A]/24 text-[#201D1A] hover:bg-[#201D1A]/6 transition-colors cursor-pointer"
             >
               Save as Draft
             </button>
@@ -1092,7 +1136,7 @@ export function CreateGalleryWizardPage() {
               type="button"
               disabled={creating}
               onClick={() => void handleCreateAndPublish('published')}
-              className="px-6 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] disabled:opacity-50 cursor-pointer"
+              className="px-6 py-2.5 rounded-full text-xs font-medium bg-[#A33F30] text-[#FFFBF5] hover:bg-[#8A3326] disabled:opacity-50 transition-colors cursor-pointer"
             >
               {creating ? 'Publishing…' : 'Publish Gallery Now'}
             </button>
@@ -1102,12 +1146,14 @@ export function CreateGalleryWizardPage() {
 
       {/* STEP 6: Published Summary & QR Delivery */}
       {step === 6 && createdGallery && (
-        <div className="bg-white dark:bg-[#1A1918] border border-[#191919]/10 dark:border-white/10 p-6 sm:p-10 text-center space-y-6">
-          <p className="text-xs tracking-[0.2em] uppercase text-[#B98094]">
+        <div className="bg-[#FCF8F2] border border-[#201D1A]/14 rounded-2xl p-6 sm:p-10 text-center space-y-6">
+          <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#A33F30]">
             {createdGallery.status === 'published' ? 'Published Live' : 'Saved as Draft'}
           </p>
-          <h2 className="font-editorial text-4xl font-medium">{createdGallery.eventName}</h2>
-          <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] max-w-lg mx-auto">
+          <h2 className="font-editorial italic text-4xl font-normal text-[#201D1A]">
+            {createdGallery.eventName}
+          </h2>
+          <p className="text-sm text-[#554F47] max-w-lg mx-auto">
             {createdGallery.status === 'published'
               ? 'Your client gallery is live and ready to share via direct link or printable photobooth QR card.'
               : 'Your gallery draft is saved. Open the Live Visual Editor to customize every detail before publishing.'}
@@ -1117,9 +1163,9 @@ export function CreateGalleryWizardPage() {
             <button
               type="button"
               onClick={() => navigate(`/editor/${createdGallery.id}`)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-[#172820] text-[#FFFBF5] hover:bg-[#101D17] transition-colors cursor-pointer"
             >
-              <Palette className="w-3.5 h-3.5" /> Open Live Visual Editor
+              <Palette className="w-3.5 h-3.5" aria-hidden="true" /> Open Live Visual Editor
             </button>
 
             {createdGallery.status === 'published' && (
@@ -1127,13 +1173,13 @@ export function CreateGalleryWizardPage() {
                 <button
                   type="button"
                   onClick={() => setShowQrModal(true)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-[#A33F30] text-[#FFFBF5] hover:bg-[#8A3326] transition-colors cursor-pointer"
                 >
-                  <QrCode className="w-3.5 h-3.5" /> QR Code &amp; Print Card
+                  <QrCode className="w-3.5 h-3.5" aria-hidden="true" /> QR Code &amp; Print Card
                 </button>
                 <Link
                   to={`/g/${encodeURIComponent(createdGallery.slug)}`}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium border border-[#191919]/20 dark:border-white/20"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium border border-[#201D1A]/24 text-[#201D1A] hover:bg-[#201D1A]/6 transition-colors"
                 >
                   Open Public Gallery
                 </Link>
@@ -1153,17 +1199,17 @@ export function CreateGalleryWizardPage() {
               setStepError(null);
               setStep((s) => Math.max(1, s - 1));
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#191919]/15 dark:border-white/15 disabled:opacity-35 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium border border-[#201D1A]/20 text-[#201D1A] disabled:opacity-35 hover:bg-[#201D1A]/6 transition-colors cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Previous
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" /> Previous
           </button>
 
           <button
             type="button"
             onClick={validateAndNext}
-            className="inline-flex items-center gap-1.5 px-6 py-2.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-full text-xs font-medium bg-[#172820] text-[#FFFBF5] hover:bg-[#101D17] transition-colors cursor-pointer"
           >
-            Continue <ArrowRight className="w-3.5 h-3.5" />
+            Continue <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
       )}
@@ -1193,6 +1239,24 @@ export function CreateGalleryWizardPage() {
           onCopySuccess={(msg) => pushToast(msg, 'success')}
         />
       )}
+
+      <UpgradeLimitModal
+        open={showLimitModal}
+        onClose={() => setShowLimitModal(false)}
+        targetGalleryId={savedDraftForLimit?.id || null}
+        targetGalleryName={savedDraftForLimit?.eventName || eventName.trim()}
+        returnPath={
+          savedDraftForLimit
+            ? `/editor/${encodeURIComponent(savedDraftForLimit.id)}?resumePublish=1`
+            : '/dashboard'
+        }
+        onRetryPublish={async () => {
+          if (!savedDraftForLimit) return;
+          const live = await publishGallery(savedDraftForLimit.id);
+          setCreatedGallery(live);
+          setStep(6);
+        }}
+      />
     </div>
   );
 }

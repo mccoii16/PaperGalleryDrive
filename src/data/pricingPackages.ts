@@ -1,3 +1,21 @@
+import {
+  ROLLOUT_POLICY,
+  SERVER_PLAN_CATALOG,
+  calculateAnnualSavings,
+  calculatePrepaidAccessEndDate,
+  formatAccessEndDate,
+  formatPhp,
+  resolvePrepaidOffer,
+} from '../../shared/planCatalog';
+
+export {
+  ROLLOUT_POLICY,
+  calculateAnnualSavings,
+  calculatePrepaidAccessEndDate,
+  formatAccessEndDate,
+  formatPhp,
+};
+
 export type BillingPeriod = 'monthly' | 'annual';
 
 export type SubscriptionTierId = 'free' | 'freelancer' | 'studio';
@@ -6,7 +24,7 @@ export type ComparisonTaskId = 'deliver' | 'event' | 'edits' | 'bookings';
 
 export interface FeatureItem {
   label: string;
-  /** True when the capability is planned for upcoming rollout during/after Early Access */
+  /** True when the capability is planned on the studio roadmap */
   planned?: boolean;
 }
 
@@ -15,7 +33,7 @@ export interface PackageCardConfig {
   name: string;
   /** Plain-language summary of who this package suits */
   whoItSuits: string;
-  /** Short badge/descriptor for visual emphasis (rendered as quiet text, never a pill clutter) */
+  /** Short badge/descriptor for visual emphasis */
   emphasisNote?: string;
   /** Visual surface treatment */
   surface: 'cream' | 'teal' | 'ticket';
@@ -31,7 +49,7 @@ export interface PackageCardConfig {
   activeGalleriesLabel: string;
   /** Seat / owner allowance label */
   seatsLabel: string;
-  /** Lead-in line above the 3 distinguishing features (e.g. "Everything in Free, plus:") */
+  /** Lead-in line above the 3 distinguishing features */
   featuresLeadIn?: string;
   /** Exactly three distinguishing features displayed on the card */
   distinguishingFeatures: readonly [FeatureItem, FeatureItem, FeatureItem];
@@ -39,7 +57,11 @@ export interface PackageCardConfig {
   example: string;
   /** Extra expiry / lifecycle detail (used on Event Pass) */
   lifecycleNote?: string;
-  /** Informational CTA label (no checkout flow active during Early Access) */
+  /** Whether PayMongo checkout is currently enabled for this package */
+  checkoutEnabled: boolean;
+  /** Plain-language reason when checkout is disabled (e.g. Studio planned tools) */
+  checkoutDisabledReason?: string;
+  /** Default CTA label */
   ctaLabel: string;
 }
 
@@ -56,36 +78,9 @@ export const ACTIVE_GALLERY_DEFINITION =
   'An active gallery is a published collection clients can open. Archive a completed job to free a slot.';
 
 export const EVENT_PASS_COMPARISON_NOTE =
-  'Event Pass unlocks all Freelancer features for its single gallery during the 60-day active window.';
+  'Event Pass unlocks Freelancer tools for its single bound gallery during the 60-day active window.';
 
-export const EARLY_ACCESS_PROPOSED_NOTICE =
-  'Proposed packages during Early Access — no payment or checkout is collected today. Features marked Planned are on the studio roadmap while early-access accounts stay free.';
-
-/**
- * Deterministic Philippine Peso formatter (e.g. 2990 -> "₱2,990", 0 -> "₱0").
- */
-export function formatPhp(amount: number): string {
-  const rounded = Math.round(amount);
-  const absFormatted = Math.abs(rounded)
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return rounded < 0 ? `-₱${absFormatted}` : `₱${absFormatted}`;
-}
-
-/**
- * Computes annual savings compared with 12 monthly payments.
- * Freelancer: (299 * 12) - 2990 = 598
- * Studio: (699 * 12) - 6990 = 1398
- */
-export function calculateAnnualSavings(
-  monthlyPricePhp: number | null,
-  annualPricePhp: number | null,
-): number {
-  if (monthlyPricePhp === null || annualPricePhp === null || monthlyPricePhp <= 0) {
-    return 0;
-  }
-  return Math.max(0, monthlyPricePhp * 12 - annualPricePhp);
-}
+export const EARLY_ACCESS_PROPOSED_NOTICE = `${ROLLOUT_POLICY.prepaidRenewalPolicy} ${ROLLOUT_POLICY.existingEarlyAccessPolicy}`;
 
 export interface DisplayedPrice {
   primaryPrice: string;
@@ -96,26 +91,35 @@ export interface DisplayedPrice {
   secondaryContext: string | null;
   /** Whether switching Monthly <-> Annual changes this package's price */
   variesByBillingPeriod: boolean;
+  /** Action label showing exact prepaid price & period (e.g. "Pay ₱299 for one month") */
+  prepaidCtaLabel: string;
+  /** Formatted projected access end date if purchased today (null for Free) */
+  accessEndDateLabel: string | null;
 }
 
 /**
- * Resolves the exact displayed price, billing period caption, and annual savings
- * for any package under the selected billing period.
+ * Resolves the exact displayed price, prepaid billing period caption, annual savings,
+ * prepaid CTA label, and projected access end date for any package.
  * Free always stays ₱0; Event Pass always stays ₱149 per event (60 days).
  */
 export function getPackageDisplayPrice(
   pkg: PackageCardConfig,
   billingPeriod: BillingPeriod,
+  referenceDate: Date = new Date(),
 ): DisplayedPrice {
   if (pkg.id === 'event-pass' && pkg.oneTimePricePhp !== null) {
+    const offer = resolvePrepaidOffer('event-pass', 'one_time_60d');
+    const endIso = calculatePrepaidAccessEndDate(referenceDate, 'one_time_60d');
     return {
       primaryPrice: formatPhp(pkg.oneTimePricePhp),
       unitSuffix: '',
-      billingPeriodLabel: 'per event · one-time',
+      billingPeriodLabel: 'per event · one-time prepaid · manual renewal',
       savingsAmountPhp: 0,
       savingsText: null,
-      secondaryContext: pkg.durationLabel || '60 days from activation',
+      secondaryContext: pkg.durationLabel || 'Valid 60 days from activation',
       variesByBillingPeriod: false,
+      prepaidCtaLabel: offer?.ctaLabel || `Pay ${formatPhp(pkg.oneTimePricePhp)} for 60 days`,
+      accessEndDateLabel: formatAccessEndDate(endIso),
     };
   }
 
@@ -128,110 +132,124 @@ export function getPackageDisplayPrice(
       savingsText: null,
       secondaryContext: null,
       variesByBillingPeriod: false,
+      prepaidCtaLabel: pkg.ctaLabel,
+      accessEndDateLabel: null,
     };
   }
 
   const savings = calculateAnnualSavings(pkg.monthlyPricePhp, pkg.annualPricePhp);
+  const offer = resolvePrepaidOffer(pkg.id, billingPeriod);
+  const endIso = calculatePrepaidAccessEndDate(referenceDate, billingPeriod);
 
   if (billingPeriod === 'annual' && pkg.annualPricePhp !== null) {
     return {
       primaryPrice: formatPhp(pkg.annualPricePhp),
       unitSuffix: '/year',
-      billingPeriodLabel: 'billed annually',
+      billingPeriodLabel: 'prepaid for one year · manual renewal',
       savingsAmountPhp: savings,
       savingsText:
         savings > 0 ? `Save ${formatPhp(savings)} vs. 12 monthly payments` : null,
       secondaryContext: `12 × ${formatPhp(pkg.monthlyPricePhp)} = ${formatPhp(pkg.monthlyPricePhp * 12)}/year`,
       variesByBillingPeriod: true,
+      prepaidCtaLabel: pkg.checkoutEnabled
+        ? offer?.ctaLabel || `Pay ${formatPhp(pkg.annualPricePhp)} for one year`
+        : pkg.ctaLabel,
+      accessEndDateLabel: formatAccessEndDate(endIso),
     };
   }
 
   return {
     primaryPrice: formatPhp(pkg.monthlyPricePhp),
     unitSuffix: '/month',
-    billingPeriodLabel: 'billed monthly',
+    billingPeriodLabel: 'prepaid for one month · manual renewal',
     savingsAmountPhp: 0,
     savingsText: null,
     secondaryContext:
       pkg.annualPricePhp !== null && savings > 0
-        ? `Or ${formatPhp(pkg.annualPricePhp)}/year (save ${formatPhp(savings)})`
+        ? `Or ${formatPhp(pkg.annualPricePhp)} for one year (save ${formatPhp(savings)})`
         : null,
     variesByBillingPeriod: true,
+    prepaidCtaLabel: pkg.checkoutEnabled
+      ? offer?.ctaLabel || `Pay ${formatPhp(pkg.monthlyPricePhp)} for one month`
+      : pkg.ctaLabel,
+    accessEndDateLabel: formatAccessEndDate(endIso),
   };
 }
 
 /**
- * Single source of truth for all four PaperGallery packages.
+ * Single source of truth for all four Piclaya packages,
+ * synchronized with SERVER_PLAN_CATALOG.
  */
 export const SUBSCRIPTION_PACKAGES: readonly PackageCardConfig[] = [
   {
     id: 'free',
-    name: 'Free',
+    name: SERVER_PLAN_CATALOG.free.name,
     whoItSuits: 'For a photographer delivering a few shoots at a time.',
     surface: 'cream',
-    monthlyPricePhp: 0,
-    annualPricePhp: 0,
-    oneTimePricePhp: null,
-    activeGalleriesLabel: '3 active galleries',
-    seatsLabel: '1 owner',
+    monthlyPricePhp: SERVER_PLAN_CATALOG.free.monthlyPricePhp,
+    annualPricePhp: SERVER_PLAN_CATALOG.free.annualPricePhp,
+    oneTimePricePhp: SERVER_PLAN_CATALOG.free.oneTimePricePhp,
+    activeGalleriesLabel: `${SERVER_PLAN_CATALOG.free.activeGalleryLimit} active galleries`,
+    seatsLabel: `${SERVER_PLAN_CATALOG.free.seats} owner`,
     featuresLeadIn: 'Included essentials:',
     distinguishingFeatures: [
       {
         label: 'Google Drive sync, original downloads, password protection, gallery QR sharing, Data Saver, and guest preview',
       },
       {
-        label: 'Client photo selections with exact filename export for editing',
-        planned: true,
+        label: 'Client photo selections & booking inquiry link inside every gallery',
       },
       {
-        label: 'Editable English & Filipino delivery messages, event presets, sneak peeks, photo-number lookup, custom album order, and booking link',
+        label: 'Exact filename export, editable English & Filipino delivery messages, event presets, sneak peeks, and photo-number lookup',
         planned: true,
       },
     ],
     example:
-      'A graduation client chooses 10 portraits on their phone. The photographer exports the filenames and starts editing.',
-    ctaLabel: 'Start free in early access',
+      'A graduation client chooses 10 portraits on their phone. You deliver originals directly from Google Drive without paying a monthly fee.',
+    checkoutEnabled: SERVER_PLAN_CATALOG.free.checkoutEnabled,
+    ctaLabel: 'Start Free — no card needed',
   },
   {
     id: 'freelancer',
-    name: 'Freelancer',
+    name: SERVER_PLAN_CATALOG.freelancer.name,
     whoItSuits: 'For active solo photographers managing busy portrait and event seasons.',
     emphasisNote: 'Most versatile for solo pros',
     surface: 'teal',
-    monthlyPricePhp: 299,
-    annualPricePhp: 2990,
-    oneTimePricePhp: null,
-    activeGalleriesLabel: '20 active galleries',
-    seatsLabel: '1 owner',
+    monthlyPricePhp: SERVER_PLAN_CATALOG.freelancer.monthlyPricePhp,
+    annualPricePhp: SERVER_PLAN_CATALOG.freelancer.annualPricePhp,
+    oneTimePricePhp: SERVER_PLAN_CATALOG.freelancer.oneTimePricePhp,
+    activeGalleriesLabel: `${SERVER_PLAN_CATALOG.freelancer.activeGalleryLimit} active galleries`,
+    seatsLabel: `${SERVER_PLAN_CATALOG.freelancer.seats} owner`,
     featuresLeadIn: 'Everything in Free, plus:',
     distinguishingFeatures: [
+      {
+        label: '20 active published galleries with custom studio logo, branded footer, and removal of Piclaya attribution',
+      },
       {
         label: 'Per-photo editing notes, revision tracking, album proof approval, and extra-retouch orders',
         planned: true,
       },
       {
-        label: 'Studio branding, scheduled releases, chapter-specific QR codes, and Drive access alerts',
-        planned: true,
-      },
-      {
-        label: 'Reusable shoot packages, gallery-specific booking offers, and private deposit & balance records',
+        label: 'Scheduled releases, chapter-specific QR codes, Drive access alerts, reusable shoot packages, and private deposit & balance records',
         planned: true,
       },
     ],
     example:
-      'A portrait package includes 10 edits. The client chooses 13 at ₱100 per extra and confirms the additional ₱300 before editing begins.',
-    ctaLabel: 'Explore in early access',
+      'A solo wedding photographer keeps 14 client events live at once with their own studio header and zero platform attribution.',
+    checkoutEnabled: SERVER_PLAN_CATALOG.freelancer.checkoutEnabled,
+    ctaLabel: 'Pay ₱299 for one month',
   },
   {
     id: 'studio',
-    name: 'Studio',
+    name: SERVER_PLAN_CATALOG.studio.name,
     whoItSuits: 'For multi-shooter teams, editors, and high-volume school or event studios.',
+    emphasisNote: 'Team tools planned',
     surface: 'cream',
-    monthlyPricePhp: 699,
-    annualPricePhp: 6990,
-    oneTimePricePhp: null,
-    activeGalleriesLabel: '75 active galleries',
-    seatsLabel: '3 seats total (including owner)',
+    monthlyPricePhp: SERVER_PLAN_CATALOG.studio.monthlyPricePhp,
+    annualPricePhp: SERVER_PLAN_CATALOG.studio.annualPricePhp,
+    oneTimePricePhp: SERVER_PLAN_CATALOG.studio.oneTimePricePhp,
+    activeGalleriesLabel: `${SERVER_PLAN_CATALOG.studio.activeGalleryLimit} active galleries`,
+    seatsLabel: `${SERVER_PLAN_CATALOG.studio.seats} seats total (including owner)`,
     featuresLeadIn: 'Everything in Freelancer, plus:',
     distinguishingFeatures: [
       {
@@ -249,42 +267,44 @@ export const SUBSCRIPTION_PACKAGES: readonly PackageCardConfig[] = [
     ],
     example:
       'For school picture day, the owner imports a class roster, an editor prepares the portraits, and a teammate distributes individual claim cards.',
-    ctaLabel: 'Start with early access',
+    checkoutEnabled: SERVER_PLAN_CATALOG.studio.checkoutEnabled,
+    checkoutDisabledReason: SERVER_PLAN_CATALOG.studio.checkoutDisabledReason,
+    ctaLabel: 'Studio coming soon',
   },
 ] as const;
 
 export const EVENT_PASS_PACKAGE: PackageCardConfig = {
   id: 'event-pass',
-  name: 'Event Pass',
+  name: SERVER_PLAN_CATALOG['event-pass'].name,
   whoItSuits: 'Add one full-featured event gallery whenever you need it—no monthly commitment.',
   emphasisNote: 'One-time add-on · Freelancer tools included',
   surface: 'ticket',
   monthlyPricePhp: null,
   annualPricePhp: null,
-  oneTimePricePhp: 149,
+  oneTimePricePhp: SERVER_PLAN_CATALOG['event-pass'].oneTimePricePhp,
   durationLabel: 'Valid 60 days from activation',
   activeGalleriesLabel: '1 additional gallery',
   seatsLabel: '1 owner',
-  featuresLeadIn: 'Applies Freelancer tools to that event gallery:',
+  featuresLeadIn: 'Applies Freelancer tools to that bound event gallery:',
   distinguishingFeatures: [
     {
-      label: 'Scheduled gallery reveal, chapter-specific QR codes, and studio branding for one event',
+      label: 'Adds 1 dedicated active gallery slot beyond your Free limit plus custom studio branding & attribution removal for 60 days',
+    },
+    {
+      label: 'Scheduled gallery reveal, chapter-specific QR codes, and Drive access alerts',
       planned: true,
     },
     {
-      label: 'Per-photo editing notes, album proof approval, and extra-retouch order confirmation',
-      planned: true,
-    },
-    {
-      label: 'Drive access alerts, gallery-specific booking offers, and private deposit & balance records',
+      label: 'Per-photo editing notes, album proof approval, extra-retouch orders, and private deposit & balance records',
       planned: true,
     },
   ],
   lifecycleNote:
-    'At expiry, the gallery archives and retains its settings, selections, and order records.',
+    'Bound to one chosen gallery. At expiry, that gallery archives automatically and retains its settings, selections, and order records.',
   example:
-    'A photographer covering one debut schedules a gallery reveal and prints separate QR codes for the ceremony and photobooth.',
-  ctaLabel: 'Available after early access',
+    'A photographer on Free already has 3 live shoots. They buy a ₱149 Event Pass for a Saturday debut so it publishes right away with their studio branding.',
+  checkoutEnabled: SERVER_PLAN_CATALOG['event-pass'].checkoutEnabled,
+  ctaLabel: 'Pay ₱149 for 60 days',
 };
 
 /**
@@ -297,6 +317,7 @@ export const FEATURE_COMPARISON_BY_TASK: readonly ComparisonTaskRow[] = [
     taskTitle: 'Deliver photos',
     taskSummary: 'Sync from Drive and hand over originals smoothly on mobile or desktop.',
     freeIncludes: [
+      { label: 'Up to 3 active published galleries (drafts & archived do not count)' },
       { label: 'Google Drive sync & original downloads' },
       { label: 'Password protection & guest preview' },
       { label: 'Data Saver browsing for mobile data' },
@@ -304,11 +325,13 @@ export const FEATURE_COMPARISON_BY_TASK: readonly ComparisonTaskRow[] = [
       { label: 'Custom album order & photo-number lookup', planned: true },
     ],
     freelancerAdds: [
-      { label: 'Custom studio branding across every gallery' },
+      { label: 'Up to 20 active published galleries' },
+      { label: 'Custom studio branding & remove "Powered by Piclaya" attribution' },
       { label: 'Scheduled gallery releases', planned: true },
       { label: 'Google Drive access alerts', planned: true },
     ],
     studioAdds: [
+      { label: 'Up to 75 active galleries across 3 seats', planned: true },
       { label: 'Studio delivery dashboard & shared deadline calendar', planned: true },
       { label: 'Roster-based creation of individual student galleries', planned: true },
       { label: 'Print-lab order exports', planned: true },
@@ -377,8 +400,8 @@ export function getBillingChangeAnnouncement(billingPeriod: BillingPeriod): stri
   if (billingPeriod === 'annual') {
     const fSavings = calculateAnnualSavings(freelancer.monthlyPricePhp, freelancer.annualPricePhp);
     const sSavings = calculateAnnualSavings(studio.monthlyPricePhp, studio.annualPricePhp);
-    return `Annual billing selected. Freelancer is ${formatPhp(freelancer.annualPricePhp!)} per year, saving ${formatPhp(fSavings)}. Studio is ${formatPhp(studio.annualPricePhp!)} per year, saving ${formatPhp(sSavings)}. Free stays ${formatPhp(0)} and Event Pass stays ${formatPhp(EVENT_PASS_PACKAGE.oneTimePricePhp!)} per event.`;
+    return `Annual prepaid billing selected. Freelancer is ${formatPhp(freelancer.annualPricePhp!)} for one year, saving ${formatPhp(fSavings)}. Studio is ${formatPhp(studio.annualPricePhp!)} for one year (coming soon), saving ${formatPhp(sSavings)}. Free stays ${formatPhp(0)} and Event Pass stays ${formatPhp(EVENT_PASS_PACKAGE.oneTimePricePhp!)} for 60 days.`;
   }
 
-  return `Monthly billing selected. Freelancer is ${formatPhp(freelancer.monthlyPricePhp!)} per month and Studio is ${formatPhp(studio.monthlyPricePhp!)} per month. Free stays ${formatPhp(0)} and Event Pass stays ${formatPhp(EVENT_PASS_PACKAGE.oneTimePricePhp!)} per event.`;
+  return `Monthly prepaid billing selected. Freelancer is ${formatPhp(freelancer.monthlyPricePhp!)} for one month and Studio is ${formatPhp(studio.monthlyPricePhp!)} for one month (coming soon). Free stays ${formatPhp(0)} and Event Pass stays ${formatPhp(EVENT_PASS_PACKAGE.oneTimePricePhp!)} for 60 days.`;
 }

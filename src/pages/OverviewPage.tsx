@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowRight,
   Clock,
+  CreditCard,
   ExternalLink,
   HardDrive,
   Moon,
@@ -17,6 +19,7 @@ import { SafeImage } from '../components/SafeImage';
 import { QrShareModal } from '../components/QrShareModal';
 import type { GalleryRecord } from '../types/gallery';
 import { daysUntilExpiration, formatEventDate } from '../utils/galleryUtils';
+import { formatAccessEndDate } from '../../shared/planCatalog';
 
 export function OverviewPage() {
   const {
@@ -28,6 +31,7 @@ export function OverviewPage() {
     driveStatus,
     userProfile,
     plan,
+    billing,
     isSuperAdmin,
     uiTheme,
     toggleUiTheme,
@@ -38,13 +42,16 @@ export function OverviewPage() {
   const [shareGallery, setShareGallery] = useState<GalleryRecord | null>(null);
 
   const stats = useMemo(() => {
-    const active = galleries.filter((g) => g.status !== 'archived').length;
-    const published = galleries.filter((g) => g.status === 'published').length;
+    const nowMs = Date.now();
+    const published = galleries.filter(
+      (g) => g.status === 'published' && (Date.parse(g.expiresAt) || 0) > nowMs,
+    ).length;
+    const drafts = galleries.filter((g) => g.status === 'draft').length;
     const totalPhotos = galleries.reduce((acc, g) => acc + g.photoCount, 0);
     const totalVisits = galleries.reduce((acc, g) => acc + g.visitsCount, 0);
     const totalDownloads = galleries.reduce((acc, g) => acc + g.downloadsCount, 0);
-    return { active, published, totalPhotos, totalVisits, totalDownloads };
-  }, [galleries]);
+    return { active: billing?.activeGalleriesCount ?? published, published, drafts, totalPhotos, totalVisits, totalDownloads };
+  }, [galleries, billing]);
 
   const upcomingExpirations = useMemo(() => {
     return galleries
@@ -93,15 +100,44 @@ export function OverviewPage() {
       {/* Studio Heading & Utility Controls */}
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-[#191919]/10 dark:border-white/10">
         <div className="space-y-2 max-w-2xl">
-          <p className="text-xs tracking-wide text-[#6E6A67] dark:text-[#A9A4A0]">
-            {settings.businessName || userProfile?.fullName || 'Your Studio'} · {plan?.name || 'Early Access'}
-          </p>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs tracking-wide text-[#6E6A67] dark:text-[#A9A4A0]">
+            <span>{settings.businessName || userProfile?.fullName || 'Your Studio'}</span>
+            <span aria-hidden="true">·</span>
+            <Link
+              to="/billing"
+              data-testid="dashboard-plan-counter"
+              className="font-medium text-[#195451] dark:text-[#9FD1CD] hover:underline underline-offset-4 tabular-nums"
+            >
+              {billing
+                ? billing.activeGalleriesLimit === null
+                  ? `${billing.effectivePlanName} · ${billing.activeGalleriesCount} active galleries`
+                  : `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit} active galleries`
+                : `${plan?.name || 'Free'} · ${stats.published} of 3 active galleries`}
+              {billing && billing.activeEventPasses.length > 0
+                ? ` (+${billing.activeEventPasses.length} Event Pass)`
+                : ''}
+            </Link>
+            {billing?.paidThroughAt && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Through {formatAccessEndDate(billing.paidThroughAt)}</span>
+              </>
+            )}
+          </div>
           <h1 className="font-editorial text-4xl sm:text-5xl font-medium tracking-tight leading-[1.08]">
             Curate &amp; deliver every event story.
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <Link
+            to="/billing"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[#195451]/30 bg-[#FAF6EE] dark:bg-[#1A1918] text-[#142D2B] dark:text-[#F5F3EF] hover:border-[#195451] transition-colors whitespace-nowrap"
+          >
+            <CreditCard className="w-3.5 h-3.5 text-[#195451] dark:text-[#9FD1CD]" />
+            {billing?.effectivePlanId === 'free' ? 'Upgrade / Billing' : 'Billing & Plan'}
+          </Link>
+
           <button
             type="button"
             onClick={toggleUiTheme}
@@ -124,14 +160,46 @@ export function OverviewPage() {
         </div>
       </section>
 
+      {billing?.isOverFreeLimitAfterExpiry && (
+        <div
+          role="alert"
+          className="p-4 sm:p-5 border border-[#B84634]/40 bg-[#B84634]/10 text-[#142D2B] dark:text-[#F5F3EF] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-[#B84634] shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold">
+                Your Freelancer period ended — {billing.baseActiveGalleriesCount} galleries remain live on Free (limit: 3).
+              </p>
+              <p className="text-xs opacity-85">
+                Existing galleries, photos, and client selections are safe. Archive completed shoots or renew Freelancer to publish new galleries.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/billing"
+            className="px-4 py-2 text-xs font-medium bg-[#B84634] text-[#FFFAF6] hover:bg-[#9E3929] whitespace-nowrap shrink-0"
+          >
+            Renew Freelancer
+          </Link>
+        </div>
+      )}
+
       {/* 5-Column Studio Metrics Strip */}
       <section
         aria-label="Studio performance summary"
         className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px bg-[#191919]/10 dark:bg-white/10 border border-[#191919]/10 dark:border-white/10"
       >
         {[
-          { label: 'Active galleries', value: stats.active, sub: 'Your workspace' },
-          { label: 'Published live', value: stats.published, sub: 'Ready to share' },
+          {
+            label: 'Active galleries',
+            value:
+              billing && billing.activeGalleriesLimit !== null
+                ? `${billing.baseActiveGalleriesCount} / ${billing.activeGalleriesLimit}`
+                : stats.active,
+            sub: 'Published · drafts excluded',
+          },
+          { label: 'Drafts', value: stats.drafts, sub: 'Do not count toward limit' },
           { label: 'Total photographs', value: stats.totalPhotos, sub: 'Indexed from Drive' },
           { label: 'Gallery visits', value: stats.totalVisits.toLocaleString(), sub: 'First-party views' },
           { label: 'Downloads initiated', value: stats.totalDownloads.toLocaleString(), sub: 'Single & ZIP' },
@@ -175,7 +243,7 @@ export function OverviewPage() {
 
           <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
             {driveStatus.configured
-              ? 'Share your Google Drive event folder as Viewer with the PaperGallery reader address during Step 2 of Create Gallery. Folder ownership is verified exclusively for your account so no other user can access your folders.'
+              ? 'Share your Google Drive event folder as Viewer with the Piclaya reader address during Step 2 of Create Gallery. Folder ownership is verified exclusively for your account so no other user can access your folders.'
               : 'Google Drive API credentials are not configured in this environment yet. You can still create galleries using the sample demo photography set while Drive is being set up.'}
           </p>
 

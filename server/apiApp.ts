@@ -28,8 +28,21 @@ import {
   verifyMediaAccessToken,
 } from './security.js';
 import { verifyFirebaseIdToken, type VerifiedFirebaseToken } from './firebaseAuth.js';
+import {
+  createEnvPayMongoAdapter,
+  parsePayMongoWebhookEvent,
+  verifyPayMongoSignature,
+  type PayMongoAdapter,
+} from './paymongo.js';
+import { ROLLOUT_POLICY, SERVER_PLAN_CATALOG } from '../shared/planCatalog.js';
 import { extractDriveFolderId, isGalleryExpired } from '../src/utils/galleryUtils.js';
-import type { DriveProviderStatus, GalleryMediaItem, UserProfile } from '../src/types/gallery.js';
+import type {
+  CheckoutBillingPeriod,
+  DriveProviderStatus,
+  GalleryMediaItem,
+  PaidPackageId,
+  UserProfile,
+} from '../src/types/gallery.js';
 
 export interface ApiDriveAdapter {
   getStatus(includeShareEmail?: boolean): DriveProviderStatus;
@@ -44,8 +57,10 @@ export interface ApiDriveAdapter {
 export interface CreateApiAppOptions {
   store?: GalleryServerStore;
   drive?: ApiDriveAdapter;
+  paymongo?: PayMongoAdapter;
   verifyIdToken?: (token: string) => Promise<VerifiedFirebaseToken | null>;
   autoSyncCooldownMs?: number;
+  now?: () => Date;
 }
 
 const DEMO_ASSETS_DIR = path.resolve(process.cwd(), 'src/assets/images');
@@ -65,14 +80,58 @@ function extractBearerToken(req: express.Request): string | null {
   return match ? match[1].trim() : null;
 }
 
+function resolveRequestOrigin(req: express.Request, fallbackBaseUrl: string): string {
+  const cleanFallback = (fallbackBaseUrl || '').trim().replace(/\/+$/, '');
+  if (cleanFallback && /^https?:\/\//i.test(cleanFallback)) {
+    return cleanFallback;
+  }
+  const envAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (envAppUrl && /^https?:\/\//i.test(envAppUrl)) {
+    return envAppUrl;
+  }
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const proto =
+    typeof protoHeader === 'string' && protoHeader.trim()
+      ? protoHeader.split(',')[0].trim()
+      : req.protocol || 'http';
+  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
+  return `${proto}://${Array.isArray(host) ? host[0] : host}`;
+}
+
 export function createApiApp(options: CreateApiAppOptions = {}): express.Express {
   const store = options.store || galleryStore;
   const drive: ApiDriveAdapter = options.drive || (driveProvider as unknown as ApiDriveAdapter);
+  const paymongo: PayMongoAdapter = options.paymongo || createEnvPayMongoAdapter();
   const verifyIdTokenFn = options.verifyIdToken || verifyFirebaseIdToken;
+  const getNowIso = () => (options.now ? options.now() : new Date()).toISOString();
+  const getNowEpochSeconds = () => Math.floor((options.now ? options.now().getTime() : Date.now()) / 1000);
   const autoSyncCooldownMs =
     typeof options.autoSyncCooldownMs === 'number' && options.autoSyncCooldownMs >= 0
       ? options.autoSyncCooldownMs
       : 30_000;
+
+  // Per-owner async lock so concurrent gallery publish requests cannot race past plan active limits
+  const publishLocksByOwner = new Map<string, Promise<unknown>>();
+  function withOwnerPublishLock<T>(ownerUid: string, fn: () => Promise<T>): Promise<T> {
+    const prev = publishLocksByOwner.get(ownerUid) || Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tracked = next.finally(() => {
+      if (publishLocksByOwner.get(ownerUid) === tracked) {
+        publishLocksByOwner.delete(ownerUid);
+      }
+    });
+    publishLocksByOwner.set(ownerUid, tracked);
+    return next;
+  }
+
+  function getPayMongoMeta() {
+    const cfg = paymongo.getConfigStatus();
+    return {
+      mode: cfg.mode,
+      configured: cfg.configured,
+      paymentMethods: cfg.paymentMethods,
+    };
+  }
 
   // Tracks Drive file IDs freshly synced by an authenticated user for Step 3 wizard previews
   const recentSyncedFilesByUser = new Map<string, Set<string>>();
@@ -140,7 +199,15 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   }
 
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  // Capture exact raw request body before JSON parsing so PayMongo webhook HMAC signatures verify cleanly
+  app.use(
+    express.json({
+      limit: '4mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    }),
+  );
 
   // Ensure remote persistence (Upstash Redis / Vercel KV) is hydrated before serving requests
   app.use('/api', async (req, _res, next) => {
@@ -284,12 +351,15 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
     await store.flushPersistence();
 
-    const { plan, entitlements } = store.getUserPlanAndEntitlements(synced.profile);
+    const nowIso = getNowIso();
+    const { plan, entitlements } = store.getUserPlanAndEntitlements(synced.profile, nowIso);
+    const billing = store.getWorkspaceBillingSummary(synced.profile.uid, getPayMongoMeta(), nowIso);
     res.json({
       ok: true,
-      profile: synced.profile,
+      profile: store.getUserByUid(synced.profile.uid) || synced.profile,
       plan,
       entitlements,
+      billing,
       isNewUser: synced.isNewUser,
     });
   });
@@ -299,7 +369,17 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     if (!user) return;
 
     // Explicitly block privilege or plan tampering fields
-    const forbiddenFields = ['role', 'status', 'planId', 'subscriptionStatus', 'billingInterval', 'entitlementVersion', 'entitlements'];
+    const forbiddenFields = [
+      'role',
+      'status',
+      'planId',
+      'subscriptionStatus',
+      'billingInterval',
+      'subscriptionStartDate',
+      'subscriptionEndDate',
+      'entitlementVersion',
+      'entitlements',
+    ];
     for (const field of forbiddenFields) {
       if (field in (req.body || {})) {
         res.status(403).json({ error: `Field "${field}" cannot be modified from your account profile.` });
@@ -386,6 +466,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
       privateMediaToken,
       resolveDirectThumbUrl: directThumbResolver,
       resolveDirectPreviewUrl: directPreviewResolver,
+      nowIso: getNowIso(),
     });
 
     const isBackgroundPoll = req.query.poll === '1';
@@ -423,6 +504,14 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
       const viewer = await resolvePrivateGalleryViewer(req, gallery.id, gallery.slug);
       if (!isAuthorizedForPrivateGallery(viewer, gallery.ownerId)) {
         res.status(403).json({ error: 'Private gallery cover requires owner authentication.' });
+        return;
+      }
+    }
+    if (gallery.accessMode === 'password') {
+      const headerToken = typeof req.headers['x-gallery-session'] === 'string' ? req.headers['x-gallery-session'] : '';
+      const queryToken = typeof req.query.st === 'string' ? req.query.st : '';
+      if (!verifyGallerySessionToken(headerToken || queryToken, slug)) {
+        res.status(403).json({ error: 'Password-protected gallery cover requires unlock.' });
         return;
       }
     }
@@ -801,7 +890,13 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     const user = await requireActiveUser(req, res);
     if (!user) return;
     const ownerMediaToken = issueAdminMediaToken(user.uid, 120);
-    const bootstrap = store.getWorkspaceBootstrapForUser(user, ownerMediaToken);
+    const bootstrap = store.getWorkspaceBootstrapForUser(
+      user,
+      ownerMediaToken,
+      getPayMongoMeta(),
+      getNowIso(),
+    );
+    await store.flushPersistence();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ...bootstrap,
@@ -1031,25 +1126,43 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     // Explicitly strip any client-supplied ownerId so ownership is strictly server-assigned
     const { ownerId: _ignoredOwnerId, ...safeGalleryInput } = body.gallery;
 
-    const result = store.createGallery(user, {
-      gallery: safeGalleryInput,
-      password: typeof body.password === 'string' ? body.password : undefined,
-      collections: Array.isArray(body.collections) ? body.collections : [],
-      media: Array.isArray(body.media) ? body.media : [],
-    });
+    const runCreate = async () => {
+      const result = store.createGallery(
+        user,
+        {
+          gallery: safeGalleryInput,
+          password: typeof body.password === 'string' ? body.password : undefined,
+          collections: Array.isArray(body.collections) ? body.collections : [],
+          media: Array.isArray(body.media) ? body.media : [],
+        },
+        getNowIso(),
+      );
 
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+      if (!result.ok) {
+        res.status(result.status).json({
+          error: result.error,
+          ...(result.code ? { code: result.code } : {}),
+          ...(typeof result.activeCount === 'number' ? { activeCount: result.activeCount } : {}),
+          ...(typeof result.limit === 'number' ? { limit: result.limit } : {}),
+          ...(result.planId ? { planId: result.planId } : {}),
+        });
+        return;
+      }
+
+      await store.flushPersistence();
+      res.status(201).json({
+        ok: true,
+        gallery: result.gallery,
+        collections: result.collections,
+        media: result.media,
+      });
+    };
+
+    if (safeGalleryInput.status === 'published') {
+      await withOwnerPublishLock(user.uid, runCreate);
+    } else {
+      await runCreate();
     }
-
-    await store.flushPersistence();
-    res.status(201).json({
-      ok: true,
-      gallery: result.gallery,
-      collections: result.collections,
-      media: result.media,
-    });
   }
 
   app.post('/api/workspace/galleries', handleCreateGallery);
@@ -1061,13 +1174,29 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
 
     const id = String(req.params.id || '');
     const { ownerId: _ignoredOwnerId, ...safePatch } = req.body || {};
-    const result = store.updateGallery(id, user.uid, safePatch);
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+
+    const runUpdate = async () => {
+      const result = store.updateGallery(id, user.uid, safePatch, getNowIso());
+      if (!result.ok) {
+        res.status(result.status).json({
+          error: result.error,
+          ...(result.code ? { code: result.code } : {}),
+          ...(typeof result.activeCount === 'number' ? { activeCount: result.activeCount } : {}),
+          ...(typeof result.limit === 'number' ? { limit: result.limit } : {}),
+          ...(result.planId ? { planId: result.planId } : {}),
+          ...(result.galleryId ? { galleryId: result.galleryId } : {}),
+        });
+        return;
+      }
+      await store.flushPersistence();
+      res.json({ ok: true, gallery: result.gallery });
+    };
+
+    if (safePatch.status === 'published') {
+      await withOwnerPublishLock(user.uid, runUpdate);
+    } else {
+      await runUpdate();
     }
-    await store.flushPersistence();
-    res.json({ ok: true, gallery: result.gallery });
   }
 
   app.patch('/api/workspace/galleries/:id', handleUpdateGallery);
@@ -1078,16 +1207,34 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     if (!user) return;
 
     const galleryId = String(req.params.id || '');
-    const result = store.publishGallery(galleryId, user.uid);
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
-    }
-    // Pull any fresh uploads from the linked Google Drive folder right on publish
-    await maybeAutoSyncGallery(galleryId, { force: true });
-    await store.flushPersistence();
-    const latest = store.findGalleryById(galleryId);
-    res.json({ ok: true, gallery: latest ? { ...result.gallery, photoCount: latest.photoCount, driveLastSyncedAt: latest.driveLastSyncedAt } : result.gallery });
+    await withOwnerPublishLock(user.uid, async () => {
+      const result = store.publishGallery(galleryId, user.uid, getNowIso());
+      if (!result.ok) {
+        res.status(result.status).json({
+          error: result.error,
+          ...(result.code ? { code: result.code } : {}),
+          ...(typeof result.activeCount === 'number' ? { activeCount: result.activeCount } : {}),
+          ...(typeof result.limit === 'number' ? { limit: result.limit } : {}),
+          ...(result.planId ? { planId: result.planId } : {}),
+          ...(result.galleryId ? { galleryId: result.galleryId } : {}),
+        });
+        return;
+      }
+      // Pull any fresh uploads from the linked Google Drive folder right on publish
+      await maybeAutoSyncGallery(galleryId, { force: true });
+      await store.flushPersistence();
+      const latest = store.findGalleryById(galleryId);
+      res.json({
+        ok: true,
+        gallery: latest
+          ? {
+              ...result.gallery,
+              photoCount: latest.photoCount,
+              driveLastSyncedAt: latest.driveLastSyncedAt,
+            }
+          : result.gallery,
+      });
+    });
   }
 
   app.post('/api/workspace/galleries/:id/publish', handlePublishGallery);
@@ -1165,13 +1312,371 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     const user = await requireActiveUser(req, res);
     if (!user) return;
 
-    const updated = store.updateWorkspaceSettings(user.uid, req.body || {});
+    const patch = req.body || {};
+    if (patch.hidePlatformAttribution === true) {
+      const { entitlements } = store.getUserPlanAndEntitlements(user, getNowIso());
+      if (!entitlements.removePlatformAttribution) {
+        res.status(403).json({
+          code: 'FREELANCER_FEATURE_REQUIRED',
+          feature: 'removePlatformAttribution',
+          error:
+            'Removing "Powered by Piclaya" across your workspace requires Freelancer (₱299 for one month or ₱2,990 for one year).',
+        });
+        return;
+      }
+    }
+
+    const updated = store.updateWorkspaceSettings(user.uid, patch, getNowIso());
     await store.flushPersistence();
     res.json({ ok: true, settings: updated });
   }
 
   app.patch('/api/workspace/settings', handleUpdateWorkspaceSettings);
   app.patch('/api/admin/settings', handleUpdateWorkspaceSettings);
+
+  // ---------------------------------------------------------------------------
+  // Prepaid Billing, PayMongo Hosted Checkout & Signed Webhook Confirmation
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/billing/catalog', (_req, res) => {
+    const cfg = paymongo.getConfigStatus();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      packages: Object.values(SERVER_PLAN_CATALOG),
+      rolloutPolicy: ROLLOUT_POLICY,
+      paymongo: {
+        mode: cfg.mode,
+        configured: cfg.configured,
+        webhookConfigured: cfg.webhookConfigured,
+        paymentMethods: cfg.paymentMethods,
+      },
+    });
+  });
+
+  app.get('/api/billing/summary', async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const summary = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), getNowIso());
+    await store.flushPersistence();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, billing: summary });
+  });
+
+  app.post('/api/billing/checkout', async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+
+    const packageId = String(req.body?.packageId || '').trim() as PaidPackageId;
+    const billingPeriod = String(req.body?.billingPeriod || '').trim() as CheckoutBillingPeriod;
+    const galleryId = typeof req.body?.galleryId === 'string' ? req.body.galleryId.trim() : null;
+    const rawReturnPath = typeof req.body?.returnPath === 'string' ? req.body.returnPath.trim() : '';
+    const safeReturnPath =
+      rawReturnPath.startsWith('/') && !rawReturnPath.startsWith('//') ? rawReturnPath : '';
+
+    const cfg = paymongo.getConfigStatus();
+    if (!cfg.configured) {
+      res.status(503).json({
+        error: `PayMongo ${cfg.mode} checkout is not configured yet on the server. Add ${
+          cfg.mode === 'live' ? 'PAYMONGO_LIVE_SECRET_KEY' : 'PAYMONGO_TEST_SECRET_KEY'
+        } and retry.`,
+        missingEnvVars: cfg.missingEnvVars,
+      });
+      return;
+    }
+
+    const orderResult = store.createPendingBillingOrder({
+      owner: user,
+      packageId,
+      billingPeriod,
+      galleryId,
+      mode: cfg.mode,
+      nowIso: getNowIso(),
+    });
+
+    if (!orderResult.ok) {
+      res.status(orderResult.status).json({ error: orderResult.error });
+      return;
+    }
+
+    const { order, accessEndDatePreview, durationLabel, shortDescription } = orderResult;
+    const origin = resolveRequestOrigin(req, store.getPlatformSettings().publicBaseUrl);
+    const extraReturn = safeReturnPath ? `&returnTo=${encodeURIComponent(safeReturnPath)}` : '';
+    const successUrl = `${origin}/billing?checkout=success&orderId=${encodeURIComponent(order.id)}${extraReturn}`;
+    const cancelUrl = `${origin}/billing?checkout=cancel&orderId=${encodeURIComponent(order.id)}${extraReturn}`;
+
+    const lineItemName =
+      order.packageId === 'event-pass'
+        ? `Piclaya Event Pass (${order.galleryName || '1 Gallery'} · 60 days)`
+        : `Piclaya ${SERVER_PLAN_CATALOG[order.packageId].name} (${durationLabel})`;
+
+    try {
+      const session = await paymongo.createCheckoutSession({
+        orderId: order.id,
+        ownerUid: user.uid,
+        ownerEmail: user.email,
+        ownerName: user.fullName,
+        packageId: order.packageId,
+        billingPeriod: order.billingPeriod,
+        ...(order.galleryId ? { galleryId: order.galleryId } : {}),
+        lineItemName,
+        lineItemDescription: shortDescription,
+        amountCentavos: order.amountCentavos,
+        currency: order.currency,
+        successUrl,
+        cancelUrl,
+        referenceNumber: order.id,
+      });
+
+      const updatedOrder =
+        store.attachCheckoutSessionToOrder(order.id, session.checkoutSessionId, session.checkoutUrl) ||
+        order;
+      await store.flushPersistence();
+
+      res.status(201).json({
+        ok: true,
+        orderId: updatedOrder.id,
+        checkoutSessionId: session.checkoutSessionId,
+        checkoutUrl: session.checkoutUrl,
+        mode: session.mode,
+        amountPhp: updatedOrder.amountPhp,
+        durationLabel,
+        accessEndDatePreview,
+        order: updatedOrder,
+      });
+    } catch (err) {
+      store.markBillingOrderStatus(order.id, 'failed', getNowIso());
+      await store.flushPersistence();
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to start PayMongo checkout session.',
+      });
+    }
+  });
+
+  app.get('/api/billing/orders/:orderId', async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+
+    const orderId = String(req.params.orderId || '');
+    const order = store.getBillingOrderById(orderId);
+    if (!order) {
+      res.status(404).json({ error: 'Billing order not found.' });
+      return;
+    }
+    if (order.ownerId !== user.uid && user.role !== 'super_admin') {
+      res.status(403).json({ error: 'You do not have permission to view this billing order.' });
+      return;
+    }
+
+    // Strictly read-only: viewing an order or visiting the success URL NEVER grants access.
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, order });
+  });
+
+  app.post('/api/billing/orders/:orderId/cancel', async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+
+    const orderId = String(req.params.orderId || '');
+    const order = store.getBillingOrderById(orderId);
+    if (!order) {
+      res.status(404).json({ error: 'Billing order not found.' });
+      return;
+    }
+    if (order.ownerId !== user.uid && user.role !== 'super_admin') {
+      res.status(403).json({ error: 'You do not have permission to modify this billing order.' });
+      return;
+    }
+
+    const updated =
+      order.status === 'pending'
+        ? store.markBillingOrderStatus(order.id, 'canceled', getNowIso())
+        : order;
+    await store.flushPersistence();
+
+    const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), getNowIso());
+    res.json({ ok: true, order: updated, billing });
+  });
+
+  app.post('/api/billing/orders/:orderId/reconcile', async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+
+    const orderId = String(req.params.orderId || '');
+    const order = store.getBillingOrderById(orderId);
+    if (!order) {
+      res.status(404).json({ error: 'Billing order not found.' });
+      return;
+    }
+    if (order.ownerId !== user.uid && user.role !== 'super_admin') {
+      res.status(403).json({ error: 'You do not have permission to reconcile this billing order.' });
+      return;
+    }
+
+    const nowIso = getNowIso();
+    if (order.status === 'paid') {
+      const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+      res.json({ ok: true, reconciled: true, order, billing });
+      return;
+    }
+
+    if (!order.checkoutSessionId) {
+      const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+      res.json({ ok: true, reconciled: false, order, billing });
+      return;
+    }
+
+    try {
+      const remoteSession = await paymongo.retrieveCheckoutSession(order.checkoutSessionId);
+
+      if (
+        remoteSession.paymentStatus === 'paid' &&
+        remoteSession.paymentId &&
+        typeof remoteSession.amountCentavos === 'number' &&
+        remoteSession.currency
+      ) {
+        const confirmed = store.confirmOrderPaymentAtomically({
+          orderId: order.id,
+          checkoutSessionId: remoteSession.checkoutSessionId,
+          paymongoPaymentId: remoteSession.paymentId,
+          amountCentavos: remoteSession.amountCentavos,
+          currency: remoteSession.currency,
+          livemode: remoteSession.livemode,
+          paymentMethod: remoteSession.paymentMethod,
+          paidAt: remoteSession.paidAt,
+          nowIso,
+        });
+        if (!confirmed.ok) {
+          res.status(confirmed.status).json({ error: confirmed.error });
+          return;
+        }
+        await store.flushPersistence();
+        const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+        res.json({
+          ok: true,
+          reconciled: true,
+          idempotentDuplicate: confirmed.idempotentDuplicate,
+          order: confirmed.order,
+          billing,
+        });
+        return;
+      }
+
+      if (remoteSession.paymentStatus === 'expired' || remoteSession.paymentStatus === 'failed') {
+        const updated = store.markBillingOrderStatus(
+          order.id,
+          remoteSession.paymentStatus === 'expired' ? 'expired' : 'failed',
+          nowIso,
+        );
+        await store.flushPersistence();
+        const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+        res.json({ ok: true, reconciled: false, order: updated, billing });
+        return;
+      }
+
+      const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+      res.json({ ok: true, reconciled: false, order, billing });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to reconcile payment status with PayMongo.',
+      });
+    }
+  });
+
+  app.post('/api/webhooks/paymongo', async (req, res) => {
+    const cfg = paymongo.getConfigStatus();
+    const webhookSecret = paymongo.getWebhookSecretForActiveMode();
+    if (!webhookSecret) {
+      res.status(503).json({
+        error: `PayMongo ${cfg.mode} webhook secret is not configured on the server.`,
+      });
+      return;
+    }
+
+    const rawBody =
+      typeof (req as express.Request & { rawBody?: string }).rawBody === 'string'
+        ? (req as express.Request & { rawBody?: string }).rawBody!
+        : JSON.stringify(req.body || {});
+    const sigHeader = req.headers['paymongo-signature'];
+    const signatureHeader = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader;
+
+    const sigCheck = verifyPayMongoSignature({
+      signatureHeader,
+      rawBody,
+      webhookSecret,
+      mode: cfg.mode,
+      nowEpochSeconds: getNowEpochSeconds(),
+    });
+    if (!sigCheck.ok) {
+      res.status(401).json({ error: sigCheck.reason });
+      return;
+    }
+
+    const parsedEvent = parsePayMongoWebhookEvent(req.body);
+    if (!parsedEvent) {
+      res.status(400).json({ error: 'Malformed PayMongo webhook payload.' });
+      return;
+    }
+
+    const expectedLivemode = cfg.mode === 'live';
+    if (parsedEvent.livemode !== expectedLivemode) {
+      res.status(400).json({
+        error: `Webhook livemode (${String(parsedEvent.livemode)}) does not match server PAYMONGO_MODE (${cfg.mode}).`,
+      });
+      return;
+    }
+
+    const nowIso = getNowIso();
+
+    if (parsedEvent.outcome === 'paid') {
+      if (
+        !parsedEvent.paymentId ||
+        typeof parsedEvent.amountCentavos !== 'number' ||
+        !parsedEvent.currency
+      ) {
+        res.status(400).json({ error: 'Paid webhook event is missing payment ID, amount, or currency.' });
+        return;
+      }
+
+      const confirmed = store.confirmOrderPaymentAtomically({
+        orderId: parsedEvent.orderId,
+        checkoutSessionId: parsedEvent.checkoutSessionId,
+        paymongoPaymentId: parsedEvent.paymentId,
+        paymongoEventId: parsedEvent.eventId,
+        amountCentavos: parsedEvent.amountCentavos,
+        currency: parsedEvent.currency,
+        livemode: parsedEvent.livemode,
+        paymentMethod: parsedEvent.paymentMethod,
+        paidAt: parsedEvent.paidAt,
+        nowIso,
+      });
+
+      if (!confirmed.ok) {
+        res.status(confirmed.status).json({ error: confirmed.error });
+        return;
+      }
+
+      await store.flushPersistence();
+      res.status(200).json({
+        received: true,
+        eventId: parsedEvent.eventId,
+        orderId: confirmed.order.id,
+        idempotentDuplicate: confirmed.idempotentDuplicate,
+      });
+      return;
+    }
+
+    if (parsedEvent.outcome === 'failed' && parsedEvent.orderId) {
+      store.markBillingOrderStatus(parsedEvent.orderId, 'failed', nowIso);
+      await store.flushPersistence();
+    }
+
+    res.status(200).json({
+      received: true,
+      eventId: parsedEvent.eventId,
+      outcome: parsedEvent.outcome,
+    });
+  });
 
   // ---------------------------------------------------------------------------
   // Super Administrator Platform Console Endpoints (strict role === 'super_admin')

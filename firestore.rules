@@ -39,16 +39,18 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
 
-      // Public self-registration can ONLY create a standard active 'user' on 'early_access'
+      // Public self-registration can ONLY create a standard active 'user' on 'free'
       allow create: if isSignedIn()
         && request.auth.uid == uid
         && request.resource.data.uid == uid
         && request.resource.data.role == 'user'
         && request.resource.data.status == 'active'
-        && request.resource.data.planId == 'early_access'
-        && request.resource.data.subscriptionStatus == 'active';
+        && request.resource.data.planId == 'free'
+        && request.resource.data.subscriptionStatus == 'active'
+        && request.resource.data.billingInterval == 'none'
+        && request.resource.data.subscriptionEndDate == null;
 
-      // Users can update only non-privileged profile fields (never role, status, plan, or entitlements)
+      // Users can update only non-privileged profile fields (never role, status, plan, expiry, or entitlements)
       allow update: if isSuperAdmin() || (
         isActiveUser()
         && request.auth.uid == uid
@@ -58,6 +60,8 @@ service cloud.firestore {
         && request.resource.data.planId == resource.data.planId
         && request.resource.data.subscriptionStatus == resource.data.subscriptionStatus
         && request.resource.data.billingInterval == resource.data.billingInterval
+        && request.resource.data.subscriptionStartDate == resource.data.subscriptionStartDate
+        && request.resource.data.subscriptionEndDate == resource.data.subscriptionEndDate
         && request.resource.data.entitlementVersion == resource.data.entitlementVersion
       );
 
@@ -124,6 +128,25 @@ service cloud.firestore {
     match /driveAuthorizations/{folderId} {
       allow read: if isOwner(resource.data.ownerId) || isSuperAdmin();
       allow write: if false; // Verified and written exclusively by server-side Drive API
+    }
+
+    // -------------------------------------------------------------------------
+    // Prepaid Billing Orders, Confirmed Payments & Gallery-Bound Event Passes
+    // Strictly written by trusted server backend after PayMongo verification
+    // -------------------------------------------------------------------------
+    match /billingOrders/{orderId} {
+      allow read: if isOwner(resource.data.ownerId) || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /billingPayments/{paymentId} {
+      allow read: if isOwner(resource.data.ownerId) || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /eventPasses/{passId} {
+      allow read: if isOwner(resource.data.ownerId) || isSuperAdmin();
+      allow write: if false;
     }
 
     // -------------------------------------------------------------------------

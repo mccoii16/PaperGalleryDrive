@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { PiclayaLogo } from './PiclayaLogo';
 import authEditorialImg from '../assets/images/auth_split_editorial_1796365500622.jpg';
 
 interface AuthSplitShellProps {
@@ -13,7 +14,7 @@ interface AuthSplitShellProps {
 }
 
 export function AuthSplitShell({
-  eyebrow = 'PAPERGALLERY STUDIO',
+  eyebrow = 'PICLAYA STUDIO',
   title,
   subtitle,
   children,
@@ -27,12 +28,7 @@ export function AuthSplitShell({
       <div className="lg:col-span-6 xl:col-span-6 flex flex-col justify-between px-6 sm:px-12 py-6 sm:py-8">
         <div className="flex items-center justify-between">
           <Link to="/" className="group flex flex-col">
-            <span className="font-editorial text-[25px] leading-none tracking-[-0.02em] text-[#171717]">
-              {publicSiteInfo.appName || 'PaperGallery'}
-            </span>
-            <span className="mt-1 text-[10px] uppercase tracking-[0.22em] text-[#6A625A]">
-              Drive-Powered Galleries
-            </span>
+            <PiclayaLogo variant="full" tone="light" size="md" />
           </Link>
 
           <Link
@@ -75,7 +71,7 @@ export function AuthSplitShell({
             Turn Google Drive folders into editorial client galleries in minutes.
           </p>
           <p className="mt-3 text-[11px] uppercase tracking-[0.22em] text-[#D4CEC6]">
-            {publicSiteInfo.appName || 'PaperGallery'} · Early Access
+            {publicSiteInfo.appName || 'Piclaya'} · Free to Start
           </p>
         </div>
       </div>

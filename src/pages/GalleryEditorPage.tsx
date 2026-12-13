@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Check,
@@ -27,9 +27,10 @@ import {
   Type,
   Undo2,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { WorkspaceApiError, useApp } from '../context/AppContext';
 import { GalleryRenderer } from '../components/GalleryRenderer';
 import { QrShareModal } from '../components/QrShareModal';
+import { UpgradeLimitModal } from '../components/UpgradeLimitModal';
 import { SafeImage } from '../components/SafeImage';
 import type {
   CoverStyle,
@@ -44,11 +45,13 @@ type InspectorTab = 'cover' | 'typography' | 'appearance' | 'layout' | 'branding
 
 export function GalleryEditorPage() {
   const { galleryId } = useParams<{ galleryId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     galleries,
     collections,
     media,
     settings,
+    billing,
     updateGallery,
     publishGallery,
     syncGalleryNow,
@@ -82,15 +85,34 @@ export function GalleryEditorPage() {
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [bottomPanelOpen, setBottomPanelOpen] = useState(true);
-  const [activeTab, setActiveTab] = useState<InspectorTab>('layout');
+  const initialTabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<InspectorTab>(
+    initialTabParam === 'branding' ||
+      initialTabParam === 'cover' ||
+      initialTabParam === 'typography' ||
+      initialTabParam === 'appearance' ||
+      initialTabParam === 'privacy'
+      ? initialTabParam
+      : 'layout',
+  );
   const [autosaveState, setAutosaveState] = useState<'saved' | 'saving' | 'unsaved'>('saved');
   const [publishing, setPublishing] = useState(false);
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [showLimitModal, setShowLimitModal] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [visibleStripCount, setVisibleStripCount] = useState(30);
+
+  const resumePublishRequested = searchParams.get('resumePublish') === '1';
+  const activeEventPassForGallery = useMemo(
+    () => (billing?.activeEventPasses || []).find((p) => p.galleryId === galleryId) || null,
+    [billing, galleryId],
+  );
+  const canRemoveAttributionForGallery = Boolean(
+    billing?.canRemoveAttribution || activeEventPassForGallery,
+  );
 
   const initializedIdRef = useRef<string | null>(null);
   const autosaveTimerRef = useRef<number | null>(null);
@@ -174,6 +196,17 @@ export function GalleryEditorPage() {
       await updateGallery(gallery.id, { draftConfig });
       await publishGallery(gallery.id);
       setAutosaveState('saved');
+      if (resumePublishRequested) {
+        const next = new URLSearchParams(searchParams);
+        next.delete('resumePublish');
+        setSearchParams(next, { replace: true });
+      }
+    } catch (err) {
+      if (err instanceof WorkspaceApiError && err.code === 'ACTIVE_GALLERY_LIMIT_REACHED') {
+        setShowLimitModal(true);
+      } else {
+        pushToast(err instanceof Error ? err.message : 'Unable to publish gallery.', 'error');
+      }
     } finally {
       setPublishing(false);
     }
@@ -265,20 +298,20 @@ export function GalleryEditorPage() {
         : 'w-full';
 
   return (
-    <div className="h-screen flex flex-col bg-[#ECEAE5] dark:bg-[#0D0D0C] text-[#191919] dark:text-[#F5F3EF] overflow-hidden">
+    <div className="h-screen flex flex-col bg-[#E6DDD0] text-[#201D1A] overflow-hidden">
       {/* Compact Creative Software Top Toolbar */}
-      <header className="h-14 px-3 sm:px-5 bg-[#F9F8F5] dark:bg-[#161514] border-b border-[#191919]/10 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
+      <header className="h-14 px-3 sm:px-5 bg-[#FCF8F2] border-b border-[#201D1A]/12 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/galleries"
             aria-label="Back to galleries"
-            className="w-8 h-8 flex items-center justify-center border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5 shrink-0"
+            className="w-8 h-8 rounded-full flex items-center justify-center border border-[#201D1A]/16 hover:bg-[#201D1A]/6 shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold truncate">{gallery.eventName}</h1>
-            <p className="text-[11px] text-[#6E6A67] dark:text-[#A9A4A0] truncate">
+            <h1 className="text-sm font-semibold truncate text-[#201D1A]">{gallery.eventName}</h1>
+            <p className="text-[11px] text-[#554F47] truncate">
               {autosaveState === 'saving'
                 ? 'Saving draft…'
                 : autosaveState === 'unsaved'
@@ -295,7 +328,7 @@ export function GalleryEditorPage() {
         </div>
 
         {/* Center: Viewport Preview Controls */}
-        <div className="hidden md:flex items-center gap-1 p-0.5 border border-[#191919]/12 dark:border-white/12 bg-white dark:bg-[#1E1D1B]">
+        <div className="hidden md:flex items-center gap-1 p-0.5 rounded-full border border-[#201D1A]/14 bg-[#F7F1E7]">
           {[
             { id: 'desktop' as const, icon: Monitor, label: 'Desktop preview' },
             { id: 'tablet' as const, icon: Tablet, label: 'Tablet preview' },
@@ -309,10 +342,8 @@ export function GalleryEditorPage() {
                 onClick={() => setViewport(vp.id)}
                 aria-label={vp.label}
                 aria-pressed={viewport === vp.id}
-                className={`px-2.5 py-1.5 text-xs flex items-center gap-1 transition-colors ${
-                  viewport === vp.id
-                    ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
-                    : 'text-[#6E6A67] dark:text-[#A9A4A0]'
+                className={`px-2.5 py-1.5 rounded-full text-xs flex items-center gap-1 transition-colors cursor-pointer ${
+                  viewport === vp.id ? 'bg-[#172820] text-[#FFFBF5]' : 'text-[#554F47]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -328,7 +359,7 @@ export function GalleryEditorPage() {
             onClick={handleUndo}
             disabled={historyIndex <= 0}
             aria-label="Undo change"
-            className="w-8 h-8 flex items-center justify-center border border-[#191919]/12 dark:border-white/12 disabled:opacity-35 hover:bg-[#191919]/5 dark:hover:bg-white/5"
+            className="w-8 h-8 rounded-full flex items-center justify-center border border-[#201D1A]/16 disabled:opacity-35 hover:bg-[#201D1A]/6 cursor-pointer"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -337,7 +368,7 @@ export function GalleryEditorPage() {
             onClick={handleRedo}
             disabled={historyIndex >= history.length - 1}
             aria-label="Redo change"
-            className="w-8 h-8 flex items-center justify-center border border-[#191919]/12 dark:border-white/12 disabled:opacity-35 hover:bg-[#191919]/5 dark:hover:bg-white/5"
+            className="w-8 h-8 rounded-full flex items-center justify-center border border-[#201D1A]/16 disabled:opacity-35 hover:bg-[#201D1A]/6 cursor-pointer"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
@@ -345,7 +376,7 @@ export function GalleryEditorPage() {
             type="button"
             onClick={handleResetDefaults}
             aria-label="Reset design settings"
-            className="hidden sm:flex w-8 h-8 items-center justify-center border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5"
+            className="hidden sm:flex w-8 h-8 rounded-full items-center justify-center border border-[#201D1A]/16 hover:bg-[#201D1A]/6 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -356,14 +387,14 @@ export function GalleryEditorPage() {
                 type="button"
                 onClick={() => setShowQrModal(true)}
                 aria-label="Share QR code"
-                className="w-8 h-8 flex items-center justify-center border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5"
+                className="w-8 h-8 rounded-full flex items-center justify-center border border-[#201D1A]/16 hover:bg-[#201D1A]/6 cursor-pointer"
               >
                 <QrCode className="w-3.5 h-3.5" />
               </button>
               <Link
                 to={`/g/${encodeURIComponent(gallery.slug)}`}
                 aria-label="Open published gallery"
-                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5 whitespace-nowrap"
+                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs border border-[#201D1A]/16 hover:bg-[#201D1A]/6 whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> Live
               </Link>
@@ -374,7 +405,7 @@ export function GalleryEditorPage() {
             type="button"
             onClick={() => setInspectorOpen((o) => !o)}
             aria-label={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#191919]/12 dark:border-white/12 hover:bg-[#191919]/5 dark:hover:bg-white/5 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs border border-[#201D1A]/16 hover:bg-[#201D1A]/6 whitespace-nowrap cursor-pointer"
           >
             {inspectorOpen ? (
               <PanelRightClose className="w-3.5 h-3.5" />
@@ -388,7 +419,7 @@ export function GalleryEditorPage() {
             type="button"
             disabled={publishing}
             onClick={() => void handlePublish()}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-medium bg-[#A33F30] text-[#FFFBF5] hover:bg-[#8A3326] disabled:opacity-50 whitespace-nowrap cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
             {publishing
@@ -400,30 +431,56 @@ export function GalleryEditorPage() {
         </div>
       </header>
 
+      {resumePublishRequested && gallery.status !== 'published' && (
+        <div className="pg-surface-forest px-4 sm:px-6 py-2.5 bg-[#172820] text-[#FFFBF5] text-xs flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <span>
+            {activeEventPassForGallery
+              ? 'Your 60-day Event Pass is active for this gallery. Click Publish Gallery to make it live.'
+              : 'Your upgrade is active. Click Publish Gallery to make this draft live.'}
+          </span>
+          <button
+            type="button"
+            disabled={publishing}
+            onClick={() => void handlePublish()}
+            className="px-4 py-1.5 rounded-full bg-[#F3AE93] text-[#172820] font-semibold hover:bg-[#ECA082] disabled:opacity-50 cursor-pointer"
+          >
+            {publishing ? 'Publishing…' : 'Publish Gallery Now'}
+          </button>
+        </div>
+      )}
+
       {/* Main Editor Body: Live Preview Canvas + Collapsible Inspector */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Central Live Preview Stage */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <div className="flex-1 overflow-y-auto p-3 sm:p-6 flex justify-center items-start">
             <div
-              className={`${previewWidthClass} bg-white dark:bg-[#141413] border border-[#191919]/15 dark:border-white/15 shadow-lg overflow-hidden transition-all duration-300`}
+              className={`${previewWidthClass} bg-[#F7F1E7] border border-[#201D1A]/16 shadow-lg overflow-hidden transition-all duration-300`}
             >
               <GalleryRenderer
                 eventName={gallery.eventName}
                 eventDate={gallery.eventDate}
                 description={gallery.description}
+                accessMode={gallery.accessMode}
+                isSampleDemo={gallery.isSampleDemo}
                 config={draftConfig}
                 collections={galleryCollections}
                 media={publicPreviewMedia}
                 allowIndividualDownload={gallery.allowIndividualDownload}
                 allowBulkDownload={gallery.allowBulkDownload}
+                showPlatformAttribution={
+                  !(
+                    canRemoveAttributionForGallery &&
+                    Boolean(settings.hidePlatformAttribution || draftConfig.hidePlatformAttribution)
+                  )
+                }
                 isPreview
               />
             </div>
           </div>
 
           {/* Collapsible Bottom Photo Collection Panel */}
-          <div className="bg-[#F9F8F5] dark:bg-[#161514] border-t border-[#191919]/10 dark:border-white/10 shrink-0">
+          <div className="bg-[#FCF8F2] border-t border-[#201D1A]/12 shrink-0">
             <div className="px-4 h-10 flex items-center justify-between gap-4">
               <button
                 type="button"
@@ -1026,6 +1083,61 @@ export function GalleryEditorPage() {
                       className="w-full px-3 py-2 bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12"
                     />
                   </label>
+
+                  {/* Freelancer Branding Tool: Remove Piclaya Attribution */}
+                  <div className="pt-4 mt-2 border-t border-[#191919]/10 dark:border-white/10 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-xs">Studio white-label branding</span>
+                      <span className="text-[10px] font-medium px-2 py-0.5 bg-[#195451]/12 text-[#195451] dark:text-[#9FD1CD]">
+                        {canRemoveAttributionForGallery ? 'Unlocked' : 'Freelancer · ₱299/mo'}
+                      </span>
+                    </div>
+
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draftConfig.hidePlatformAttribution)}
+                        onChange={(e) =>
+                          applyConfigPatch({ hidePlatformAttribution: e.target.checked })
+                        }
+                        className="mt-0.5 accent-[#195451]"
+                      />
+                      <span className="leading-relaxed">
+                        Remove &ldquo;Powered by Piclaya&rdquo; attribution on this live gallery
+                      </span>
+                    </label>
+
+                    {!canRemoveAttributionForGallery && (
+                      <div className="p-3 border border-[#195451]/25 bg-[#FAF6EE] dark:bg-[#1E1D1B] text-[#142D2B] dark:text-[#F5F3EF] space-y-2">
+                        <p className="text-[11px] leading-relaxed">
+                          Your draft setting is saved automatically. Upgrade to{' '}
+                          <strong>Freelancer (Pay ₱299 for one month)</strong> or add a{' '}
+                          <strong>₱149 Event Pass</strong> to remove Piclaya attribution on the
+                          live guest page—then return right here to publish.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <Link
+                            to={`/billing?package=freelancer&period=monthly&returnTo=${encodeURIComponent(
+                              `/editor/${gallery.id}?tab=branding`,
+                            )}`}
+                            className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium rounded-full bg-[#B84634] text-[#FFFAF6] hover:bg-[#9E3929]"
+                          >
+                            Pay ₱299 for one month
+                          </Link>
+                          <Link
+                            to={`/billing?package=event-pass&galleryId=${encodeURIComponent(
+                              gallery.id,
+                            )}&returnTo=${encodeURIComponent(
+                              `/editor/${gallery.id}?tab=branding`,
+                            )}`}
+                            className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium rounded-full border border-[#195451]/35 text-[#195451] dark:text-[#9FD1CD]"
+                          >
+                            ₱149 Event Pass
+                          </Link>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1076,7 +1188,7 @@ export function GalleryEditorPage() {
                       {gallery.accessMode === 'unlisted'
                         ? 'Anyone with the unique link or QR code can view without logging in.'
                         : gallery.accessMode === 'password'
-                          ? 'Visitors unlock with the gallery password—no PaperGallery account needed.'
+                          ? 'Visitors unlock with the gallery password—no Piclaya account needed.'
                           : 'Private: only your signed-in account can view this gallery.'}
                     </p>
                   </div>
@@ -1189,6 +1301,15 @@ export function GalleryEditorPage() {
           onCopySuccess={(msg) => pushToast(msg, 'success')}
         />
       )}
+
+      <UpgradeLimitModal
+        open={showLimitModal}
+        onClose={() => setShowLimitModal(false)}
+        targetGalleryId={gallery.id}
+        targetGalleryName={gallery.eventName}
+        returnPath={`/editor/${encodeURIComponent(gallery.id)}?resumePublish=1`}
+        onRetryPublish={handlePublish}
+      />
     </div>
   );
 }

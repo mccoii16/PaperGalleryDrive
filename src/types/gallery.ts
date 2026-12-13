@@ -200,6 +200,7 @@ export interface GalleryDesignConfig {
   bookingCtaLabel: string;
   footerMessage: string;
   welcomeMessage: string;
+  hidePlatformAttribution?: boolean;
 }
 
 export interface GalleryCollection {
@@ -358,6 +359,7 @@ export interface PublicGalleryResponse {
     maxZipFiles: number;
     maxZipMb: number;
     showPlatformAttribution: boolean;
+    isSampleDemo?: boolean;
     autoSyncEnabled?: boolean;
     driveLastSyncedAt?: string;
   };
@@ -379,10 +381,116 @@ export interface PersistenceStatus {
   lastError: string | null;
 }
 
+export type PayMongoMode = 'test' | 'live';
+
+export type PaidPackageId = 'freelancer' | 'studio' | 'event-pass';
+
+export type CheckoutBillingPeriod = 'monthly' | 'annual' | 'one_time_60d';
+
+export type BillingOrderStatus = 'pending' | 'paid' | 'canceled' | 'failed' | 'expired';
+
+export interface BillingOrder {
+  id: string;
+  ownerId: string;
+  packageId: PaidPackageId;
+  billingPeriod: CheckoutBillingPeriod;
+  galleryId: string | null;
+  galleryName: string | null;
+  amountPhp: number;
+  amountCentavos: number;
+  currency: 'PHP';
+  mode: PayMongoMode;
+  status: BillingOrderStatus;
+  checkoutSessionId: string | null;
+  checkoutUrl: string | null;
+  paymentId: string | null;
+  paymentMethod: string | null;
+  grantedAccessStartAt: string | null;
+  grantedAccessEndAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  paidAt: string | null;
+}
+
+export interface BillingPayment {
+  id: string;
+  orderId: string;
+  ownerId: string;
+  packageId: PaidPackageId;
+  billingPeriod: CheckoutBillingPeriod;
+  galleryId: string | null;
+  paymongoPaymentId: string;
+  paymongoEventId: string | null;
+  checkoutSessionId: string;
+  amountPhp: number;
+  amountCentavos: number;
+  currency: 'PHP';
+  mode: PayMongoMode;
+  paymentMethod: string | null;
+  accessStartAt: string;
+  accessEndAt: string;
+  paidAt: string;
+  createdAt: string;
+}
+
+export interface EventPassGrant {
+  id: string;
+  ownerId: string;
+  galleryId: string;
+  galleryName: string;
+  orderId: string;
+  paymentId: string;
+  status: 'active' | 'expired';
+  startsAt: string;
+  expiresAt: string;
+  archivedAtExpiry: boolean;
+  createdAt: string;
+}
+
+export interface WorkspaceBillingSummary {
+  effectivePlanId: string;
+  effectivePlanName: string;
+  isGrandfatheredEarlyAccess: boolean;
+  canRemoveAttribution: boolean;
+  activeGalleriesCount: number;
+  baseActiveGalleriesCount: number;
+  draftGalleriesCount: number;
+  archivedGalleriesCount: number;
+  activeGalleriesLimit: number | null;
+  activeEventPassesCount: number;
+  isOverFreeLimitAfterExpiry: boolean;
+  paidThroughAt: string | null;
+  lastExpiredPlanId: string | null;
+  lastExpiredAt: string | null;
+  billingMode: PayMongoMode;
+  paymongoConfigured: boolean;
+  paymentMethods: string[];
+  activeEventPasses: EventPassGrant[];
+  expiredEventPasses: EventPassGrant[];
+  orders: BillingOrder[];
+  payments: BillingPayment[];
+  rolloutPolicy: {
+    newSignupsDefaultPlanId: string;
+    existingEarlyAccessPolicy: string;
+    prepaidRenewalPolicy: string;
+  };
+}
+
+export interface ActiveGalleryLimitErrorPayload {
+  code: 'ACTIVE_GALLERY_LIMIT_REACHED' | 'FREELANCER_FEATURE_REQUIRED';
+  error: string;
+  activeCount?: number;
+  limit?: number;
+  planId?: string;
+  galleryId?: string;
+  feature?: string;
+}
+
 export interface WorkspaceBootstrapPayload {
   userProfile: UserProfile;
   plan: PlanDefinition;
   entitlements: PlanEntitlements;
+  billing?: WorkspaceBillingSummary;
   platformSettings: PlatformSettings;
   settings: AppSettings;
   galleries: GalleryRecord[];

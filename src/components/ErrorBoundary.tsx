@@ -19,15 +19,15 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   componentDidCatch(error: Error) {
-    console.error('PaperGallery ErrorBoundary caught:', error);
+    console.error('Piclaya ErrorBoundary caught:', error);
   }
 
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-[#F9F8F5] dark:bg-[#121211] px-6">
-          <div className="max-w-md w-full border border-[#191919]/10 dark:border-white/10 bg-white dark:bg-[#1A1918] p-8 text-center">
-            <p className="text-xs tracking-wide text-[#96918E] mb-2">PaperGallery by Paper Dreams Cebu</p>
+        <div className="min-h-screen flex items-center justify-center bg-[#FAF9FF] dark:bg-[#101014] px-6">
+          <div className="max-w-md w-full rounded-2xl border border-[#E7E5EF] dark:border-white/10 bg-white dark:bg-[#1A1918] p-8 text-center">
+            <p className="text-xs font-semibold tracking-wide text-[#7020F8] mb-2">Piclaya</p>
             <h1 className="font-editorial text-3xl text-[#191919] dark:text-[#F5F3EF] mb-3">
               Something interrupted this view
             </h1>

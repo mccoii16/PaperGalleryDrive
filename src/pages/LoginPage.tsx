@@ -25,7 +25,7 @@ export function LoginPage() {
   const safeNext = isSafeInternalPath(rawNext);
 
   useEffect(() => {
-    document.title = 'Sign In · PaperGallery';
+    document.title = 'Sign In · Piclaya';
   }, []);
 
   const redirectAfterAuth = () => {
@@ -210,7 +210,7 @@ export function LoginPage() {
       </button>
 
       <p className="mt-7 text-[13px] text-[#4E4842] text-center">
-        New to PaperGallery?{' '}
+        New to Piclaya?{' '}
         <Link
           to={registerHref}
           className="font-medium text-[#171717] underline underline-offset-4 hover:text-[#7A3E48]"

@@ -2,6 +2,8 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   AppSettings,
+  BillingOrder,
+  CheckoutBillingPeriod,
   DailyAnalyticsPoint,
   DriveFolderAuthorization,
   DriveProviderStatus,
@@ -9,12 +11,15 @@ import type {
   GalleryCollection,
   GalleryMediaItem,
   GalleryRecord,
+  PaidPackageId,
+  PayMongoMode,
   PersistenceStatus,
   PlanDefinition,
   PlanEntitlements,
   PlatformSettings,
   PublicSiteInfo,
   UserProfile,
+  WorkspaceBillingSummary,
   WorkspaceBootstrapPayload,
 } from '../types/gallery';
 import {
@@ -29,6 +34,65 @@ export interface ToastMessage {
   id: string;
   message: string;
   tone: 'info' | 'success' | 'error';
+}
+
+export class WorkspaceApiError extends Error {
+  status: number;
+  code?: 'ACTIVE_GALLERY_LIMIT_REACHED' | 'FREELANCER_FEATURE_REQUIRED' | string;
+  activeCount?: number;
+  limit?: number;
+  planId?: string;
+  galleryId?: string;
+  feature?: string;
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      code?: string;
+      activeCount?: number;
+      limit?: number;
+      planId?: string;
+      galleryId?: string;
+      feature?: string;
+    },
+  ) {
+    super(message);
+    this.name = 'WorkspaceApiError';
+    this.status = options.status;
+    this.code = options.code;
+    this.activeCount = options.activeCount;
+    this.limit = options.limit;
+    this.planId = options.planId;
+    this.galleryId = options.galleryId;
+    this.feature = options.feature;
+  }
+}
+
+export interface StartCheckoutPayload {
+  packageId: PaidPackageId;
+  billingPeriod: CheckoutBillingPeriod;
+  galleryId?: string;
+  returnPath?: string;
+}
+
+export interface StartCheckoutResult {
+  ok: true;
+  orderId: string;
+  checkoutUrl: string;
+  mode: PayMongoMode;
+  amountPhp: number;
+  durationLabel: string;
+  accessEndDatePreview: string;
+  order: BillingOrder;
+}
+
+export interface ReconcileOrderResult {
+  ok: boolean;
+  reconciled: boolean;
+  order: BillingOrder;
+  billing: WorkspaceBillingSummary;
+  message?: string;
 }
 
 export interface DriveSyncResult {
@@ -59,6 +123,7 @@ interface AppContextValue {
   userProfile: UserProfile | null;
   plan: PlanDefinition | null;
   entitlements: PlanEntitlements | null;
+  billing: WorkspaceBillingSummary | null;
   platformSettings: PlatformSettings | null;
   isSuperAdmin: boolean;
   publicSiteInfo: PublicSiteInfo;
@@ -81,6 +146,11 @@ interface AppContextValue {
   signInWithGoogle: () => Promise<UserProfile | null>;
   signOutAccount: () => Promise<void>;
   refreshBootstrap: () => Promise<void>;
+  refreshBilling: () => Promise<WorkspaceBillingSummary | null>;
+  startBillingCheckout: (payload: StartCheckoutPayload) => Promise<StartCheckoutResult>;
+  fetchBillingOrder: (orderId: string) => Promise<{ order: BillingOrder; billing: WorkspaceBillingSummary }>;
+  reconcileBillingOrder: (orderId: string) => Promise<ReconcileOrderResult>;
+  cancelBillingOrder: (orderId: string) => Promise<{ order: BillingOrder; billing: WorkspaceBillingSummary }>;
   createGallery: (payload: {
     gallery: Omit<
       GalleryRecord,
@@ -110,30 +180,30 @@ interface AppContextValue {
 }
 
 const DEFAULT_PUBLIC_SITE: PublicSiteInfo = {
-  appName: 'PaperGallery',
-  brandingTagline: 'Editorial photography galleries powered directly by your Google Drive.',
+  appName: 'Piclaya',
+  brandingTagline: 'Turn Google Drive folders into professional photo galleries.',
   earlyAccessEnabled: true,
-  earlyAccessBannerText: 'Free access to all features during early access.',
+  earlyAccessBannerText: 'All available features are free during early access. No payment is required today.',
   registrationOpen: true,
   supportEmail: 'hello@papergallery.app',
-  businessName: 'PaperGallery',
-  logoText: 'PaperGallery',
+  businessName: 'Piclaya',
+  logoText: 'Piclaya',
   contactEmail: 'hello@papergallery.app',
   websiteUrl: '',
   facebookUrl: '',
   messengerUrl: '',
-  footerMessage: 'PaperGallery — Editorial photography galleries powered by Google Drive.',
+  footerMessage: 'Piclaya — Turn Google Drive folders into professional photo galleries.',
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
   businessName: 'Photography Studio',
-  logoText: 'PaperGallery',
+  logoText: 'Piclaya',
   logoUrl: '',
   contactEmail: '',
   websiteUrl: '',
   facebookUrl: '',
   messengerUrl: '',
-  footerMessage: 'Photographs delivered with PaperGallery.',
+  footerMessage: 'Photographs delivered with Piclaya.',
   publicBaseUrl: '',
   defaultExpirationDays: 90,
   defaultAllowIndividualDownload: true,
@@ -166,6 +236,21 @@ const DEFAULT_PERSISTENCE: PersistenceStatus = {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
+function toWorkspaceApiError(status: number, data: Record<string, unknown>, fallback: string): WorkspaceApiError {
+  return new WorkspaceApiError(
+    typeof data.error === 'string' && data.error ? data.error : fallback,
+    {
+      status,
+      code: typeof data.code === 'string' ? data.code : undefined,
+      activeCount: typeof data.activeCount === 'number' ? data.activeCount : undefined,
+      limit: typeof data.limit === 'number' ? data.limit : undefined,
+      planId: typeof data.planId === 'string' ? data.planId : undefined,
+      galleryId: typeof data.galleryId === 'string' ? data.galleryId : undefined,
+      feature: typeof data.feature === 'string' ? data.feature : undefined,
+    },
+  );
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -174,6 +259,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [plan, setPlan] = useState<PlanDefinition | null>(null);
   const [entitlements, setEntitlements] = useState<PlanEntitlements | null>(null);
+  const [billing, setBilling] = useState<WorkspaceBillingSummary | null>(null);
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings | null>(null);
   const [publicSiteInfo, setPublicSiteInfo] = useState<PublicSiteInfo>(DEFAULT_PUBLIC_SITE);
   const [galleries, setGalleries] = useState<GalleryRecord[]>([]);
@@ -247,6 +333,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSettings(DEFAULT_SETTINGS);
     setPlan(null);
     setEntitlements(null);
+    setBilling(null);
     setError(null);
   }, []);
 
@@ -271,6 +358,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setUserProfile(data.userProfile);
       setPlan(data.plan);
       setEntitlements(data.entitlements);
+      setBilling(data.billing || null);
       setPlatformSettings(data.platformSettings);
       setGalleries(data.galleries);
       setCollections(data.collections);
@@ -290,6 +378,93 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [clearWorkspaceData, getAuthHeaders]);
 
+  const refreshBilling = useCallback(async (): Promise<WorkspaceBillingSummary | null> => {
+    const headers = await getAuthHeaders();
+    if (!headers.Authorization) return null;
+    const res = await fetch('/api/billing/summary', { headers, cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { billing?: WorkspaceBillingSummary };
+    if (data.billing) {
+      setBilling(data.billing);
+      return data.billing;
+    }
+    return null;
+  }, [getAuthHeaders]);
+
+  const startBillingCheckout = useCallback(
+    async (payload: StartCheckoutPayload): Promise<StartCheckoutResult> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/billing/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Unable to start PayMongo checkout.');
+      }
+      return data as unknown as StartCheckoutResult;
+    },
+    [getAuthHeaders],
+  );
+
+  const fetchBillingOrder = useCallback(
+    async (orderId: string): Promise<{ order: BillingOrder; billing: WorkspaceBillingSummary }> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/billing/orders/${encodeURIComponent(orderId)}`, {
+        headers,
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Unable to load payment order.');
+      }
+      const typed = data as unknown as { order: BillingOrder; billing: WorkspaceBillingSummary };
+      if (typed.billing) setBilling(typed.billing);
+      return typed;
+    },
+    [getAuthHeaders],
+  );
+
+  const reconcileBillingOrder = useCallback(
+    async (orderId: string): Promise<ReconcileOrderResult> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/billing/orders/${encodeURIComponent(orderId)}/reconcile`, {
+        method: 'POST',
+        headers,
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Unable to confirm payment status.');
+      }
+      const typed = data as unknown as ReconcileOrderResult;
+      if (typed.billing) setBilling(typed.billing);
+      if (typed.order?.status === 'paid') {
+        await refreshBootstrap();
+      }
+      return typed;
+    },
+    [getAuthHeaders, refreshBootstrap],
+  );
+
+  const cancelBillingOrder = useCallback(
+    async (orderId: string): Promise<{ order: BillingOrder; billing: WorkspaceBillingSummary }> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/billing/orders/${encodeURIComponent(orderId)}/cancel`, {
+        method: 'POST',
+        headers,
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Unable to cancel checkout order.');
+      }
+      const typed = data as unknown as { order: BillingOrder; billing: WorkspaceBillingSummary };
+      if (typed.billing) setBilling(typed.billing);
+      return typed;
+    },
+    [getAuthHeaders],
+  );
+
   const syncUserSession = useCallback(
     async (fullNameOverride?: string): Promise<UserProfile | null> => {
       const headers = await getAuthHeaders(true);
@@ -308,6 +483,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         profile?: UserProfile;
         plan?: PlanDefinition;
         entitlements?: PlanEntitlements;
+        billing?: WorkspaceBillingSummary;
         error?: string;
       };
 
@@ -321,6 +497,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setUserProfile(data.profile);
       if (data.plan) setPlan(data.plan);
       if (data.entitlements) setEntitlements(data.entitlements);
+      if (data.billing) setBilling(data.billing);
 
       if (data.profile.status === 'active') {
         await refreshBootstrap();
@@ -375,11 +552,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create gallery.');
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Failed to create gallery.');
+      }
       await refreshBootstrap();
-      pushToast(`Gallery "${data.gallery.eventName}" created.`, 'success');
-      return data.gallery as GalleryRecord;
+      const created = data.gallery as GalleryRecord;
+      pushToast(`Gallery "${created.eventName}" created.`, 'success');
+      return created;
     },
     [getAuthHeaders, pushToast, refreshBootstrap],
   );
@@ -392,15 +572,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(patch),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save gallery updates.');
-      setGalleries((prev) => prev.map((g) => (g.id === id ? data.gallery : g)));
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Failed to save gallery updates.');
+      }
+      const updated = data.gallery as GalleryRecord;
+      setGalleries((prev) => prev.map((g) => (g.id === id ? updated : g)));
       if (patch.collections || patch.media) {
         await refreshBootstrap();
+      } else if (patch.status !== undefined || patch.expiresAt !== undefined) {
+        void refreshBilling();
       }
-      return data.gallery as GalleryRecord;
+      return updated;
     },
-    [getAuthHeaders, refreshBootstrap],
+    [getAuthHeaders, refreshBilling, refreshBootstrap],
   );
 
   const publishGallery = useCallback(
@@ -410,13 +595,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         method: 'POST',
         headers,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to publish gallery.');
-      setGalleries((prev) => prev.map((g) => (g.id === id ? data.gallery : g)));
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Failed to publish gallery.');
+      }
+      const published = data.gallery as GalleryRecord;
+      setGalleries((prev) => prev.map((g) => (g.id === id ? published : g)));
+      void refreshBilling();
       pushToast('Gallery published live.', 'success');
-      return data.gallery as GalleryRecord;
+      return published;
     },
-    [getAuthHeaders, pushToast],
+    [getAuthHeaders, pushToast, refreshBilling],
   );
 
   const duplicateGallery = useCallback(
@@ -426,11 +615,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         method: 'POST',
         headers,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to duplicate gallery.');
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Failed to duplicate gallery.');
+      }
       await refreshBootstrap();
-      pushToast(`Duplicated "${data.gallery.eventName}".`, 'success');
-      return data.gallery as GalleryRecord;
+      const duplicated = data.gallery as GalleryRecord;
+      pushToast(`Duplicated "${duplicated.eventName}".`, 'success');
+      return duplicated;
     },
     [getAuthHeaders, pushToast, refreshBootstrap],
   );
@@ -453,8 +645,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers,
       });
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Failed to delete gallery.');
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        throw toWorkspaceApiError(res.status, data, 'Failed to delete gallery.');
       }
       await refreshBootstrap();
       pushToast('Gallery deleted. Original Google Drive files were not modified.', 'info');
@@ -483,11 +675,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(patch),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to update settings.');
-      setSettings(data.settings);
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Failed to update settings.');
+      }
+      const nextSettings = data.settings as AppSettings;
+      setSettings(nextSettings);
       pushToast('Workspace settings saved.', 'success');
-      return data.settings as AppSettings;
+      return nextSettings;
     },
     [getAuthHeaders, pushToast],
   );
@@ -586,6 +781,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         userProfile,
         plan,
         entitlements,
+        billing,
         platformSettings,
         isSuperAdmin,
         publicSiteInfo,
@@ -608,6 +804,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         signInWithGoogle,
         signOutAccount,
         refreshBootstrap,
+        refreshBilling,
+        startBillingCheckout,
+        fetchBillingOrder,
+        reconcileBillingOrder,
+        cancelBillingOrder,
         createGallery,
         updateGallery,
         publishGallery,

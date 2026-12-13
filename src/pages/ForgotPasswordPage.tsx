@@ -44,7 +44,7 @@ export function ForgotPasswordPage() {
     <AuthSplitShell
       eyebrow="ACCOUNT RECOVERY"
       title="Reset your password."
-      subtitle="Enter the email address associated with your PaperGallery account and we will send you a password reset link."
+      subtitle="Enter the email address associated with your Piclaya account and we will send you a password reset link."
       footer={
         <div className="flex items-center justify-between text-[13px] text-[#6A625A]">
           <span>Remembered your password?</span>

@@ -33,28 +33,48 @@ test('annual savings match exact PHP amounts compared with 12 monthly payments',
   assert.equal(calculateAnnualSavings(studio.monthlyPricePhp, studio.annualPricePhp), 1398);
 });
 
-test('Monthly and Annual views display exact prices, savings, and preserve Free and Event Pass', () => {
+test('Monthly and Annual prepaid views display exact prices, CTA wording, access end dates, and preserve Free and Event Pass', () => {
+  const refDate = new Date('2026-05-01T00:00:00.000Z');
   const free = SUBSCRIPTION_PACKAGES.find((p) => p.id === 'free')!;
   const freelancer = SUBSCRIPTION_PACKAGES.find((p) => p.id === 'freelancer')!;
   const studio = SUBSCRIPTION_PACKAGES.find((p) => p.id === 'studio')!;
 
+  // Checkout enablement honesty: Freelancer & Event Pass enabled, Studio disabled until team tools launch
+  assert.equal(free.checkoutEnabled, false);
+  assert.equal(freelancer.checkoutEnabled, true);
+  assert.equal(EVENT_PASS_PACKAGE.checkoutEnabled, true);
+  assert.equal(studio.checkoutEnabled, false);
+  assert.ok(studio.checkoutDisabledReason && studio.checkoutDisabledReason.length > 10);
+
   // Monthly view
-  assert.equal(getPackageDisplayPrice(free, 'monthly').primaryPrice, '₱0');
-  assert.equal(getPackageDisplayPrice(freelancer, 'monthly').primaryPrice, '₱299');
-  assert.equal(getPackageDisplayPrice(freelancer, 'monthly').unitSuffix, '/month');
-  assert.equal(getPackageDisplayPrice(studio, 'monthly').primaryPrice, '₱699');
-  assert.equal(getPackageDisplayPrice(studio, 'monthly').unitSuffix, '/month');
+  const freeMonthly = getPackageDisplayPrice(free, 'monthly', refDate);
+  const freelancerMonthly = getPackageDisplayPrice(freelancer, 'monthly', refDate);
+  const studioMonthly = getPackageDisplayPrice(studio, 'monthly', refDate);
+
+  assert.equal(freeMonthly.primaryPrice, '₱0');
+  assert.equal(freeMonthly.accessEndDateLabel, null);
+  assert.equal(freelancerMonthly.primaryPrice, '₱299');
+  assert.equal(freelancerMonthly.unitSuffix, '/month');
+  assert.equal(freelancerMonthly.prepaidCtaLabel, 'Pay ₱299 for one month');
+  assert.match(freelancerMonthly.billingPeriodLabel, /manual renewal/i);
+  assert.ok(freelancerMonthly.accessEndDateLabel && /Jun 1, 2026/i.test(freelancerMonthly.accessEndDateLabel));
+
+  assert.equal(studioMonthly.primaryPrice, '₱699');
+  assert.equal(studioMonthly.unitSuffix, '/month');
+  assert.equal(studioMonthly.prepaidCtaLabel, 'Studio coming soon');
 
   // Annual view
-  const freeAnnual = getPackageDisplayPrice(free, 'annual');
-  const freelancerAnnual = getPackageDisplayPrice(freelancer, 'annual');
-  const studioAnnual = getPackageDisplayPrice(studio, 'annual');
+  const freeAnnual = getPackageDisplayPrice(free, 'annual', refDate);
+  const freelancerAnnual = getPackageDisplayPrice(freelancer, 'annual', refDate);
+  const studioAnnual = getPackageDisplayPrice(studio, 'annual', refDate);
 
   assert.equal(freeAnnual.primaryPrice, '₱0');
   assert.equal(freelancerAnnual.primaryPrice, '₱2,990');
   assert.equal(freelancerAnnual.unitSuffix, '/year');
+  assert.equal(freelancerAnnual.prepaidCtaLabel, 'Pay ₱2,990 for one year');
   assert.equal(freelancerAnnual.savingsAmountPhp, 598);
   assert.match(freelancerAnnual.savingsText || '', /₱598/);
+  assert.ok(freelancerAnnual.accessEndDateLabel && /May 1, 2027/i.test(freelancerAnnual.accessEndDateLabel));
 
   assert.equal(studioAnnual.primaryPrice, '₱6,990');
   assert.equal(studioAnnual.unitSuffix, '/year');
@@ -62,13 +82,15 @@ test('Monthly and Annual views display exact prices, savings, and preserve Free 
   assert.match(studioAnnual.savingsText || '', /₱1,398/);
 
   // Event Pass stays identical in both billing periods
-  const eventMonthly = getPackageDisplayPrice(EVENT_PASS_PACKAGE, 'monthly');
-  const eventAnnual = getPackageDisplayPrice(EVENT_PASS_PACKAGE, 'annual');
+  const eventMonthly = getPackageDisplayPrice(EVENT_PASS_PACKAGE, 'monthly', refDate);
+  const eventAnnual = getPackageDisplayPrice(EVENT_PASS_PACKAGE, 'annual', refDate);
   assert.deepEqual(eventMonthly, eventAnnual);
   assert.equal(eventMonthly.primaryPrice, '₱149');
-  assert.equal(eventMonthly.billingPeriodLabel, 'per event · one-time');
+  assert.equal(eventMonthly.prepaidCtaLabel, 'Pay ₱149 for 60 days');
+  assert.match(eventMonthly.billingPeriodLabel, /one-time prepaid/i);
   assert.equal(eventMonthly.secondaryContext, 'Valid 60 days from activation');
   assert.equal(eventMonthly.variesByBillingPeriod, false);
+  assert.ok(eventMonthly.accessEndDateLabel && /Jun 30, 2026/i.test(eventMonthly.accessEndDateLabel));
 });
 
 test('single-source config contains exact limits, examples, definition, and 4 comparison tasks', () => {

@@ -11,6 +11,7 @@ import {
   Plus,
   QrCode,
   Search,
+  Ticket,
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -18,6 +19,7 @@ import { SafeImage } from '../components/SafeImage';
 import { QrShareModal } from '../components/QrShareModal';
 import type { EventCategory, GalleryRecord, GalleryStatus } from '../types/gallery';
 import { daysUntilExpiration, formatEventDate } from '../utils/galleryUtils';
+import { formatAccessEndDate } from '../../shared/planCatalog';
 
 const CATEGORIES: Array<'All' | EventCategory> = [
   'All',
@@ -36,11 +38,20 @@ export function GalleriesPage() {
     galleries,
     media,
     settings,
+    billing,
     duplicateGallery,
     archiveGallery,
     deleteGallery,
     pushToast,
   } = useApp();
+
+  const activePassByGalleryId = useMemo(() => {
+    const map = new Map<string, { expiresAt: string }>();
+    for (const pass of billing?.activeEventPasses || []) {
+      map.set(pass.galleryId, { expiresAt: pass.expiresAt });
+    }
+    return map;
+  }, [billing]);
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [search, setSearch] = useState('');
@@ -84,6 +95,19 @@ export function GalleriesPage() {
         <div>
           <p className="text-xs text-[#6E6A67] dark:text-[#A9A4A0] mb-1">
             Client Galleries · <span className="tabular-nums">{filtered.length}</span> shown
+            {billing && (
+              <>
+                {' · '}
+                <Link
+                  to="/billing"
+                  className="font-medium text-[#195451] dark:text-[#9FD1CD] hover:underline underline-offset-4 tabular-nums"
+                >
+                  {billing.activeGalleriesLimit === null
+                    ? `${billing.effectivePlanName} · ${billing.activeGalleriesCount} active`
+                    : `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit} active galleries`}
+                </Link>
+              </>
+            )}
           </p>
           <h1 className="font-editorial text-4xl font-medium">Galleries</h1>
         </div>
@@ -256,6 +280,16 @@ export function GalleriesPage() {
                         <>
                           <span aria-hidden="true">·</span>
                           <span>Demo sample</span>
+                        </>
+                      )}
+                      {activePassByGalleryId.has(gallery.id) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 font-medium text-[#195451] dark:text-[#9FD1CD]">
+                            <Ticket className="w-3 h-3" />
+                            Event Pass through{' '}
+                            {formatAccessEndDate(activePassByGalleryId.get(gallery.id)?.expiresAt)}
+                          </span>
                         </>
                       )}
                     </div>
@@ -442,7 +476,7 @@ export function GalleriesPage() {
           <div className="max-w-md w-full bg-[#F9F8F5] dark:bg-[#1A1918] border border-[#191919]/15 dark:border-white/15 p-6 space-y-4">
             <h2 className="font-editorial text-2xl font-medium">Delete gallery record?</h2>
             <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-              This removes <strong>{confirmDelete.eventName}</strong> from PaperGallery and deactivates its link.{' '}
+              This removes <strong>{confirmDelete.eventName}</strong> from Piclaya and deactivates its link.{' '}
               <strong>Your original photographs inside Google Drive will never be deleted or modified.</strong>
             </p>
             <div className="flex items-center justify-end gap-3 pt-2">

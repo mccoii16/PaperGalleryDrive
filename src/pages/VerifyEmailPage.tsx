@@ -23,7 +23,7 @@ export function VerifyEmailPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    document.title = 'Verify Email · PaperGallery';
+    document.title = 'Verify Email · Piclaya';
   }, []);
 
   useEffect(() => {
@@ -132,7 +132,7 @@ export function VerifyEmailPage() {
         <div className="border border-[#D8D3CB] bg-white p-6 rounded-[4px] space-y-4">
           <CheckCircle2 className="w-6 h-6 text-[#171717]" strokeWidth={1.6} />
           <p className="text-[14px] text-[#4E4842]">
-            Everything is confirmed. Continue to your PaperGallery studio workspace.
+            Everything is confirmed. Continue to your Piclaya studio workspace.
           </p>
           <button
             type="button"
@@ -147,7 +147,7 @@ export function VerifyEmailPage() {
           <div className="border border-[#E4E0DA] bg-white p-5 rounded-[4px] flex items-start gap-3.5">
             <MailCheck className="w-5 h-5 text-[#6A625A] shrink-0 mt-0.5" strokeWidth={1.5} />
             <p className="text-[13px] leading-relaxed text-[#4E4842]">
-              You can already enter your dashboard and explore PaperGallery. Confirming your email
+              You can already enter your dashboard and explore Piclaya. Confirming your email
               automatically verifies Google Drive folders owned by this address.
             </p>
           </div>

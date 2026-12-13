@@ -138,6 +138,213 @@ function createDefaultDesignConfig(settings, coverMediaId = "") {
   };
 }
 
+// shared/planCatalog.ts
+var ROLLOUT_POLICY = {
+  newSignupsDefaultPlanId: "free",
+  existingEarlyAccessPolicy: "Existing early-access workspaces and published client links remain active on Early Access until a scheduled rollout notice. All new photographer signups start on the Free plan (3 active galleries) with no card required.",
+  prepaidRenewalPolicy: "Prepaid periods only \u2014 no automatic recurring charges. Renew manually anytime before or after your access end date."
+};
+var SERVER_PLAN_CATALOG = {
+  free: {
+    id: "free",
+    name: "Free",
+    shortTagline: "Start delivering shoots with zero card or checkout required.",
+    activeGalleryLimit: 3,
+    isAddOn: false,
+    seats: 1,
+    monthlyPricePhp: 0,
+    annualPricePhp: 0,
+    oneTimePricePhp: null,
+    eventPassDurationDays: null,
+    checkoutEnabled: false,
+    implementedPaidBenefits: [],
+    plannedFeatures: [
+      "Exact filename export for Lightroom culling",
+      "Editable English & Filipino delivery messages",
+      "Event presets, sneak peeks & photo-number lookup"
+    ]
+  },
+  freelancer: {
+    id: "freelancer",
+    name: "Freelancer",
+    shortTagline: "20 active galleries plus full studio branding for busy solo photographers.",
+    activeGalleryLimit: 20,
+    isAddOn: false,
+    seats: 1,
+    monthlyPricePhp: 299,
+    annualPricePhp: 2990,
+    oneTimePricePhp: null,
+    eventPassDurationDays: null,
+    checkoutEnabled: true,
+    implementedPaidBenefits: [
+      "Up to 20 active published galleries (vs. 3 on Free)",
+      "Custom studio branding logo & footer across every gallery",
+      'Remove "Powered by Piclaya" attribution on client galleries',
+      "Extended gallery expiration control & live Google Drive auto-sync"
+    ],
+    plannedFeatures: [
+      "Per-photo editing notes, revision tracking & album proof approval",
+      "Scheduled gallery releases, chapter-specific QR codes & Drive access alerts",
+      "Reusable shoot packages, gallery-specific booking offers & private deposit/balance records"
+    ]
+  },
+  studio: {
+    id: "studio",
+    name: "Studio",
+    shortTagline: "75 active galleries and 3 team seats for multi-shooter studios.",
+    activeGalleryLimit: 75,
+    isAddOn: false,
+    seats: 3,
+    monthlyPricePhp: 699,
+    annualPricePhp: 6990,
+    oneTimePricePhp: null,
+    eventPassDurationDays: null,
+    checkoutEnabled: false,
+    checkoutDisabledReason: "Studio team seats, class rosters, bulk QR claim cards, and shared inbox are still in development. Checkout opens once these Studio tools launch.",
+    implementedPaidBenefits: [],
+    plannedFeatures: [
+      "3 team seats with roles, job assignments & second-shooter review",
+      "Roster-based individual student galleries, bulk QR claim cards & print-lab order exports",
+      "Shared inquiry inbox, deadline calendar & monthly studio reports"
+    ]
+  },
+  "event-pass": {
+    id: "event-pass",
+    name: "Event Pass",
+    shortTagline: "1 additional active gallery with Freelancer branding tools for 60 days.",
+    activeGalleryLimit: 1,
+    isAddOn: true,
+    seats: 1,
+    monthlyPricePhp: null,
+    annualPricePhp: null,
+    oneTimePricePhp: 149,
+    eventPassDurationDays: 60,
+    checkoutEnabled: true,
+    implementedPaidBenefits: [
+      "Adds 1 dedicated active gallery slot bound to this event for 60 days",
+      "Unlocks Freelancer studio branding & attribution removal for that gallery",
+      "Auto-archives only this gallery after 60 days while retaining settings, selections, and order records"
+    ],
+    plannedFeatures: [
+      "Scheduled gallery reveal & chapter-specific QR codes",
+      "Per-photo editing notes, album proof approval & extra-retouch orders",
+      "Drive access alerts & private deposit/balance records"
+    ]
+  }
+};
+function formatPhp(amount) {
+  const rounded = Math.round(amount);
+  const absFormatted = Math.abs(rounded).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return rounded < 0 ? `-\u20B1${absFormatted}` : `\u20B1${absFormatted}`;
+}
+function calculatePrepaidAccessEndDate(baseDate, billingPeriod) {
+  const start = typeof baseDate === "string" ? new Date(baseDate) : new Date(baseDate.getTime());
+  if (Number.isNaN(start.getTime())) {
+    throw new Error("Invalid base date for prepaid period calculation.");
+  }
+  if (billingPeriod === "one_time_60d") {
+    return new Date(start.getTime() + 60 * 864e5).toISOString();
+  }
+  const next = new Date(start.getTime());
+  const originalDay = next.getUTCDate();
+  if (billingPeriod === "monthly") {
+    next.setUTCDate(1);
+    next.setUTCMonth(next.getUTCMonth() + 1);
+    const daysInTargetMonth2 = new Date(
+      Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)
+    ).getUTCDate();
+    next.setUTCDate(Math.min(originalDay, daysInTargetMonth2));
+    return next.toISOString();
+  }
+  next.setUTCDate(1);
+  next.setUTCFullYear(next.getUTCFullYear() + 1);
+  const daysInTargetMonth = new Date(
+    Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  next.setUTCDate(Math.min(originalDay, daysInTargetMonth));
+  return next.toISOString();
+}
+function resolvePrepaidOffer(packageId, billingPeriod) {
+  if (packageId === "freelancer") {
+    const entry = SERVER_PLAN_CATALOG.freelancer;
+    if (billingPeriod === "monthly" && entry.monthlyPricePhp !== null) {
+      return {
+        packageId: "freelancer",
+        billingPeriod: "monthly",
+        amountPhp: entry.monthlyPricePhp,
+        amountCentavos: entry.monthlyPricePhp * 100,
+        currency: "PHP",
+        durationLabel: "one month",
+        ctaLabel: `Pay ${formatPhp(entry.monthlyPricePhp)} for one month`,
+        shortDescription: "Piclaya Freelancer \u2014 1 month prepaid (manual renewal)",
+        checkoutEnabled: entry.checkoutEnabled
+      };
+    }
+    if (billingPeriod === "annual" && entry.annualPricePhp !== null) {
+      return {
+        packageId: "freelancer",
+        billingPeriod: "annual",
+        amountPhp: entry.annualPricePhp,
+        amountCentavos: entry.annualPricePhp * 100,
+        currency: "PHP",
+        durationLabel: "one year",
+        ctaLabel: `Pay ${formatPhp(entry.annualPricePhp)} for one year`,
+        shortDescription: "Piclaya Freelancer \u2014 1 year prepaid (manual renewal)",
+        checkoutEnabled: entry.checkoutEnabled
+      };
+    }
+    return null;
+  }
+  if (packageId === "studio") {
+    const entry = SERVER_PLAN_CATALOG.studio;
+    if (billingPeriod === "monthly" && entry.monthlyPricePhp !== null) {
+      return {
+        packageId: "studio",
+        billingPeriod: "monthly",
+        amountPhp: entry.monthlyPricePhp,
+        amountCentavos: entry.monthlyPricePhp * 100,
+        currency: "PHP",
+        durationLabel: "one month",
+        ctaLabel: `Pay ${formatPhp(entry.monthlyPricePhp)} for one month`,
+        shortDescription: "Piclaya Studio \u2014 1 month prepaid (manual renewal)",
+        checkoutEnabled: entry.checkoutEnabled
+      };
+    }
+    if (billingPeriod === "annual" && entry.annualPricePhp !== null) {
+      return {
+        packageId: "studio",
+        billingPeriod: "annual",
+        amountPhp: entry.annualPricePhp,
+        amountCentavos: entry.annualPricePhp * 100,
+        currency: "PHP",
+        durationLabel: "one year",
+        ctaLabel: `Pay ${formatPhp(entry.annualPricePhp)} for one year`,
+        shortDescription: "Piclaya Studio \u2014 1 year prepaid (manual renewal)",
+        checkoutEnabled: entry.checkoutEnabled
+      };
+    }
+    return null;
+  }
+  if (packageId === "event-pass") {
+    const entry = SERVER_PLAN_CATALOG["event-pass"];
+    if ((billingPeriod === "one_time_60d" || billingPeriod === "one_time" || billingPeriod === "monthly") && entry.oneTimePricePhp !== null) {
+      return {
+        packageId: "event-pass",
+        billingPeriod: "one_time_60d",
+        amountPhp: entry.oneTimePricePhp,
+        amountCentavos: entry.oneTimePricePhp * 100,
+        currency: "PHP",
+        durationLabel: "60 days",
+        ctaLabel: `Pay ${formatPhp(entry.oneTimePricePhp)} for 60 days`,
+        shortDescription: "Piclaya Event Pass \u2014 1 additional gallery for 60 days",
+        checkoutEnabled: entry.checkoutEnabled
+      };
+    }
+    return null;
+  }
+  return null;
+}
+
 // server/security.ts
 import crypto from "node:crypto";
 import path from "node:path";
@@ -355,6 +562,9 @@ var DEMO_PHOTO_ASSETS = {
 var BOOTSTRAPPED_ADMIN_EMAIL = "martiligando@gmail.com";
 var LEGACY_SUPER_ADMIN_OWNER_ID = "super-admin-owner";
 var EARLY_ACCESS_PLAN_ID = "early_access";
+var FREE_PLAN_ID = "free";
+var FREELANCER_PLAN_ID = "freelancer";
+var STUDIO_PLAN_ID = "studio";
 function isAdminEmail(email) {
   const normalized = normalizeEmail(email);
   if (!normalized) return false;
@@ -369,10 +579,10 @@ function resolveDefaultPublicBaseUrl() {
 }
 function makeDefaultPlatformSettings() {
   return {
-    appName: "PaperGallery",
-    brandingTagline: "Editorial photography galleries powered directly by your Google Drive.",
+    appName: "Piclaya",
+    brandingTagline: "Turn Google Drive folders into professional photo galleries.",
     earlyAccessEnabled: true,
-    earlyAccessBannerText: "Free access to all features during early access.",
+    earlyAccessBannerText: "All available features are free during early access. No payment is required today.",
     registrationOpen: true,
     defaultExpirationDays: 90,
     maxZipFiles: 50,
@@ -386,19 +596,19 @@ function makeDefaultPlans() {
   const allLayouts = ["editorial", "mosaic", "classic", "photostrip"];
   return [
     {
-      id: EARLY_ACCESS_PLAN_ID,
-      name: "Early Access",
-      description: "Full access to all photography gallery features during early access at no cost.",
+      id: FREE_PLAN_ID,
+      name: SERVER_PLAN_CATALOG.free.name,
+      description: SERVER_PLAN_CATALOG.free.shortTagline,
       active: true,
       isDefault: true,
       priceMonthlyUsd: 0,
       priceAnnualUsd: 0,
-      entitlementVersion: 1,
+      entitlementVersion: 2,
       entitlements: {
-        maxGalleries: null,
+        maxGalleries: SERVER_PLAN_CATALOG.free.activeGalleryLimit,
         maxPhotosPerGallery: null,
         allowedLayouts: [...allLayouts],
-        customBranding: true,
+        customBranding: false,
         removePlatformAttribution: false,
         advancedAnalytics: true,
         customDomain: false,
@@ -409,40 +619,17 @@ function makeDefaultPlans() {
       updatedAt: now
     },
     {
-      id: "free",
-      name: "Starter (Future)",
-      description: "Planned entry tier for emerging photographers after early access.",
-      active: false,
+      id: FREELANCER_PLAN_ID,
+      name: SERVER_PLAN_CATALOG.freelancer.name,
+      description: SERVER_PLAN_CATALOG.freelancer.shortTagline,
+      active: true,
       isDefault: false,
-      priceMonthlyUsd: 0,
-      priceAnnualUsd: 0,
-      entitlementVersion: 1,
+      priceMonthlyUsd: SERVER_PLAN_CATALOG.freelancer.monthlyPricePhp || 299,
+      priceAnnualUsd: SERVER_PLAN_CATALOG.freelancer.annualPricePhp || 2990,
+      entitlementVersion: 2,
       entitlements: {
-        maxGalleries: 5,
-        maxPhotosPerGallery: 300,
-        allowedLayouts: ["editorial", "classic"],
-        customBranding: false,
-        removePlatformAttribution: false,
-        advancedAnalytics: false,
-        customDomain: false,
-        videoSupport: false,
-        galleryExpirationControl: true,
-        bulkDownloads: true
-      },
-      updatedAt: now
-    },
-    {
-      id: "pro",
-      name: "Pro (Future)",
-      description: "Planned studio tier with custom branding, all layouts, and attribution removal.",
-      active: false,
-      isDefault: false,
-      priceMonthlyUsd: 19,
-      priceAnnualUsd: 180,
-      entitlementVersion: 1,
-      entitlements: {
-        maxGalleries: 100,
-        maxPhotosPerGallery: 2500,
+        maxGalleries: SERVER_PLAN_CATALOG.freelancer.activeGalleryLimit,
+        maxPhotosPerGallery: null,
         allowedLayouts: [...allLayouts],
         customBranding: true,
         removePlatformAttribution: true,
@@ -455,16 +642,17 @@ function makeDefaultPlans() {
       updatedAt: now
     },
     {
-      id: "studio",
-      name: "Studio (Future)",
-      description: "Planned unlimited tier for high-volume wedding, event, and photobooth studios.",
+      id: STUDIO_PLAN_ID,
+      name: SERVER_PLAN_CATALOG.studio.name,
+      description: SERVER_PLAN_CATALOG.studio.shortTagline,
       active: false,
+      // Planned team features not yet open for self-serve checkout
       isDefault: false,
-      priceMonthlyUsd: 39,
-      priceAnnualUsd: 360,
-      entitlementVersion: 1,
+      priceMonthlyUsd: SERVER_PLAN_CATALOG.studio.monthlyPricePhp || 699,
+      priceAnnualUsd: SERVER_PLAN_CATALOG.studio.annualPricePhp || 6990,
+      entitlementVersion: 2,
       entitlements: {
-        maxGalleries: null,
+        maxGalleries: SERVER_PLAN_CATALOG.studio.activeGalleryLimit,
         maxPhotosPerGallery: null,
         allowedLayouts: [...allLayouts],
         customBranding: true,
@@ -476,13 +664,36 @@ function makeDefaultPlans() {
         bulkDownloads: true
       },
       updatedAt: now
+    },
+    {
+      id: EARLY_ACCESS_PLAN_ID,
+      name: "Early Access",
+      description: "Grandfathered plan preserving existing early-access workspaces and published client links.",
+      active: true,
+      isDefault: false,
+      priceMonthlyUsd: 0,
+      priceAnnualUsd: 0,
+      entitlementVersion: 1,
+      entitlements: {
+        maxGalleries: null,
+        maxPhotosPerGallery: null,
+        allowedLayouts: [...allLayouts],
+        customBranding: true,
+        removePlatformAttribution: true,
+        advancedAnalytics: true,
+        customDomain: false,
+        videoSupport: true,
+        galleryExpirationControl: true,
+        bulkDownloads: true
+      },
+      updatedAt: now
     }
   ];
 }
 function makeLegacyOwnerSettings() {
   return {
     businessName: "Paper Dreams Cebu",
-    logoText: "PaperGallery",
+    logoText: "Piclaya",
     logoUrl: "",
     contactEmail: "hello@paperdreamscebu.com",
     websiteUrl: "https://paperdreamscebu.com",
@@ -1324,6 +1535,9 @@ function createInitialStore() {
       "gal-cebu-wedding": demoAnalytics.map((p) => ({ ...p, galleryId: "gal-cebu-wedding" }))
     },
     users: [],
+    billingOrders: [],
+    billingPayments: [],
+    eventPasses: [],
     memberships: [],
     invitations: [],
     pendingEmailAssignments: []
@@ -1388,10 +1602,29 @@ function hydrateLoadedState(parsed, fallback) {
       parsed.platformSettings?.publicBaseUrl || parsed.settings?.publicBaseUrl || resolveDefaultPublicBaseUrl()
     )
   };
-  const plans = Array.isArray(parsed.plans) && parsed.plans.length > 0 ? parsed.plans : fallback.plans;
-  if (!plans.some((p) => p.id === EARLY_ACCESS_PLAN_ID)) {
-    plans.unshift(fallback.plans[0]);
+  const defaultPlans = makeDefaultPlans();
+  const parsedPlans = Array.isArray(parsed.plans) ? parsed.plans : [];
+  const planMap = /* @__PURE__ */ new Map();
+  for (const dp of defaultPlans) {
+    planMap.set(dp.id, structuredClone(dp));
   }
+  for (const pp of parsedPlans) {
+    if (!pp?.id) continue;
+    if (pp.id === FREE_PLAN_ID || pp.id === FREELANCER_PLAN_ID || pp.id === STUDIO_PLAN_ID) {
+      continue;
+    }
+    if (pp.id === EARLY_ACCESS_PLAN_ID) {
+      planMap.set(EARLY_ACCESS_PLAN_ID, {
+        ...planMap.get(EARLY_ACCESS_PLAN_ID),
+        ...pp,
+        isDefault: false,
+        active: true
+      });
+      continue;
+    }
+    planMap.set(pp.id, pp);
+  }
+  const plans = Array.from(planMap.values());
   const hydratedUsers = (Array.isArray(parsed.users) ? parsed.users : []).map((raw) => {
     const u = raw;
     const email = String(u.email || "");
@@ -1480,6 +1713,9 @@ function hydrateLoadedState(parsed, fallback) {
     analytics,
     analyticsByGallery,
     users: hydratedUsers,
+    billingOrders: Array.isArray(parsed.billingOrders) ? parsed.billingOrders : [],
+    billingPayments: Array.isArray(parsed.billingPayments) ? parsed.billingPayments : [],
+    eventPasses: Array.isArray(parsed.eventPasses) ? parsed.eventPasses : [],
     // Non-destructively preserved legacy records
     memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
     invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
@@ -1514,6 +1750,9 @@ var GalleryServerStore = class {
         analytics: [],
         analyticsByGallery: {},
         users: [],
+        billingOrders: [],
+        billingPayments: [],
+        eventPasses: [],
         memberships: [],
         invitations: [],
         pendingEmailAssignments: []
@@ -1696,20 +1935,21 @@ var GalleryServerStore = class {
   }
   getPublicSiteInfo() {
     const p = this.state.platformSettings;
+    const brandName = !p.appName || p.appName === "PaperGallery" ? "Piclaya" : p.appName;
     return {
-      appName: p.appName || "PaperGallery",
+      appName: brandName,
       brandingTagline: p.brandingTagline,
       earlyAccessEnabled: p.earlyAccessEnabled,
       earlyAccessBannerText: p.earlyAccessBannerText,
       registrationOpen: p.registrationOpen,
       supportEmail: p.supportEmail,
-      businessName: p.appName || "PaperGallery",
-      logoText: p.appName || "PaperGallery",
+      businessName: brandName,
+      logoText: brandName,
       contactEmail: p.supportEmail,
       websiteUrl: p.publicBaseUrl,
       facebookUrl: "",
       messengerUrl: "",
-      footerMessage: `${p.appName || "PaperGallery"} \u2014 Editorial photography galleries powered by Google Drive.`
+      footerMessage: `${brandName} \u2014 Turn Google Drive folders into professional photo galleries.`
     };
   }
   // ---------------------------------------------------------------------------
@@ -1719,13 +1959,449 @@ var GalleryServerStore = class {
     return this.state.plans.map((p) => structuredClone(p));
   }
   getPlanById(planId) {
-    return this.state.plans.find((p) => p.id === planId) || this.state.plans.find((p) => p.id === EARLY_ACCESS_PLAN_ID) || this.state.plans[0] || makeDefaultPlans()[0];
+    return this.state.plans.find((p) => p.id === planId) || this.state.plans.find((p) => p.id === FREE_PLAN_ID) || this.state.plans[0] || makeDefaultPlans()[0];
   }
-  getUserPlanAndEntitlements(user) {
-    const plan = this.getPlanById(user.planId || EARLY_ACCESS_PLAN_ID);
+  /**
+   * Lazily and consistently reconciles expired prepaid plans and expired gallery-bound Event Passes.
+   * - Expired Freelancer/Studio plan returns the workspace to Free while preserving all galleries,
+   *   photos, and client selections.
+   * - Expired Event Pass automatically archives ONLY its assigned gallery while retaining its
+   *   settings, selections, and order records.
+   */
+  reconcileWorkspaceExpirations(uid, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    const nowMs = Date.parse(nowIso);
+    if (Number.isNaN(nowMs)) return false;
+    let mutated = false;
+    const user = this.getUserByUid(uid);
+    if (user && (user.planId === FREELANCER_PLAN_ID || user.planId === STUDIO_PLAN_ID) && user.subscriptionEndDate) {
+      const endMs = Date.parse(user.subscriptionEndDate);
+      if (Number.isFinite(endMs) && endMs <= nowMs) {
+        user.planId = FREE_PLAN_ID;
+        user.subscriptionStatus = "active";
+        user.billingInterval = "none";
+        user.subscriptionEndDate = null;
+        user.entitlementVersion = (user.entitlementVersion || 1) + 1;
+        user.updatedAt = nowIso;
+        mutated = true;
+      }
+    }
+    for (const pass of this.state.eventPasses) {
+      if (pass.ownerId !== uid || pass.status !== "active") continue;
+      const expMs = Date.parse(pass.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= nowMs) {
+        pass.status = "expired";
+        mutated = true;
+        const gal = this.findGalleryById(pass.galleryId);
+        if (gal && gal.ownerId === uid && gal.status !== "archived") {
+          gal.status = "archived";
+          gal.updatedAt = nowIso;
+          pass.archivedAtExpiry = true;
+        }
+      }
+    }
+    if (mutated) {
+      this.persistState();
+    }
+    return mutated;
+  }
+  getActiveEventPassForGallery(ownerUid, galleryId, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    const nowMs = Date.parse(nowIso);
+    const pass = this.state.eventPasses.find(
+      (p) => p.ownerId === ownerUid && p.galleryId === galleryId && p.status === "active" && Date.parse(p.expiresAt) > nowMs
+    );
+    return pass ? { ...pass } : null;
+  }
+  hasFreelancerToolsForGallery(owner, galleryId, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    this.reconcileWorkspaceExpirations(owner.uid, nowIso);
+    const { entitlements } = this.getUserPlanAndEntitlements(owner, nowIso);
+    if (entitlements.customBranding && entitlements.removePlatformAttribution) {
+      return true;
+    }
+    if (galleryId) {
+      return Boolean(this.getActiveEventPassForGallery(owner.uid, galleryId, nowIso));
+    }
+    return false;
+  }
+  getUserPlanAndEntitlements(user, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    this.reconcileWorkspaceExpirations(user.uid, nowIso);
+    const freshUser = this.getUserByUid(user.uid) || user;
+    const plan = this.getPlanById(freshUser.planId || FREE_PLAN_ID);
     return {
       plan: structuredClone(plan),
       entitlements: structuredClone(plan.entitlements)
+    };
+  }
+  /**
+   * Computes active published gallery usage.
+   * Drafts, archived galleries, and expired galleries NEVER count toward the active limit.
+   * Galleries covered by an active Event Pass occupy their own dedicated pass slot.
+   */
+  getActiveGalleryUsage(ownerUid, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    this.reconcileWorkspaceExpirations(ownerUid, nowIso);
+    const nowMs = Date.parse(nowIso);
+    const user = this.getUserByUid(ownerUid);
+    const effectivePlan = this.getPlanById(user?.planId || FREE_PLAN_ID);
+    const entitlements = structuredClone(effectivePlan.entitlements);
+    const activeEventPasses = this.state.eventPasses.filter((p) => p.ownerId === ownerUid && p.status === "active" && Date.parse(p.expiresAt) > nowMs).map((p) => ({ ...p }));
+    const activePassGalleryIds = new Set(activeEventPasses.map((p) => p.galleryId));
+    const publishedGalleries = this.state.galleries.filter((g) => {
+      if (g.ownerId !== ownerUid) return false;
+      if (g.status !== "published") return false;
+      const expMs = Date.parse(g.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+      return true;
+    });
+    let basePublishedCount = 0;
+    let eventPassPublishedCount = 0;
+    for (const g of publishedGalleries) {
+      if (activePassGalleryIds.has(g.id)) {
+        eventPassPublishedCount += 1;
+      } else {
+        basePublishedCount += 1;
+      }
+    }
+    const baseLimit = entitlements.maxGalleries;
+    return {
+      effectivePlan: structuredClone(effectivePlan),
+      entitlements,
+      totalPublishedCount: publishedGalleries.length,
+      basePublishedCount,
+      eventPassPublishedCount,
+      activeEventPasses,
+      baseLimit,
+      isOverBaseLimit: baseLimit !== null && basePublishedCount > baseLimit
+    };
+  }
+  checkCanPublishGallery(ownerUid, targetGalleryId, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    const usage = this.getActiveGalleryUsage(ownerUid, nowIso);
+    const existing = targetGalleryId ? this.findGalleryById(targetGalleryId) : void 0;
+    if (existing && existing.ownerId === ownerUid && existing.status === "published" && Date.parse(existing.expiresAt) > Date.parse(nowIso)) {
+      return { allowed: true };
+    }
+    if (targetGalleryId && this.getActiveEventPassForGallery(ownerUid, targetGalleryId, nowIso)) {
+      return { allowed: true };
+    }
+    if (usage.baseLimit !== null && usage.basePublishedCount >= usage.baseLimit) {
+      const isFree = usage.effectivePlan.id === FREE_PLAN_ID;
+      return {
+        allowed: false,
+        status: 403,
+        code: "ACTIVE_GALLERY_LIMIT_REACHED",
+        error: isFree ? "You\u2019re using all 3 Free galleries." : `You\u2019re using all ${usage.baseLimit} active galleries on ${usage.effectivePlan.name}.`,
+        activeCount: usage.basePublishedCount,
+        limit: usage.baseLimit,
+        planId: usage.effectivePlan.id,
+        ...targetGalleryId ? { galleryId: targetGalleryId } : {}
+      };
+    }
+    return { allowed: true };
+  }
+  getWorkspaceBillingSummary(uid, paymongoMeta, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    const usage = this.getActiveGalleryUsage(uid, nowIso);
+    const user = this.getUserByUid(uid);
+    const orders = this.state.billingOrders.filter((o) => o.ownerId === uid).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map((o) => ({ ...o }));
+    const payments = this.state.billingPayments.filter((p) => p.ownerId === uid).sort((a, b) => Date.parse(b.paidAt) - Date.parse(a.paidAt)).map((p) => ({ ...p }));
+    const expiredEventPasses = this.state.eventPasses.filter((p) => p.ownerId === uid && p.status === "expired").sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt)).map((p) => ({ ...p }));
+    const lastPlanPayment = payments.find(
+      (p) => p.packageId === FREELANCER_PLAN_ID || p.packageId === STUDIO_PLAN_ID
+    );
+    const isNowFreeAfterPaid = usage.effectivePlan.id === FREE_PLAN_ID && Boolean(lastPlanPayment && Date.parse(lastPlanPayment.accessEndAt) <= Date.parse(nowIso));
+    const userGalleries = this.state.galleries.filter((g) => g.ownerId === uid);
+    const draftGalleriesCount = userGalleries.filter((g) => g.status === "draft").length;
+    const archivedGalleriesCount = userGalleries.filter((g) => g.status === "archived").length;
+    const canRemoveAttribution = usage.effectivePlan.id === FREELANCER_PLAN_ID || usage.effectivePlan.id === STUDIO_PLAN_ID || usage.effectivePlan.id === EARLY_ACCESS_PLAN_ID;
+    return {
+      effectivePlanId: usage.effectivePlan.id,
+      effectivePlanName: usage.effectivePlan.name,
+      isGrandfatheredEarlyAccess: usage.effectivePlan.id === EARLY_ACCESS_PLAN_ID,
+      canRemoveAttribution,
+      activeGalleriesCount: usage.totalPublishedCount,
+      baseActiveGalleriesCount: usage.basePublishedCount,
+      draftGalleriesCount,
+      archivedGalleriesCount,
+      activeGalleriesLimit: usage.baseLimit,
+      activeEventPassesCount: usage.activeEventPasses.length,
+      isOverFreeLimitAfterExpiry: usage.effectivePlan.id === FREE_PLAN_ID && usage.isOverBaseLimit,
+      paidThroughAt: user?.subscriptionEndDate || null,
+      lastExpiredPlanId: isNowFreeAfterPaid && lastPlanPayment ? lastPlanPayment.packageId : null,
+      lastExpiredAt: isNowFreeAfterPaid && lastPlanPayment ? lastPlanPayment.accessEndAt : null,
+      billingMode: paymongoMeta.mode,
+      paymongoConfigured: paymongoMeta.configured,
+      paymentMethods: [...paymongoMeta.paymentMethods],
+      activeEventPasses: usage.activeEventPasses,
+      expiredEventPasses,
+      orders,
+      payments,
+      rolloutPolicy: { ...ROLLOUT_POLICY }
+    };
+  }
+  // ---------------------------------------------------------------------------
+  // Prepaid Billing Orders, Atomic Webhook Confirmation & Event Passes
+  // ---------------------------------------------------------------------------
+  createPendingBillingOrder(input) {
+    const nowIso = input.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+    const offer = resolvePrepaidOffer(input.packageId, input.billingPeriod);
+    if (!offer) {
+      return { ok: false, status: 400, error: "Unsupported package or billing period." };
+    }
+    if (!offer.checkoutEnabled) {
+      const catEntry = SERVER_PLAN_CATALOG[input.packageId];
+      return {
+        ok: false,
+        status: 400,
+        error: catEntry?.checkoutDisabledReason || "Checkout is not enabled for this package yet because its paid features are still planned."
+      };
+    }
+    let boundGalleryId = null;
+    let boundGalleryName = null;
+    if (input.packageId === "event-pass") {
+      const targetId = typeof input.galleryId === "string" ? input.galleryId.trim() : "";
+      if (!targetId) {
+        return {
+          ok: false,
+          status: 400,
+          error: "An Event Pass must be attached to one of your galleries."
+        };
+      }
+      const gal = this.findGalleryById(targetId);
+      if (!gal) {
+        return { ok: false, status: 404, error: "Selected gallery not found." };
+      }
+      if (gal.ownerId !== input.owner.uid) {
+        return {
+          ok: false,
+          status: 403,
+          error: "You can only purchase an Event Pass for a gallery in your own workspace."
+        };
+      }
+      boundGalleryId = gal.id;
+      boundGalleryName = gal.eventName;
+    }
+    this.reconcileWorkspaceExpirations(input.owner.uid, nowIso);
+    const freshOwner = this.getUserByUid(input.owner.uid) || input.owner;
+    let previewBase = nowIso;
+    if (input.packageId !== "event-pass" && freshOwner.planId === input.packageId && freshOwner.subscriptionEndDate && Date.parse(freshOwner.subscriptionEndDate) > Date.parse(nowIso)) {
+      previewBase = freshOwner.subscriptionEndDate;
+    } else if (input.packageId === "event-pass" && boundGalleryId) {
+      const existingPass = this.getActiveEventPassForGallery(input.owner.uid, boundGalleryId, nowIso);
+      if (existingPass && Date.parse(existingPass.expiresAt) > Date.parse(nowIso)) {
+        previewBase = existingPass.expiresAt;
+      }
+    }
+    const accessEndDatePreview = calculatePrepaidAccessEndDate(previewBase, offer.billingPeriod);
+    const order = {
+      id: `ord_${crypto2.randomBytes(8).toString("hex")}`,
+      ownerId: input.owner.uid,
+      packageId: offer.packageId,
+      billingPeriod: offer.billingPeriod,
+      galleryId: boundGalleryId,
+      galleryName: boundGalleryName,
+      amountPhp: offer.amountPhp,
+      amountCentavos: offer.amountCentavos,
+      currency: "PHP",
+      mode: input.mode,
+      status: "pending",
+      checkoutSessionId: null,
+      checkoutUrl: null,
+      paymentId: null,
+      paymentMethod: null,
+      grantedAccessStartAt: null,
+      grantedAccessEndAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      paidAt: null
+    };
+    this.state.billingOrders.unshift(order);
+    this.persistState();
+    return {
+      ok: true,
+      order: { ...order },
+      accessEndDatePreview,
+      durationLabel: offer.durationLabel,
+      shortDescription: offer.shortDescription
+    };
+  }
+  attachCheckoutSessionToOrder(orderId, checkoutSessionId, checkoutUrl) {
+    const order = this.state.billingOrders.find((o) => o.id === orderId);
+    if (!order) return null;
+    order.checkoutSessionId = checkoutSessionId;
+    order.checkoutUrl = checkoutUrl;
+    order.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    this.persistState();
+    return { ...order };
+  }
+  getBillingOrderById(orderId) {
+    const found = this.state.billingOrders.find((o) => o.id === orderId);
+    return found ? { ...found } : void 0;
+  }
+  markBillingOrderStatus(orderId, status, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    const order = this.state.billingOrders.find((o) => o.id === orderId);
+    if (!order) return null;
+    if (order.status === "paid") return { ...order };
+    order.status = status;
+    order.updatedAt = nowIso;
+    this.persistState();
+    return { ...order };
+  }
+  /**
+   * Atomically verifies and confirms a PayMongo payment against a stored order, records the
+   * payment, and grants or extends the paid entitlement (or gallery-bound Event Pass).
+   * Strictly idempotent on both orderId and paymongoPaymentId / paymongoEventId.
+   */
+  confirmOrderPaymentAtomically(input) {
+    const nowIso = input.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+    const nowMs = Date.parse(nowIso);
+    const existingPaymentByProviderId = this.state.billingPayments.find(
+      (p) => p.paymongoPaymentId === input.paymongoPaymentId || input.paymongoEventId && p.paymongoEventId === input.paymongoEventId
+    );
+    if (existingPaymentByProviderId) {
+      const existingOrder = this.state.billingOrders.find(
+        (o) => o.id === existingPaymentByProviderId.orderId
+      );
+      if (existingOrder) {
+        return {
+          ok: true,
+          idempotentDuplicate: true,
+          order: { ...existingOrder },
+          payment: { ...existingPaymentByProviderId }
+        };
+      }
+    }
+    const order = (input.orderId ? this.state.billingOrders.find((o) => o.id === input.orderId) : void 0) || (input.checkoutSessionId ? this.state.billingOrders.find((o) => o.checkoutSessionId === input.checkoutSessionId) : void 0);
+    if (!order) {
+      return { ok: false, status: 404, error: "Stored billing order not found for payment." };
+    }
+    if (order.status === "paid") {
+      const existingPayment = this.state.billingPayments.find((p) => p.orderId === order.id);
+      if (existingPayment) {
+        return {
+          ok: true,
+          idempotentDuplicate: true,
+          order: { ...order },
+          payment: { ...existingPayment }
+        };
+      }
+    }
+    if (order.checkoutSessionId && input.checkoutSessionId && order.checkoutSessionId !== input.checkoutSessionId) {
+      return { ok: false, status: 400, error: "Checkout session ID does not match stored order." };
+    }
+    if (input.amountCentavos !== order.amountCentavos) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Paid amount (${input.amountCentavos}) does not match order amount (${order.amountCentavos}).`
+      };
+    }
+    if ((input.currency || "").toUpperCase() !== order.currency) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Paid currency (${input.currency}) does not match order currency (${order.currency}).`
+      };
+    }
+    const expectedLivemode = order.mode === "live";
+    if (input.livemode !== expectedLivemode) {
+      return {
+        ok: false,
+        status: 400,
+        error: `PayMongo mode mismatch: order is ${order.mode} mode but payment livemode=${String(input.livemode)}.`
+      };
+    }
+    const owner = this.getUserByUid(order.ownerId);
+    if (!owner) {
+      return { ok: false, status: 404, error: "Workspace owner account no longer exists." };
+    }
+    this.reconcileWorkspaceExpirations(owner.uid, nowIso);
+    let accessStartAt = nowIso;
+    let accessEndAt = calculatePrepaidAccessEndDate(nowIso, order.billingPeriod);
+    let grantedEventPass;
+    if (order.packageId === "event-pass") {
+      if (!order.galleryId) {
+        return { ok: false, status: 400, error: "Event Pass order is missing its target gallery." };
+      }
+      const gallery = this.findGalleryById(order.galleryId);
+      if (!gallery || gallery.ownerId !== owner.uid) {
+        return { ok: false, status: 404, error: "Event Pass target gallery not found." };
+      }
+      const existingPass = this.state.eventPasses.find(
+        (p) => p.ownerId === owner.uid && p.galleryId === gallery.id && p.status === "active" && Date.parse(p.expiresAt) > nowMs
+      );
+      if (existingPass) {
+        accessStartAt = existingPass.expiresAt;
+        accessEndAt = calculatePrepaidAccessEndDate(existingPass.expiresAt, "one_time_60d");
+        existingPass.expiresAt = accessEndAt;
+        existingPass.orderId = order.id;
+        existingPass.paymentId = input.paymongoPaymentId;
+        grantedEventPass = { ...existingPass };
+      } else {
+        accessStartAt = nowIso;
+        accessEndAt = calculatePrepaidAccessEndDate(nowIso, "one_time_60d");
+        const createdPass = {
+          id: `ep_${crypto2.randomBytes(6).toString("hex")}`,
+          ownerId: owner.uid,
+          galleryId: gallery.id,
+          galleryName: gallery.eventName,
+          orderId: order.id,
+          paymentId: input.paymongoPaymentId,
+          status: "active",
+          startsAt: accessStartAt,
+          expiresAt: accessEndAt,
+          archivedAtExpiry: false,
+          createdAt: nowIso
+        };
+        this.state.eventPasses.unshift(createdPass);
+        grantedEventPass = { ...createdPass };
+      }
+    } else {
+      const isEarlyRenewal = owner.planId === order.packageId && Boolean(owner.subscriptionEndDate) && Date.parse(owner.subscriptionEndDate) > nowMs;
+      accessStartAt = isEarlyRenewal ? owner.subscriptionEndDate : nowIso;
+      accessEndAt = calculatePrepaidAccessEndDate(accessStartAt, order.billingPeriod);
+      owner.planId = order.packageId;
+      owner.subscriptionStatus = "active";
+      owner.billingInterval = order.billingPeriod === "annual" ? "annual" : "monthly";
+      if (!isEarlyRenewal) {
+        owner.subscriptionStartDate = nowIso;
+      }
+      owner.subscriptionEndDate = accessEndAt;
+      owner.entitlementVersion = (owner.entitlementVersion || 1) + 1;
+      owner.updatedAt = nowIso;
+    }
+    const paidAtIso = input.paidAt || nowIso;
+    const payment = {
+      id: `pay_${crypto2.randomBytes(8).toString("hex")}`,
+      orderId: order.id,
+      ownerId: owner.uid,
+      packageId: order.packageId,
+      billingPeriod: order.billingPeriod,
+      galleryId: order.galleryId,
+      paymongoPaymentId: input.paymongoPaymentId,
+      paymongoEventId: input.paymongoEventId || null,
+      checkoutSessionId: input.checkoutSessionId || order.checkoutSessionId || "",
+      amountPhp: order.amountPhp,
+      amountCentavos: order.amountCentavos,
+      currency: order.currency,
+      mode: order.mode,
+      paymentMethod: input.paymentMethod || null,
+      accessStartAt,
+      accessEndAt,
+      paidAt: paidAtIso,
+      createdAt: nowIso
+    };
+    order.status = "paid";
+    order.paymentId = input.paymongoPaymentId;
+    order.paymentMethod = input.paymentMethod || null;
+    order.grantedAccessStartAt = accessStartAt;
+    order.grantedAccessEndAt = accessEndAt;
+    order.paidAt = paidAtIso;
+    order.updatedAt = nowIso;
+    this.state.billingPayments.unshift(payment);
+    this.persistState();
+    return {
+      ok: true,
+      idempotentDuplicate: false,
+      order: { ...order },
+      payment: { ...payment },
+      ...grantedEventPass ? { eventPass: grantedEventPass } : {}
     };
   }
   upsertPlan(planId, patch) {
@@ -1787,7 +2463,7 @@ var GalleryServerStore = class {
       } else if (!existing.fullName && claims.fullName) {
         existing.fullName = claims.fullName.slice(0, 120);
       }
-      if (!existing.planId) existing.planId = EARLY_ACCESS_PLAN_ID;
+      if (!existing.planId) existing.planId = FREE_PLAN_ID;
       if (!existing.subscriptionStatus) existing.subscriptionStatus = "active";
       if (!existing.billingInterval) existing.billingInterval = "none";
       if (!existing.subscriptionStartDate) existing.subscriptionStartDate = existing.createdAt || now;
@@ -1797,7 +2473,7 @@ var GalleryServerStore = class {
       profile = existing;
     } else {
       isNewUser = true;
-      const defaultPlan = this.state.plans.find((p) => p.isDefault && p.active) || this.getPlanById(EARLY_ACCESS_PLAN_ID);
+      const defaultPlan = resolvedRole === "super_admin" ? this.getPlanById(EARLY_ACCESS_PLAN_ID) : this.getPlanById(FREE_PLAN_ID);
       profile = {
         uid: claims.uid,
         fullName: cleanOverride || claims.fullName || normalized.split("@")[0] || "Creator",
@@ -1886,7 +2562,7 @@ var GalleryServerStore = class {
     this.state.workspaceSettingsByUser[uid] = created;
     return { ...created };
   }
-  updateWorkspaceSettings(uid, patch) {
+  updateWorkspaceSettings(uid, patch, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
     const current = this.getWorkspaceSettings(uid);
     const sanitized = {};
     if (typeof patch.businessName === "string") sanitized.businessName = patch.businessName.trim().slice(0, 120);
@@ -1923,7 +2599,7 @@ var GalleryServerStore = class {
     }
     if (typeof patch.hidePlatformAttribution === "boolean") {
       const user = this.getUserByUid(uid);
-      const canRemove = user ? this.getUserPlanAndEntitlements(user).entitlements.removePlatformAttribution : false;
+      const canRemove = user ? this.getUserPlanAndEntitlements(user, nowIso).entitlements.removePlatformAttribution : false;
       sanitized.hidePlatformAttribution = canRemove ? patch.hidePlatformAttribution : false;
     }
     if (typeof patch.publicBaseUrl === "string") {
@@ -1974,16 +2650,24 @@ var GalleryServerStore = class {
     }
     return Array.from(byDate.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
   }
-  getWorkspaceBootstrapForUser(user, ownerMediaToken) {
-    const ownedGalleries = this.state.galleries.filter((g) => g.ownerId === user.uid);
+  getWorkspaceBootstrapForUser(user, ownerMediaToken, paymongoMeta = {
+    mode: "test",
+    configured: false,
+    paymentMethods: ["gcash", "paymaya", "card", "qrph", "grab_pay"]
+  }, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    this.reconcileWorkspaceExpirations(user.uid, nowIso);
+    const freshUser = this.getUserByUid(user.uid) || user;
+    const ownedGalleries = this.state.galleries.filter((g) => g.ownerId === freshUser.uid);
     const ownedGalleryIds = new Set(ownedGalleries.map((g) => g.id));
-    const { plan, entitlements } = this.getUserPlanAndEntitlements(user);
+    const { plan, entitlements } = this.getUserPlanAndEntitlements(freshUser, nowIso);
+    const billing = this.getWorkspaceBillingSummary(freshUser.uid, paymongoMeta, nowIso);
     return {
-      userProfile: { ...user },
+      userProfile: { ...freshUser },
       plan,
       entitlements,
+      billing,
       platformSettings: this.getPlatformSettings(),
-      settings: this.getWorkspaceSettings(user.uid),
+      settings: this.getWorkspaceSettings(freshUser.uid),
       galleries: ownedGalleries.map((g) => this.stripInternalGallery(g)),
       collections: this.state.collections.filter((c) => ownedGalleryIds.has(c.galleryId)),
       media: this.state.media.filter((m) => ownedGalleryIds.has(m.galleryId)).map((raw) => {
@@ -1997,7 +2681,7 @@ var GalleryServerStore = class {
       }),
       favorites: this.state.favorites.filter((f) => ownedGalleryIds.has(f.galleryId)),
       analytics: this.aggregateAnalyticsForGalleryIds(ownedGalleryIds),
-      driveAuthorizations: this.state.driveAuthorizations.filter((a) => a.ownerId === user.uid).map((a) => ({ ...a })),
+      driveAuthorizations: this.state.driveAuthorizations.filter((a) => a.ownerId === freshUser.uid).map((a) => ({ ...a })),
       persistence: this.getPersistenceStatus()
     };
   }
@@ -2018,7 +2702,7 @@ var GalleryServerStore = class {
       return {
         ok: false,
         status: 403,
-        error: "This Google Drive folder is already authorized to another PaperGallery account and cannot be imported into your workspace."
+        error: "This Google Drive folder is already authorized to another Piclaya account and cannot be imported into your workspace."
       };
     }
     const existing = this.getDriveAuthorizationForUser(uid, folderId);
@@ -2046,7 +2730,7 @@ var GalleryServerStore = class {
       return {
         ok: false,
         status: 403,
-        error: "This Google Drive folder is already authorized to another PaperGallery account and cannot be connected here."
+        error: "This Google Drive folder is already authorized to another Piclaya account and cannot be connected here."
       };
     }
     const reqResult = this.requestDriveFolderVerification(user.uid, folderInfo.folderId, folderInfo.folderName);
@@ -2102,17 +2786,21 @@ var GalleryServerStore = class {
   isGalleryOwner(gallery, uid) {
     return Boolean(uid && gallery.ownerId === uid);
   }
-  createGallery(owner, input) {
-    const { entitlements } = this.getUserPlanAndEntitlements(owner);
-    const ownerActiveGalleries = this.state.galleries.filter(
-      (g) => g.ownerId === owner.uid && g.status !== "archived"
-    ).length;
-    if (entitlements.maxGalleries !== null && ownerActiveGalleries >= entitlements.maxGalleries) {
-      return {
-        ok: false,
-        status: 403,
-        error: `Your current plan allows up to ${entitlements.maxGalleries} active galleries.`
-      };
+  createGallery(owner, input, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    const { entitlements } = this.getUserPlanAndEntitlements(owner, nowIso);
+    if (input.gallery.status === "published") {
+      const limitCheck = this.checkCanPublishGallery(owner.uid, null, nowIso);
+      if (!limitCheck.allowed) {
+        return {
+          ok: false,
+          status: limitCheck.status,
+          code: limitCheck.code,
+          error: limitCheck.error,
+          activeCount: limitCheck.activeCount,
+          limit: limitCheck.limit,
+          planId: limitCheck.planId
+        };
+      }
     }
     if (entitlements.maxPhotosPerGallery !== null && input.media.length > entitlements.maxPhotosPerGallery) {
       return {
@@ -2229,19 +2917,40 @@ var GalleryServerStore = class {
       media: newMedia
     };
   }
-  updateGallery(id, ownerUid, patch) {
+  updateGallery(id, ownerUid, patch, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
     const gallery = this.findGalleryById(id);
     if (!gallery) return { ok: false, status: 404, error: "Gallery not found." };
     if (gallery.ownerId !== ownerUid) {
       return { ok: false, status: 403, error: "You do not have permission to modify this gallery." };
     }
-    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (patch.status === "published" && gallery.status !== "published") {
+      const limitCheck = this.checkCanPublishGallery(ownerUid, gallery.id, nowIso);
+      if (!limitCheck.allowed) {
+        return {
+          ok: false,
+          status: limitCheck.status,
+          code: limitCheck.code,
+          error: limitCheck.error,
+          activeCount: limitCheck.activeCount,
+          limit: limitCheck.limit,
+          planId: limitCheck.planId,
+          galleryId: gallery.id
+        };
+      }
+    }
+    const now = nowIso;
     if (typeof patch.eventName === "string") gallery.eventName = patch.eventName.trim() || gallery.eventName;
     if (typeof patch.clientName === "string") gallery.clientName = patch.clientName.trim() || gallery.clientName;
     if (typeof patch.eventDate === "string") gallery.eventDate = patch.eventDate;
     if (patch.category) gallery.category = patch.category;
     if (typeof patch.description === "string") gallery.description = patch.description;
-    if (patch.status) gallery.status = patch.status;
+    if (patch.status) {
+      gallery.status = patch.status;
+      if (patch.status === "published" && !gallery.publishedConfig) {
+        gallery.publishedConfig = structuredClone(gallery.draftConfig);
+        gallery.hasUnpublishedChanges = false;
+      }
+    }
     if (typeof patch.allowIndividualDownload === "boolean") {
       gallery.allowIndividualDownload = patch.allowIndividualDownload;
     }
@@ -2292,16 +3001,29 @@ var GalleryServerStore = class {
     this.persistState();
     return { ok: true, gallery: this.stripInternalGallery(gallery) };
   }
-  publishGallery(id, ownerUid) {
+  publishGallery(id, ownerUid, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
     const gallery = this.findGalleryById(id);
     if (!gallery) return { ok: false, status: 404, error: "Gallery not found." };
     if (gallery.ownerId !== ownerUid) {
       return { ok: false, status: 403, error: "You do not have permission to publish this gallery." };
     }
+    const limitCheck = this.checkCanPublishGallery(ownerUid, gallery.id, nowIso);
+    if (!limitCheck.allowed) {
+      return {
+        ok: false,
+        status: limitCheck.status,
+        code: limitCheck.code,
+        error: limitCheck.error,
+        activeCount: limitCheck.activeCount,
+        limit: limitCheck.limit,
+        planId: limitCheck.planId,
+        galleryId: gallery.id
+      };
+    }
     gallery.status = "published";
     gallery.publishedConfig = structuredClone(gallery.draftConfig);
     gallery.hasUnpublishedChanges = false;
-    gallery.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    gallery.updatedAt = nowIso;
     this.persistState();
     return { ok: true, gallery: this.stripInternalGallery(gallery) };
   }
@@ -2479,6 +3201,9 @@ var GalleryServerStore = class {
   }
   buildPublicGalleryResponse(slug, options = {}) {
     const gallery = this.findGalleryBySlug(slug);
+    if (gallery) {
+      this.reconcileWorkspaceExpirations(gallery.ownerId, options.nowIso);
+    }
     if (!gallery || gallery.status === "draft" || gallery.status === "archived" || !gallery.publishedConfig) {
       return {
         status: "unavailable",
@@ -2515,8 +3240,8 @@ var GalleryServerStore = class {
         lockedPreview: {
           eventName: gallery.eventName,
           eventDate: gallery.eventDate,
-          businessName: config.businessName || "PaperGallery",
-          coverPreviewUrl: `/api/public/galleries/${encodeURIComponent(gallery.slug)}/cover`,
+          businessName: config.businessName || "Piclaya",
+          coverPreviewUrl: "",
           theme: config.theme,
           accentColor: config.accentColor
         }
@@ -2560,8 +3285,11 @@ var GalleryServerStore = class {
     const coverItem = visibleMedia.find((m) => m.id === config.coverMediaId) || visibleMedia[0];
     const ownerProfile = this.getUserByUid(gallery.ownerId);
     const ownerSettings = this.getWorkspaceSettings(gallery.ownerId);
-    const ownerCanRemoveAttribution = ownerProfile ? this.getUserPlanAndEntitlements(ownerProfile).entitlements.removePlatformAttribution : false;
-    const showPlatformAttribution = !(ownerCanRemoveAttribution && ownerSettings.hidePlatformAttribution);
+    const ownerHasFreelancerForGallery = ownerProfile ? this.hasFreelancerToolsForGallery(ownerProfile, gallery.id, options.nowIso) : false;
+    const requestedHideAttribution = Boolean(
+      ownerSettings.hidePlatformAttribution || config.hidePlatformAttribution
+    );
+    const showPlatformAttribution = !(ownerHasFreelancerForGallery && requestedHideAttribution);
     return {
       status: "ready",
       gallery: {
@@ -2582,6 +3310,7 @@ var GalleryServerStore = class {
         maxZipFiles: this.state.platformSettings.maxZipFiles || 50,
         maxZipMb: this.state.platformSettings.maxZipMb || 250,
         showPlatformAttribution,
+        isSampleDemo: Boolean(gallery.isSampleDemo),
         autoSyncEnabled: gallery.autoSyncEnabled !== false && Boolean(gallery.driveFolderId && !gallery.isSampleDemo),
         driveLastSyncedAt: gallery.driveLastSyncedAt
       },
@@ -3367,6 +4096,352 @@ async function verifyFirebaseIdToken(token) {
   }
 }
 
+// server/paymongo.ts
+import crypto5 from "node:crypto";
+var DEFAULT_PAYMENT_METHODS = ["gcash", "paymaya", "card", "qrph", "grab_pay"];
+var ALLOWED_PAYMENT_METHODS = /* @__PURE__ */ new Set([
+  "gcash",
+  "paymaya",
+  "card",
+  "qrph",
+  "grab_pay",
+  "dob",
+  "dob_ubp",
+  "billease",
+  "brankas_bdo",
+  "brankas_landbank",
+  "brankas_metrobank"
+]);
+function resolvePayMongoMode() {
+  const raw = (process.env.PAYMONGO_MODE || "test").trim().toLowerCase();
+  return raw === "live" ? "live" : "test";
+}
+function resolvePayMongoPaymentMethods() {
+  const raw = (process.env.PAYMONGO_PAYMENT_METHODS || "").trim();
+  if (!raw) return [...DEFAULT_PAYMENT_METHODS];
+  const parsed = raw.split(",").map((m) => m.trim().toLowerCase()).filter((m) => ALLOWED_PAYMENT_METHODS.has(m));
+  return parsed.length > 0 ? parsed : [...DEFAULT_PAYMENT_METHODS];
+}
+function getPayMongoEnvCredentials(mode = resolvePayMongoMode()) {
+  const secretVar = mode === "live" ? "PAYMONGO_LIVE_SECRET_KEY" : "PAYMONGO_TEST_SECRET_KEY";
+  const webhookVar = mode === "live" ? "PAYMONGO_LIVE_WEBHOOK_SECRET" : "PAYMONGO_TEST_WEBHOOK_SECRET";
+  const secretKey = (process.env[secretVar] || "").trim() || null;
+  const webhookSecret = (process.env[webhookVar] || "").trim() || null;
+  const missingEnvVars = [];
+  if (!secretKey) missingEnvVars.push(secretVar);
+  if (!webhookSecret) missingEnvVars.push(webhookVar);
+  if (secretKey) {
+    if (mode === "test" && secretKey.startsWith("sk_live_")) {
+      throw new Error("PAYMONGO_TEST_SECRET_KEY cannot contain a live key while PAYMONGO_MODE=test.");
+    }
+    if (mode === "live" && secretKey.startsWith("sk_test_")) {
+      throw new Error("PAYMONGO_LIVE_SECRET_KEY cannot contain a test key while PAYMONGO_MODE=live.");
+    }
+  }
+  return { mode, secretKey, webhookSecret, missingEnvVars };
+}
+function verifyPayMongoSignature(params) {
+  const { signatureHeader, rawBody, webhookSecret, mode } = params;
+  const toleranceSeconds = typeof params.toleranceSeconds === "number" && params.toleranceSeconds > 0 ? params.toleranceSeconds : 300;
+  const nowSec = typeof params.nowEpochSeconds === "number" ? params.nowEpochSeconds : Math.floor(Date.now() / 1e3);
+  if (!signatureHeader || typeof signatureHeader !== "string") {
+    return { ok: false, reason: "Missing Paymongo-Signature header." };
+  }
+  if (!webhookSecret) {
+    return { ok: false, reason: "PayMongo webhook secret is not configured." };
+  }
+  const parts = /* @__PURE__ */ new Map();
+  for (const segment of signatureHeader.split(",")) {
+    const eqIdx = segment.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = segment.slice(0, eqIdx).trim();
+    const val = segment.slice(eqIdx + 1).trim();
+    if (key) parts.set(key, val);
+  }
+  const timestampStr = parts.get("t") || "";
+  const timestamp = Number.parseInt(timestampStr, 10);
+  if (!timestampStr || !Number.isFinite(timestamp) || timestamp <= 0) {
+    return { ok: false, reason: "Malformed timestamp in Paymongo-Signature header." };
+  }
+  if (Math.abs(nowSec - timestamp) > toleranceSeconds) {
+    return { ok: false, reason: "Webhook signature timestamp is outside the allowed tolerance window." };
+  }
+  const expectedSigKey = mode === "live" ? "li" : "te";
+  const providedSigHex = parts.get(expectedSigKey) || "";
+  if (!providedSigHex || !/^[0-9a-f]+$/i.test(providedSigHex)) {
+    return {
+      ok: false,
+      reason: `Missing ${expectedSigKey} signature for PayMongo ${mode} mode.`
+    };
+  }
+  const computedHex = crypto5.createHmac("sha256", webhookSecret).update(`${timestampStr}.${rawBody}`, "utf8").digest("hex");
+  const providedBuf = Buffer.from(providedSigHex.toLowerCase(), "utf8");
+  const computedBuf = Buffer.from(computedHex.toLowerCase(), "utf8");
+  if (providedBuf.length !== computedBuf.length) {
+    return { ok: false, reason: "Webhook signature verification failed." };
+  }
+  if (!crypto5.timingSafeEqual(providedBuf, computedBuf)) {
+    return { ok: false, reason: "Webhook signature verification failed." };
+  }
+  return { ok: true, timestamp };
+}
+function asRecord(val) {
+  return val && typeof val === "object" && !Array.isArray(val) ? val : null;
+}
+function normalizeStringMetadata(raw) {
+  const rec = asRecord(raw);
+  if (!rec) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (v !== void 0 && v !== null) {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+function parsePayMongoWebhookEvent(payload) {
+  const root = asRecord(payload);
+  const eventData = asRecord(root?.data);
+  const eventAttrs = asRecord(eventData?.attributes);
+  if (!eventData || !eventAttrs) return null;
+  const eventId = typeof eventData.id === "string" ? eventData.id : "";
+  const eventType = typeof eventAttrs.type === "string" ? eventAttrs.type : "";
+  const livemode = Boolean(eventAttrs.livemode);
+  const resource = asRecord(eventAttrs.data);
+  const resourceAttrs = asRecord(resource?.attributes);
+  if (!eventId || !eventType || !resource || !resourceAttrs) return null;
+  if (eventType === "checkout_session.payment.paid") {
+    const checkoutSessionId = typeof resource.id === "string" ? resource.id : null;
+    const metadata = normalizeStringMetadata(resourceAttrs.metadata);
+    const payments = Array.isArray(resourceAttrs.payments) ? resourceAttrs.payments : [];
+    const firstPaid = payments.map((p) => asRecord(p)).find((p) => {
+      const attrs = asRecord(p?.attributes);
+      return attrs?.status === "paid";
+    }) || asRecord(payments[0]);
+    const firstPaidAttrs = asRecord(firstPaid?.attributes);
+    const sourceRec = asRecord(firstPaidAttrs?.source);
+    const lineItems = Array.isArray(resourceAttrs.line_items) ? resourceAttrs.line_items : [];
+    const firstLineItem = asRecord(lineItems[0]);
+    const amountCentavos = typeof firstPaidAttrs?.amount === "number" ? firstPaidAttrs.amount : typeof firstLineItem?.amount === "number" ? firstLineItem.amount : null;
+    const currency = typeof firstPaidAttrs?.currency === "string" ? firstPaidAttrs.currency.toUpperCase() : typeof firstLineItem?.currency === "string" ? firstLineItem.currency.toUpperCase() : null;
+    const paymentId = typeof firstPaid?.id === "string" ? firstPaid.id : null;
+    const paymentMethod = typeof sourceRec?.type === "string" ? sourceRec.type : typeof resourceAttrs.payment_method_used === "string" ? resourceAttrs.payment_method_used : null;
+    const paidAtUnix = typeof firstPaidAttrs?.paid_at === "number" ? firstPaidAttrs.paid_at : null;
+    return {
+      eventId,
+      eventType,
+      livemode,
+      checkoutSessionId,
+      paymentId,
+      orderId: metadata.order_id || (typeof resourceAttrs.reference_number === "string" ? resourceAttrs.reference_number : null),
+      amountCentavos,
+      currency,
+      paymentMethod,
+      paidAt: paidAtUnix ? new Date(paidAtUnix * 1e3).toISOString() : (/* @__PURE__ */ new Date()).toISOString(),
+      metadata,
+      outcome: "paid"
+    };
+  }
+  if (eventType === "payment.paid" || eventType === "payment.failed") {
+    const paymentId = typeof resource.id === "string" ? resource.id : null;
+    const metadata = normalizeStringMetadata(resourceAttrs.metadata);
+    const sourceRec = asRecord(resourceAttrs.source);
+    const amountCentavos = typeof resourceAttrs.amount === "number" ? resourceAttrs.amount : null;
+    const currency = typeof resourceAttrs.currency === "string" ? resourceAttrs.currency.toUpperCase() : null;
+    const paymentMethod = typeof sourceRec?.type === "string" ? sourceRec.type : null;
+    const paidAtUnix = typeof resourceAttrs.paid_at === "number" ? resourceAttrs.paid_at : null;
+    return {
+      eventId,
+      eventType,
+      livemode,
+      checkoutSessionId: metadata.checkout_session_id || null,
+      paymentId,
+      orderId: metadata.order_id || null,
+      amountCentavos,
+      currency,
+      paymentMethod,
+      paidAt: paidAtUnix ? new Date(paidAtUnix * 1e3).toISOString() : null,
+      metadata,
+      outcome: eventType === "payment.paid" ? "paid" : "failed"
+    };
+  }
+  return {
+    eventId,
+    eventType,
+    livemode,
+    checkoutSessionId: typeof resource.id === "string" ? resource.id : null,
+    paymentId: null,
+    orderId: normalizeStringMetadata(resourceAttrs.metadata).order_id || null,
+    amountCentavos: null,
+    currency: null,
+    paymentMethod: null,
+    paidAt: null,
+    metadata: normalizeStringMetadata(resourceAttrs.metadata),
+    outcome: "ignored"
+  };
+}
+function parsePayMongoCheckoutSessionResponse(payload) {
+  const root = asRecord(payload);
+  const data = asRecord(root?.data);
+  const attrs = asRecord(data?.attributes);
+  if (!data || !attrs || typeof data.id !== "string") return null;
+  const metadata = normalizeStringMetadata(attrs.metadata);
+  const payments = Array.isArray(attrs.payments) ? attrs.payments : [];
+  const paidPayment = payments.map((p) => asRecord(p)).find((p) => asRecord(p?.attributes)?.status === "paid");
+  const failedPayment = payments.map((p) => asRecord(p)).find((p) => asRecord(p?.attributes)?.status === "failed");
+  const status = typeof attrs.status === "string" ? attrs.status.toLowerCase() : "active";
+  let paymentStatus = "unpaid";
+  if (paidPayment || attrs.payment_intent && asRecord(asRecord(attrs.payment_intent)?.attributes)?.status === "succeeded") {
+    paymentStatus = "paid";
+  } else if (status === "expired") {
+    paymentStatus = "expired";
+  } else if (failedPayment) {
+    paymentStatus = "failed";
+  }
+  const paidAttrs = asRecord(paidPayment?.attributes);
+  const sourceRec = asRecord(paidAttrs?.source);
+  const paidAtUnix = typeof paidAttrs?.paid_at === "number" ? paidAttrs.paid_at : null;
+  return {
+    checkoutSessionId: data.id,
+    livemode: Boolean(attrs.livemode),
+    status,
+    paymentStatus,
+    paymentId: typeof paidPayment?.id === "string" ? paidPayment.id : null,
+    amountCentavos: typeof paidAttrs?.amount === "number" ? paidAttrs.amount : null,
+    currency: typeof paidAttrs?.currency === "string" ? paidAttrs.currency.toUpperCase() : null,
+    paymentMethod: typeof sourceRec?.type === "string" ? sourceRec.type : typeof attrs.payment_method_used === "string" ? attrs.payment_method_used : null,
+    paidAt: paidAtUnix ? new Date(paidAtUnix * 1e3).toISOString() : null,
+    metadata
+  };
+}
+function createEnvPayMongoAdapter() {
+  const API_BASE = "https://api.paymongo.com/v1";
+  return {
+    getConfigStatus() {
+      const mode = resolvePayMongoMode();
+      const paymentMethods = resolvePayMongoPaymentMethods();
+      try {
+        const creds = getPayMongoEnvCredentials(mode);
+        return {
+          mode,
+          configured: Boolean(creds.secretKey),
+          webhookConfigured: Boolean(creds.webhookSecret),
+          paymentMethods,
+          missingEnvVars: creds.missingEnvVars
+        };
+      } catch {
+        return {
+          mode,
+          configured: false,
+          webhookConfigured: false,
+          paymentMethods,
+          missingEnvVars: mode === "live" ? ["PAYMONGO_LIVE_SECRET_KEY", "PAYMONGO_LIVE_WEBHOOK_SECRET"] : ["PAYMONGO_TEST_SECRET_KEY", "PAYMONGO_TEST_WEBHOOK_SECRET"]
+        };
+      }
+    },
+    getWebhookSecretForActiveMode() {
+      const mode = resolvePayMongoMode();
+      return getPayMongoEnvCredentials(mode).webhookSecret;
+    },
+    async createCheckoutSession(input) {
+      const mode = resolvePayMongoMode();
+      const creds = getPayMongoEnvCredentials(mode);
+      if (!creds.secretKey) {
+        throw new Error(
+          `PayMongo ${mode} checkout is not configured on the server. Set ${mode === "live" ? "PAYMONGO_LIVE_SECRET_KEY" : "PAYMONGO_TEST_SECRET_KEY"} in your server environment.`
+        );
+      }
+      const paymentMethods = resolvePayMongoPaymentMethods();
+      const authHeader = `Basic ${Buffer.from(`${creds.secretKey}:`, "utf8").toString("base64")}`;
+      const metadata = {
+        order_id: input.orderId,
+        workspace_owner_uid: input.ownerUid,
+        package_id: input.packageId,
+        billing_period: input.billingPeriod,
+        mode
+      };
+      if (input.galleryId) {
+        metadata.gallery_id = input.galleryId;
+      }
+      const body = {
+        data: {
+          attributes: {
+            billing: {
+              name: input.ownerName || "Piclaya Photographer",
+              email: input.ownerEmail
+            },
+            send_email_receipt: true,
+            show_description: true,
+            show_line_items: true,
+            description: input.lineItemDescription,
+            line_items: [
+              {
+                currency: input.currency,
+                amount: input.amountCentavos,
+                description: input.lineItemDescription,
+                name: input.lineItemName,
+                quantity: 1
+              }
+            ],
+            payment_method_types: paymentMethods,
+            reference_number: input.referenceNumber,
+            success_url: input.successUrl,
+            cancel_url: input.cancelUrl,
+            metadata
+          }
+        }
+      };
+      const res = await fetch(`${API_BASE}/checkout_sessions`, {
+        method: "POST",
+        headers: {
+          Authorization: authHeader,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify(body)
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.data?.id || !json.data.attributes?.checkout_url) {
+        const detail = json.errors?.[0]?.detail || `PayMongo checkout creation failed (${res.status}).`;
+        throw new Error(detail);
+      }
+      return {
+        checkoutSessionId: json.data.id,
+        checkoutUrl: json.data.attributes.checkout_url,
+        mode,
+        paymentMethods
+      };
+    },
+    async retrieveCheckoutSession(checkoutSessionId) {
+      const mode = resolvePayMongoMode();
+      const creds = getPayMongoEnvCredentials(mode);
+      if (!creds.secretKey) {
+        throw new Error(`PayMongo ${mode} secret key is not configured.`);
+      }
+      const authHeader = `Basic ${Buffer.from(`${creds.secretKey}:`, "utf8").toString("base64")}`;
+      const res = await fetch(
+        `${API_BASE}/checkout_sessions/${encodeURIComponent(checkoutSessionId)}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: authHeader,
+            Accept: "application/json"
+          }
+        }
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json) {
+        throw new Error(`Unable to retrieve PayMongo checkout session (${res.status}).`);
+      }
+      const parsed = parsePayMongoCheckoutSessionResponse(json);
+      if (!parsed) {
+        throw new Error("Unexpected PayMongo checkout session payload.");
+      }
+      return parsed;
+    }
+  };
+}
+
 // server/apiApp.ts
 var createZipArchive = archiverNs.default ?? archiverNs;
 var DEMO_ASSETS_DIR = path4.resolve(process.cwd(), "src/assets/images");
@@ -3383,11 +4458,48 @@ function extractBearerToken(req) {
   const match = header.match(/^Bearer\s+(.+)$/i);
   return match ? match[1].trim() : null;
 }
+function resolveRequestOrigin(req, fallbackBaseUrl) {
+  const cleanFallback = (fallbackBaseUrl || "").trim().replace(/\/+$/, "");
+  if (cleanFallback && /^https?:\/\//i.test(cleanFallback)) {
+    return cleanFallback;
+  }
+  const envAppUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  if (envAppUrl && /^https?:\/\//i.test(envAppUrl)) {
+    return envAppUrl;
+  }
+  const protoHeader = req.headers["x-forwarded-proto"];
+  const proto = typeof protoHeader === "string" && protoHeader.trim() ? protoHeader.split(",")[0].trim() : req.protocol || "http";
+  const host = req.headers["x-forwarded-host"] || req.headers.host || "localhost:3000";
+  return `${proto}://${Array.isArray(host) ? host[0] : host}`;
+}
 function createApiApp(options = {}) {
   const store = options.store || galleryStore;
   const drive = options.drive || driveProvider;
+  const paymongo = options.paymongo || createEnvPayMongoAdapter();
   const verifyIdTokenFn = options.verifyIdToken || verifyFirebaseIdToken;
+  const getNowIso = () => (options.now ? options.now() : /* @__PURE__ */ new Date()).toISOString();
+  const getNowEpochSeconds = () => Math.floor((options.now ? options.now().getTime() : Date.now()) / 1e3);
   const autoSyncCooldownMs = typeof options.autoSyncCooldownMs === "number" && options.autoSyncCooldownMs >= 0 ? options.autoSyncCooldownMs : 3e4;
+  const publishLocksByOwner = /* @__PURE__ */ new Map();
+  function withOwnerPublishLock(ownerUid, fn) {
+    const prev = publishLocksByOwner.get(ownerUid) || Promise.resolve();
+    const next = prev.catch(() => void 0).then(fn);
+    const tracked = next.finally(() => {
+      if (publishLocksByOwner.get(ownerUid) === tracked) {
+        publishLocksByOwner.delete(ownerUid);
+      }
+    });
+    publishLocksByOwner.set(ownerUid, tracked);
+    return next;
+  }
+  function getPayMongoMeta() {
+    const cfg = paymongo.getConfigStatus();
+    return {
+      mode: cfg.mode,
+      configured: cfg.configured,
+      paymentMethods: cfg.paymentMethods
+    };
+  }
   const recentSyncedFilesByUser = /* @__PURE__ */ new Map();
   const lastAutoSyncAttemptByGallery = /* @__PURE__ */ new Map();
   const inFlightGallerySyncs = /* @__PURE__ */ new Map();
@@ -3442,7 +4554,14 @@ function createApiApp(options = {}) {
     return task;
   }
   const app2 = express();
-  app2.use(express.json({ limit: "4mb" }));
+  app2.use(
+    express.json({
+      limit: "4mb",
+      verify: (req, _res, buf) => {
+        req.rawBody = buf.toString("utf8");
+      }
+    })
+  );
   app2.use("/api", async (req, _res, next) => {
     try {
       const isMutation = req.method !== "GET" && req.method !== "HEAD";
@@ -3550,19 +4669,32 @@ function createApiApp(options = {}) {
       return;
     }
     await store.flushPersistence();
-    const { plan, entitlements } = store.getUserPlanAndEntitlements(synced.profile);
+    const nowIso = getNowIso();
+    const { plan, entitlements } = store.getUserPlanAndEntitlements(synced.profile, nowIso);
+    const billing = store.getWorkspaceBillingSummary(synced.profile.uid, getPayMongoMeta(), nowIso);
     res.json({
       ok: true,
-      profile: synced.profile,
+      profile: store.getUserByUid(synced.profile.uid) || synced.profile,
       plan,
       entitlements,
+      billing,
       isNewUser: synced.isNewUser
     });
   });
   app2.patch("/api/account/profile", async (req, res) => {
     const user = await requireActiveUser(req, res);
     if (!user) return;
-    const forbiddenFields = ["role", "status", "planId", "subscriptionStatus", "billingInterval", "entitlementVersion", "entitlements"];
+    const forbiddenFields = [
+      "role",
+      "status",
+      "planId",
+      "subscriptionStatus",
+      "billingInterval",
+      "subscriptionStartDate",
+      "subscriptionEndDate",
+      "entitlementVersion",
+      "entitlements"
+    ];
     for (const field of forbiddenFields) {
       if (field in (req.body || {})) {
         res.status(403).json({ error: `Field "${field}" cannot be modified from your account profile.` });
@@ -3614,7 +4746,8 @@ function createApiApp(options = {}) {
       passwordSessionToken: hasValidPasswordSession ? rawPasswordToken : null,
       privateMediaToken,
       resolveDirectThumbUrl: directThumbResolver,
-      resolveDirectPreviewUrl: directPreviewResolver
+      resolveDirectPreviewUrl: directPreviewResolver,
+      nowIso: getNowIso()
     });
     const isBackgroundPoll = req.query.poll === "1";
     if (payload.status === "ready" && !isBackgroundPoll) {
@@ -3648,6 +4781,14 @@ function createApiApp(options = {}) {
       const viewer = await resolvePrivateGalleryViewer(req, gallery.id, gallery.slug);
       if (!isAuthorizedForPrivateGallery(viewer, gallery.ownerId)) {
         res.status(403).json({ error: "Private gallery cover requires owner authentication." });
+        return;
+      }
+    }
+    if (gallery.accessMode === "password") {
+      const headerToken = typeof req.headers["x-gallery-session"] === "string" ? req.headers["x-gallery-session"] : "";
+      const queryToken = typeof req.query.st === "string" ? req.query.st : "";
+      if (!verifyGallerySessionToken(headerToken || queryToken, slug)) {
+        res.status(403).json({ error: "Password-protected gallery cover requires unlock." });
         return;
       }
     }
@@ -3971,7 +5112,13 @@ function createApiApp(options = {}) {
     const user = await requireActiveUser(req, res);
     if (!user) return;
     const ownerMediaToken = issueAdminMediaToken(user.uid, 120);
-    const bootstrap = store.getWorkspaceBootstrapForUser(user, ownerMediaToken);
+    const bootstrap = store.getWorkspaceBootstrapForUser(
+      user,
+      ownerMediaToken,
+      getPayMongoMeta(),
+      getNowIso()
+    );
+    await store.flushPersistence();
     res.setHeader("Cache-Control", "no-store");
     res.json({
       ...bootstrap,
@@ -4165,23 +5312,40 @@ function createApiApp(options = {}) {
       return;
     }
     const { ownerId: _ignoredOwnerId, ...safeGalleryInput } = body.gallery;
-    const result = store.createGallery(user, {
-      gallery: safeGalleryInput,
-      password: typeof body.password === "string" ? body.password : void 0,
-      collections: Array.isArray(body.collections) ? body.collections : [],
-      media: Array.isArray(body.media) ? body.media : []
-    });
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+    const runCreate = async () => {
+      const result = store.createGallery(
+        user,
+        {
+          gallery: safeGalleryInput,
+          password: typeof body.password === "string" ? body.password : void 0,
+          collections: Array.isArray(body.collections) ? body.collections : [],
+          media: Array.isArray(body.media) ? body.media : []
+        },
+        getNowIso()
+      );
+      if (!result.ok) {
+        res.status(result.status).json({
+          error: result.error,
+          ...result.code ? { code: result.code } : {},
+          ...typeof result.activeCount === "number" ? { activeCount: result.activeCount } : {},
+          ...typeof result.limit === "number" ? { limit: result.limit } : {},
+          ...result.planId ? { planId: result.planId } : {}
+        });
+        return;
+      }
+      await store.flushPersistence();
+      res.status(201).json({
+        ok: true,
+        gallery: result.gallery,
+        collections: result.collections,
+        media: result.media
+      });
+    };
+    if (safeGalleryInput.status === "published") {
+      await withOwnerPublishLock(user.uid, runCreate);
+    } else {
+      await runCreate();
     }
-    await store.flushPersistence();
-    res.status(201).json({
-      ok: true,
-      gallery: result.gallery,
-      collections: result.collections,
-      media: result.media
-    });
   }
   app2.post("/api/workspace/galleries", handleCreateGallery);
   app2.post("/api/admin/galleries", handleCreateGallery);
@@ -4190,13 +5354,27 @@ function createApiApp(options = {}) {
     if (!user) return;
     const id = String(req.params.id || "");
     const { ownerId: _ignoredOwnerId, ...safePatch } = req.body || {};
-    const result = store.updateGallery(id, user.uid, safePatch);
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+    const runUpdate = async () => {
+      const result = store.updateGallery(id, user.uid, safePatch, getNowIso());
+      if (!result.ok) {
+        res.status(result.status).json({
+          error: result.error,
+          ...result.code ? { code: result.code } : {},
+          ...typeof result.activeCount === "number" ? { activeCount: result.activeCount } : {},
+          ...typeof result.limit === "number" ? { limit: result.limit } : {},
+          ...result.planId ? { planId: result.planId } : {},
+          ...result.galleryId ? { galleryId: result.galleryId } : {}
+        });
+        return;
+      }
+      await store.flushPersistence();
+      res.json({ ok: true, gallery: result.gallery });
+    };
+    if (safePatch.status === "published") {
+      await withOwnerPublishLock(user.uid, runUpdate);
+    } else {
+      await runUpdate();
     }
-    await store.flushPersistence();
-    res.json({ ok: true, gallery: result.gallery });
   }
   app2.patch("/api/workspace/galleries/:id", handleUpdateGallery);
   app2.patch("/api/admin/galleries/:id", handleUpdateGallery);
@@ -4204,15 +5382,31 @@ function createApiApp(options = {}) {
     const user = await requireActiveUser(req, res);
     if (!user) return;
     const galleryId = String(req.params.id || "");
-    const result = store.publishGallery(galleryId, user.uid);
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
-    }
-    await maybeAutoSyncGallery(galleryId, { force: true });
-    await store.flushPersistence();
-    const latest = store.findGalleryById(galleryId);
-    res.json({ ok: true, gallery: latest ? { ...result.gallery, photoCount: latest.photoCount, driveLastSyncedAt: latest.driveLastSyncedAt } : result.gallery });
+    await withOwnerPublishLock(user.uid, async () => {
+      const result = store.publishGallery(galleryId, user.uid, getNowIso());
+      if (!result.ok) {
+        res.status(result.status).json({
+          error: result.error,
+          ...result.code ? { code: result.code } : {},
+          ...typeof result.activeCount === "number" ? { activeCount: result.activeCount } : {},
+          ...typeof result.limit === "number" ? { limit: result.limit } : {},
+          ...result.planId ? { planId: result.planId } : {},
+          ...result.galleryId ? { galleryId: result.galleryId } : {}
+        });
+        return;
+      }
+      await maybeAutoSyncGallery(galleryId, { force: true });
+      await store.flushPersistence();
+      const latest = store.findGalleryById(galleryId);
+      res.json({
+        ok: true,
+        gallery: latest ? {
+          ...result.gallery,
+          photoCount: latest.photoCount,
+          driveLastSyncedAt: latest.driveLastSyncedAt
+        } : result.gallery
+      });
+    });
   }
   app2.post("/api/workspace/galleries/:id/publish", handlePublishGallery);
   app2.post("/api/admin/galleries/:id/publish", handlePublishGallery);
@@ -4277,12 +5471,301 @@ function createApiApp(options = {}) {
   async function handleUpdateWorkspaceSettings(req, res) {
     const user = await requireActiveUser(req, res);
     if (!user) return;
-    const updated = store.updateWorkspaceSettings(user.uid, req.body || {});
+    const patch = req.body || {};
+    if (patch.hidePlatformAttribution === true) {
+      const { entitlements } = store.getUserPlanAndEntitlements(user, getNowIso());
+      if (!entitlements.removePlatformAttribution) {
+        res.status(403).json({
+          code: "FREELANCER_FEATURE_REQUIRED",
+          feature: "removePlatformAttribution",
+          error: 'Removing "Powered by Piclaya" across your workspace requires Freelancer (\u20B1299 for one month or \u20B12,990 for one year).'
+        });
+        return;
+      }
+    }
+    const updated = store.updateWorkspaceSettings(user.uid, patch, getNowIso());
     await store.flushPersistence();
     res.json({ ok: true, settings: updated });
   }
   app2.patch("/api/workspace/settings", handleUpdateWorkspaceSettings);
   app2.patch("/api/admin/settings", handleUpdateWorkspaceSettings);
+  app2.get("/api/billing/catalog", (_req, res) => {
+    const cfg = paymongo.getConfigStatus();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      packages: Object.values(SERVER_PLAN_CATALOG),
+      rolloutPolicy: ROLLOUT_POLICY,
+      paymongo: {
+        mode: cfg.mode,
+        configured: cfg.configured,
+        webhookConfigured: cfg.webhookConfigured,
+        paymentMethods: cfg.paymentMethods
+      }
+    });
+  });
+  app2.get("/api/billing/summary", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const summary = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), getNowIso());
+    await store.flushPersistence();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, billing: summary });
+  });
+  app2.post("/api/billing/checkout", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const packageId = String(req.body?.packageId || "").trim();
+    const billingPeriod = String(req.body?.billingPeriod || "").trim();
+    const galleryId = typeof req.body?.galleryId === "string" ? req.body.galleryId.trim() : null;
+    const rawReturnPath = typeof req.body?.returnPath === "string" ? req.body.returnPath.trim() : "";
+    const safeReturnPath = rawReturnPath.startsWith("/") && !rawReturnPath.startsWith("//") ? rawReturnPath : "";
+    const cfg = paymongo.getConfigStatus();
+    if (!cfg.configured) {
+      res.status(503).json({
+        error: `PayMongo ${cfg.mode} checkout is not configured yet on the server. Add ${cfg.mode === "live" ? "PAYMONGO_LIVE_SECRET_KEY" : "PAYMONGO_TEST_SECRET_KEY"} and retry.`,
+        missingEnvVars: cfg.missingEnvVars
+      });
+      return;
+    }
+    const orderResult = store.createPendingBillingOrder({
+      owner: user,
+      packageId,
+      billingPeriod,
+      galleryId,
+      mode: cfg.mode,
+      nowIso: getNowIso()
+    });
+    if (!orderResult.ok) {
+      res.status(orderResult.status).json({ error: orderResult.error });
+      return;
+    }
+    const { order, accessEndDatePreview, durationLabel, shortDescription } = orderResult;
+    const origin = resolveRequestOrigin(req, store.getPlatformSettings().publicBaseUrl);
+    const extraReturn = safeReturnPath ? `&returnTo=${encodeURIComponent(safeReturnPath)}` : "";
+    const successUrl = `${origin}/billing?checkout=success&orderId=${encodeURIComponent(order.id)}${extraReturn}`;
+    const cancelUrl = `${origin}/billing?checkout=cancel&orderId=${encodeURIComponent(order.id)}${extraReturn}`;
+    const lineItemName = order.packageId === "event-pass" ? `Piclaya Event Pass (${order.galleryName || "1 Gallery"} \xB7 60 days)` : `Piclaya ${SERVER_PLAN_CATALOG[order.packageId].name} (${durationLabel})`;
+    try {
+      const session = await paymongo.createCheckoutSession({
+        orderId: order.id,
+        ownerUid: user.uid,
+        ownerEmail: user.email,
+        ownerName: user.fullName,
+        packageId: order.packageId,
+        billingPeriod: order.billingPeriod,
+        ...order.galleryId ? { galleryId: order.galleryId } : {},
+        lineItemName,
+        lineItemDescription: shortDescription,
+        amountCentavos: order.amountCentavos,
+        currency: order.currency,
+        successUrl,
+        cancelUrl,
+        referenceNumber: order.id
+      });
+      const updatedOrder = store.attachCheckoutSessionToOrder(order.id, session.checkoutSessionId, session.checkoutUrl) || order;
+      await store.flushPersistence();
+      res.status(201).json({
+        ok: true,
+        orderId: updatedOrder.id,
+        checkoutSessionId: session.checkoutSessionId,
+        checkoutUrl: session.checkoutUrl,
+        mode: session.mode,
+        amountPhp: updatedOrder.amountPhp,
+        durationLabel,
+        accessEndDatePreview,
+        order: updatedOrder
+      });
+    } catch (err) {
+      store.markBillingOrderStatus(order.id, "failed", getNowIso());
+      await store.flushPersistence();
+      res.status(502).json({
+        error: err instanceof Error ? err.message : "Unable to start PayMongo checkout session."
+      });
+    }
+  });
+  app2.get("/api/billing/orders/:orderId", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const orderId = String(req.params.orderId || "");
+    const order = store.getBillingOrderById(orderId);
+    if (!order) {
+      res.status(404).json({ error: "Billing order not found." });
+      return;
+    }
+    if (order.ownerId !== user.uid && user.role !== "super_admin") {
+      res.status(403).json({ error: "You do not have permission to view this billing order." });
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, order });
+  });
+  app2.post("/api/billing/orders/:orderId/cancel", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const orderId = String(req.params.orderId || "");
+    const order = store.getBillingOrderById(orderId);
+    if (!order) {
+      res.status(404).json({ error: "Billing order not found." });
+      return;
+    }
+    if (order.ownerId !== user.uid && user.role !== "super_admin") {
+      res.status(403).json({ error: "You do not have permission to modify this billing order." });
+      return;
+    }
+    const updated = order.status === "pending" ? store.markBillingOrderStatus(order.id, "canceled", getNowIso()) : order;
+    await store.flushPersistence();
+    const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), getNowIso());
+    res.json({ ok: true, order: updated, billing });
+  });
+  app2.post("/api/billing/orders/:orderId/reconcile", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const orderId = String(req.params.orderId || "");
+    const order = store.getBillingOrderById(orderId);
+    if (!order) {
+      res.status(404).json({ error: "Billing order not found." });
+      return;
+    }
+    if (order.ownerId !== user.uid && user.role !== "super_admin") {
+      res.status(403).json({ error: "You do not have permission to reconcile this billing order." });
+      return;
+    }
+    const nowIso = getNowIso();
+    if (order.status === "paid") {
+      const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+      res.json({ ok: true, reconciled: true, order, billing });
+      return;
+    }
+    if (!order.checkoutSessionId) {
+      const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+      res.json({ ok: true, reconciled: false, order, billing });
+      return;
+    }
+    try {
+      const remoteSession = await paymongo.retrieveCheckoutSession(order.checkoutSessionId);
+      if (remoteSession.paymentStatus === "paid" && remoteSession.paymentId && typeof remoteSession.amountCentavos === "number" && remoteSession.currency) {
+        const confirmed = store.confirmOrderPaymentAtomically({
+          orderId: order.id,
+          checkoutSessionId: remoteSession.checkoutSessionId,
+          paymongoPaymentId: remoteSession.paymentId,
+          amountCentavos: remoteSession.amountCentavos,
+          currency: remoteSession.currency,
+          livemode: remoteSession.livemode,
+          paymentMethod: remoteSession.paymentMethod,
+          paidAt: remoteSession.paidAt,
+          nowIso
+        });
+        if (!confirmed.ok) {
+          res.status(confirmed.status).json({ error: confirmed.error });
+          return;
+        }
+        await store.flushPersistence();
+        const billing2 = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+        res.json({
+          ok: true,
+          reconciled: true,
+          idempotentDuplicate: confirmed.idempotentDuplicate,
+          order: confirmed.order,
+          billing: billing2
+        });
+        return;
+      }
+      if (remoteSession.paymentStatus === "expired" || remoteSession.paymentStatus === "failed") {
+        const updated = store.markBillingOrderStatus(
+          order.id,
+          remoteSession.paymentStatus === "expired" ? "expired" : "failed",
+          nowIso
+        );
+        await store.flushPersistence();
+        const billing2 = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+        res.json({ ok: true, reconciled: false, order: updated, billing: billing2 });
+        return;
+      }
+      const billing = store.getWorkspaceBillingSummary(user.uid, getPayMongoMeta(), nowIso);
+      res.json({ ok: true, reconciled: false, order, billing });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : "Unable to reconcile payment status with PayMongo."
+      });
+    }
+  });
+  app2.post("/api/webhooks/paymongo", async (req, res) => {
+    const cfg = paymongo.getConfigStatus();
+    const webhookSecret = paymongo.getWebhookSecretForActiveMode();
+    if (!webhookSecret) {
+      res.status(503).json({
+        error: `PayMongo ${cfg.mode} webhook secret is not configured on the server.`
+      });
+      return;
+    }
+    const rawBody = typeof req.rawBody === "string" ? req.rawBody : JSON.stringify(req.body || {});
+    const sigHeader = req.headers["paymongo-signature"];
+    const signatureHeader = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader;
+    const sigCheck = verifyPayMongoSignature({
+      signatureHeader,
+      rawBody,
+      webhookSecret,
+      mode: cfg.mode,
+      nowEpochSeconds: getNowEpochSeconds()
+    });
+    if (!sigCheck.ok) {
+      res.status(401).json({ error: sigCheck.reason });
+      return;
+    }
+    const parsedEvent = parsePayMongoWebhookEvent(req.body);
+    if (!parsedEvent) {
+      res.status(400).json({ error: "Malformed PayMongo webhook payload." });
+      return;
+    }
+    const expectedLivemode = cfg.mode === "live";
+    if (parsedEvent.livemode !== expectedLivemode) {
+      res.status(400).json({
+        error: `Webhook livemode (${String(parsedEvent.livemode)}) does not match server PAYMONGO_MODE (${cfg.mode}).`
+      });
+      return;
+    }
+    const nowIso = getNowIso();
+    if (parsedEvent.outcome === "paid") {
+      if (!parsedEvent.paymentId || typeof parsedEvent.amountCentavos !== "number" || !parsedEvent.currency) {
+        res.status(400).json({ error: "Paid webhook event is missing payment ID, amount, or currency." });
+        return;
+      }
+      const confirmed = store.confirmOrderPaymentAtomically({
+        orderId: parsedEvent.orderId,
+        checkoutSessionId: parsedEvent.checkoutSessionId,
+        paymongoPaymentId: parsedEvent.paymentId,
+        paymongoEventId: parsedEvent.eventId,
+        amountCentavos: parsedEvent.amountCentavos,
+        currency: parsedEvent.currency,
+        livemode: parsedEvent.livemode,
+        paymentMethod: parsedEvent.paymentMethod,
+        paidAt: parsedEvent.paidAt,
+        nowIso
+      });
+      if (!confirmed.ok) {
+        res.status(confirmed.status).json({ error: confirmed.error });
+        return;
+      }
+      await store.flushPersistence();
+      res.status(200).json({
+        received: true,
+        eventId: parsedEvent.eventId,
+        orderId: confirmed.order.id,
+        idempotentDuplicate: confirmed.idempotentDuplicate
+      });
+      return;
+    }
+    if (parsedEvent.outcome === "failed" && parsedEvent.orderId) {
+      store.markBillingOrderStatus(parsedEvent.orderId, "failed", nowIso);
+      await store.flushPersistence();
+    }
+    res.status(200).json({
+      received: true,
+      eventId: parsedEvent.eventId,
+      outcome: parsedEvent.outcome
+    });
+  });
   app2.get("/api/super-admin/overview", async (req, res) => {
     const admin = await requireSuperAdmin(req, res);
     if (!admin) return;

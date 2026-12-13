@@ -16,17 +16,22 @@ test('firestore.rules enforces strict multi-tenant ownerId isolation on gallerie
   assert.match(rulesText, /match \/workspaceSettings\/\{uid\}/);
 });
 
-test('firestore.rules enforces standard user self-registration and blocks role/plan self-escalation', () => {
+test('firestore.rules enforces standard user self-registration on Free and blocks role/plan/expiry self-escalation', () => {
   assert.match(rulesText, /match \/users\/\{uid\}/);
   assert.match(rulesText, /request\.resource\.data\.role == 'user'/);
   assert.match(rulesText, /request\.resource\.data\.status == 'active'/);
-  assert.match(rulesText, /request\.resource\.data\.planId == 'early_access'/);
+  assert.match(rulesText, /request\.resource\.data\.planId == 'free'/);
+  assert.match(rulesText, /request\.resource\.data\.subscriptionEndDate == null/);
   assert.match(rulesText, /request\.resource\.data\.role == resource\.data\.role/);
   assert.match(rulesText, /request\.resource\.data\.planId == resource\.data\.planId/);
+  assert.match(rulesText, /request\.resource\.data\.subscriptionEndDate == resource\.data\.subscriptionEndDate/);
   assert.match(rulesText, /request\.resource\.data\.entitlementVersion == resource\.data\.entitlementVersion/);
 });
 
-test('firestore.rules restricts plans, platformSettings, and driveAuthorizations appropriately', () => {
+test('firestore.rules restricts billing orders, payments, event passes, plans, platformSettings, and driveAuthorizations appropriately', () => {
+  assert.match(rulesText, /match \/billingOrders\/\{orderId\}[\s\S]*allow write: if false/);
+  assert.match(rulesText, /match \/billingPayments\/\{paymentId\}[\s\S]*allow write: if false/);
+  assert.match(rulesText, /match \/eventPasses\/\{passId\}[\s\S]*allow write: if false/);
   assert.match(rulesText, /match \/plans\/\{planId\}[\s\S]*allow write: if isSuperAdmin\(\)/);
   assert.match(rulesText, /match \/platformSettings\/\{docId\}[\s\S]*allow write: if isSuperAdmin\(\)/);
   assert.match(rulesText, /match \/driveAuthorizations\/\{folderId\}[\s\S]*allow write: if false/);

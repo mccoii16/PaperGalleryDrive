@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Clock, Lock, ShieldAlert, X } from 'lucide-react';
 import { GalleryRenderer } from '../components/GalleryRenderer';
-import { SafeImage } from '../components/SafeImage';
 import { useApp } from '../context/AppContext';
 import type { PublicGalleryMediaItem, PublicGalleryResponse } from '../types/gallery';
 import { formatEventDate } from '../utils/galleryUtils';
@@ -112,7 +111,7 @@ export function PublicGalleryPage() {
         });
 
         if (body.status === 'ready' && body.gallery) {
-          document.title = `${body.gallery.eventName} · ${body.gallery.config.businessName || 'PaperGallery'}`;
+          document.title = `${body.gallery.eventName} · ${body.gallery.config.businessName || 'Piclaya'}`;
         }
       } catch {
         if (!silentPoll) {
@@ -321,10 +320,10 @@ export function PublicGalleryPage() {
 
   if (loading || !authReady) {
     return (
-      <div className="min-h-screen bg-[#F3ECDF] text-[#142D2B] flex flex-col items-center justify-center p-8 space-y-5">
-        <p className="font-editorial italic text-3xl text-[#142D2B]">Opening gallery…</p>
-        <div className="w-36 h-1 rounded-full bg-[#195451]/15 overflow-hidden">
-          <div className="w-1/2 h-full rounded-full bg-[#195451] animate-pulse" />
+      <div className="min-h-screen bg-white text-[#111114] flex flex-col items-center justify-center p-8 space-y-4">
+        <p className="text-[15px] font-medium text-[#111114]">Opening gallery…</p>
+        <div className="w-36 h-1 rounded-full bg-[#E8E8EE] overflow-hidden">
+          <div className="w-1/2 h-full rounded-full bg-[#7020F8] animate-pulse" />
         </div>
       </div>
     );
@@ -332,26 +331,26 @@ export function PublicGalleryPage() {
 
   if (data?.status === 'forbidden') {
     return (
-      <div className="min-h-screen bg-[#F3ECDF] text-[#142D2B] flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-[#FAF6EE] border border-[#142D2B]/14 p-8 sm:p-10 text-center space-y-5 rounded-2xl shadow-sm">
-          <div className="w-12 h-12 rounded-full bg-[#195451]/10 flex items-center justify-center mx-auto">
-            <ShieldAlert className="w-6 h-6 text-[#195451]" />
+      <div className="min-h-screen bg-white text-[#111114] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-[#E8E8EE] p-8 sm:p-10 text-center space-y-5 rounded-2xl">
+          <div className="w-12 h-12 rounded-full bg-[#F4EFFF] flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6 text-[#7020F8]" strokeWidth={1.75} aria-hidden="true" />
           </div>
           <div className="space-y-2">
-            <p className="text-[12px] font-medium text-[#195451]">Private Gallery</p>
-            <h1 className="font-editorial italic text-3xl sm:text-4xl font-normal text-[#142D2B]">
-              Owner Access Only
+            <p className="text-[12px] font-semibold text-[#7020F8]">Private gallery</p>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.02em] text-[#111114]">
+              Owner access only
             </h1>
-            <p className="text-sm text-[#3B5754] leading-relaxed">
-              {data.message || 'This gallery is set to private and can only be viewed by its owner.'}
+            <p className="text-[14px] text-[#64646E] leading-relaxed">
+              {data.message || 'This gallery is private and can only be viewed by its owner.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <Link
               to={currentUser ? '/dashboard' : '/'}
-              className="px-6 py-2.5 text-xs font-medium bg-[#B84634] text-[#FFFAF6] rounded-full hover:bg-[#9E3929] transition-colors duration-200"
+              className="min-h-[44px] inline-flex items-center justify-center px-6 py-2.5 text-[13px] font-medium bg-[#111114] text-white rounded-lg hover:opacity-90 transition-opacity"
             >
-              {currentUser ? 'Return to Dashboard' : 'Return Home'}
+              {currentUser ? 'Return to dashboard' : 'Return home'}
             </Link>
           </div>
         </div>
@@ -361,24 +360,24 @@ export function PublicGalleryPage() {
 
   if (!data || data.status === 'unavailable' || data.status === 'expired') {
     return (
-      <div className="min-h-screen bg-[#F3ECDF] text-[#142D2B] flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-[#FAF6EE] border border-[#142D2B]/14 p-8 sm:p-10 text-center space-y-5 rounded-2xl shadow-sm">
-          <div className="w-12 h-12 rounded-full bg-[#195451]/10 flex items-center justify-center mx-auto">
-            <Clock className="w-6 h-6 text-[#195451]" />
+      <div className="min-h-screen bg-white text-[#111114] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-[#E8E8EE] p-8 sm:p-10 text-center space-y-5 rounded-2xl">
+          <div className="w-12 h-12 rounded-full bg-[#F4EFFF] flex items-center justify-center mx-auto">
+            <Clock className="w-6 h-6 text-[#7020F8]" strokeWidth={1.75} aria-hidden="true" />
           </div>
-          <h1 className="font-editorial italic text-4xl font-normal text-[#142D2B]">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.02em] text-[#111114]">
             {data?.status === 'expired' ? 'Gallery archived' : 'Gallery unavailable'}
           </h1>
-          <p className="text-sm text-[#3B5754] leading-relaxed">
+          <p className="text-[14px] text-[#64646E] leading-relaxed">
             {data?.message ||
               'This gallery link is not published or is no longer active. Please reach out to your photographer if you need access.'}
           </p>
           <div className="pt-2 flex items-center justify-center">
             <Link
               to="/"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-[#195451] text-[#FFFAF6] hover:bg-[#13413E] transition-colors duration-200"
+              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-[13px] font-medium bg-[#111114] text-white hover:opacity-90 transition-opacity"
             >
-              <ArrowLeft className="w-3.5 h-3.5" /> Return to PaperGallery
+              <ArrowLeft className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" /> Return to Piclaya
             </Link>
           </div>
         </div>
@@ -386,58 +385,79 @@ export function PublicGalleryPage() {
     );
   }
 
+  // Password-protected screen: NEVER expose any protected event photograph before access is granted
   if (data.status === 'locked' && data.lockedPreview) {
     const lp = data.lockedPreview;
     const dark = lp.theme === 'dark';
+    const hasDate = Boolean(lp.eventDate && !Number.isNaN(Date.parse(lp.eventDate)));
+
     return (
       <div
-        className={`min-h-screen grid lg:grid-cols-2 ${
-          dark ? 'bg-[#101F1E] text-[#FFFAF6]' : 'bg-[#F3ECDF] text-[#142D2B]'
+        data-testid="gallery-password-gate"
+        className={`min-h-screen flex flex-col ${
+          dark ? 'pc-surface-dark bg-[#111114] text-[#F7F7FA]' : 'bg-white text-[#111114]'
         }`}
       >
-        <div className="relative min-h-[38vh] lg:min-h-screen overflow-hidden bg-[#142D2B]">
-          <SafeImage
-            src={lp.coverPreviewUrl}
-            alt={lp.eventName}
-            className="w-full h-full object-cover opacity-85"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#10201F]/85 via-[#10201F]/30 to-transparent" />
-          <div className="absolute bottom-8 left-8 right-8 text-[#FFFAF6] space-y-2">
-            <p className="text-xs text-[#E3DDD3]">
-              {formatEventDate(lp.eventDate)} · {lp.businessName}
-            </p>
-            <h1 className="font-editorial italic text-4xl sm:text-5xl font-normal leading-tight">
-              {lp.eventName}
-            </h1>
-          </div>
-        </div>
+        <header
+          className={`h-[68px] px-[3vw] border-b flex items-center justify-between ${
+            dark ? 'border-white/10' : 'border-[#E8E8EE]'
+          }`}
+        >
+          <span className="text-[15px] font-semibold tracking-[-0.02em] truncate">
+            {lp.businessName || 'Piclaya'}
+          </span>
+          <span
+            className={`inline-flex items-center gap-1.5 text-[12.5px] ${
+              dark ? 'text-[#A1A1AE]' : 'text-[#64646E]'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            Protected gallery
+          </span>
+        </header>
 
-        <div className="flex items-center justify-center p-8 sm:p-14">
-          <form onSubmit={handleUnlock} className="max-w-sm w-full space-y-6">
+        <main className="flex-1 flex items-center justify-center p-6 sm:p-10">
+          <form
+            onSubmit={handleUnlock}
+            className={`max-w-md w-full rounded-2xl border p-7 sm:p-9 space-y-6 ${
+              dark
+                ? 'bg-[#18181D] border-white/12'
+                : 'bg-white border-[#E8E8EE]'
+            }`}
+          >
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 text-xs font-medium text-[#195451] dark:text-[#E3DDD3]">
-                <Lock className="w-3.5 h-3.5 text-[#B84634]" />
-                <span>Password-Protected Gallery</span>
+              <div className="w-10 h-10 rounded-xl bg-[#7020F8]/12 flex items-center justify-center mb-3">
+                <Lock className="w-5 h-5 text-[#7020F8]" strokeWidth={1.75} aria-hidden="true" />
               </div>
-              <h2 className="font-editorial italic text-3xl sm:text-4xl font-normal">
-                Enter event password
-              </h2>
-              <p className={`text-sm leading-relaxed ${dark ? 'text-[#D5CFC5]' : 'text-[#3B5754]'}`}>
-                Enter the password provided by {lp.businessName} to view and download photographs. No account is required.
+              {hasDate && (
+                <p className={`text-[12.5px] font-medium ${dark ? 'text-[#A1A1AE]' : 'text-[#64646E]'}`}>
+                  {formatEventDate(lp.eventDate)}
+                </p>
+              )}
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.025em] leading-tight">
+                {lp.eventName}
+              </h1>
+              <p className={`text-[14px] leading-relaxed ${dark ? 'text-[#A1A1AE]' : 'text-[#64646E]'}`}>
+                Enter the event password from {lp.businessName || 'your photographer'} to view and
+                download photographs.
               </p>
             </div>
 
             {unlockError && (
               <div
                 role="alert"
-                className="p-3.5 rounded-xl text-xs border border-[#B84634]/45 bg-[#B84634]/10 text-[#9E3929] dark:text-[#FFFAF6]"
+                className={`p-3.5 rounded-xl text-[13px] border ${
+                  dark
+                    ? 'border-red-400/35 bg-red-500/12 text-red-200'
+                    : 'border-red-200 bg-red-50 text-red-700'
+                }`}
               >
                 {unlockError}
               </div>
             )}
 
             <label className="block space-y-1.5">
-              <span className={`text-xs font-medium ${dark ? 'text-[#E3DDD3]' : 'text-[#3B5754]'}`}>
+              <span className={`text-[12.5px] font-medium ${dark ? 'text-[#A1A1AE]' : 'text-[#53535F]'}`}>
                 Gallery password
               </span>
               <input
@@ -447,10 +467,10 @@ export function PublicGalleryPage() {
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
                 placeholder="Enter password"
-                className={`w-full px-4 py-3 rounded-xl text-sm border transition-colors duration-150 ${
+                className={`w-full min-h-[44px] px-4 py-2.5 rounded-lg text-[14px] border transition-colors ${
                   dark
-                    ? 'bg-[#195451]/20 border-[#FFFAF6]/20 text-[#FFFAF6] placeholder:text-[#E3DDD3]/60'
-                    : 'bg-[#FFFAF6] border-[#142D2B]/20 text-[#142D2B] placeholder:text-[#3B5754]/60'
+                    ? 'bg-[#111114] border-white/16 text-white placeholder:text-white/40'
+                    : 'bg-[#FAF9FF] border-[#DCDCE4] text-[#111114] placeholder:text-[#747480]'
                 }`}
               />
             </label>
@@ -458,12 +478,12 @@ export function PublicGalleryPage() {
             <button
               type="submit"
               disabled={unlocking}
-              className="w-full py-3 rounded-full text-sm font-medium bg-[#B84634] text-[#FFFAF6] hover:bg-[#9E3929] transition-colors duration-200 disabled:opacity-50 cursor-pointer"
+              className="w-full min-h-[44px] py-2.5 rounded-lg text-[14px] font-semibold bg-[#7020F8] text-white hover:bg-[#5814D4] transition-colors disabled:opacity-50 cursor-pointer"
             >
-              {unlocking ? 'Verifying…' : 'Open Gallery'}
+              {unlocking ? 'Verifying…' : 'Open gallery'}
             </button>
           </form>
-        </div>
+        </main>
       </div>
     );
   }
@@ -480,6 +500,8 @@ export function PublicGalleryPage() {
         eventName={g.eventName}
         eventDate={g.eventDate}
         description={g.description}
+        accessMode={g.accessMode}
+        isSampleDemo={g.isSampleDemo}
         config={g.config}
         collections={g.collections}
         media={data.media}
@@ -500,16 +522,16 @@ export function PublicGalleryPage() {
       {toast && (
         <div
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-full bg-[#195451] text-[#FFFAF6] text-xs shadow-lg border border-[#FFFAF6]/16 max-w-xs"
+          className="pc-surface-dark fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl bg-[#111114] text-white text-[13px] shadow-lg border border-white/14 max-w-xs"
         >
           <span>{toast}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
             aria-label="Dismiss"
-            className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-[#FFFAF6]/15 transition-colors duration-150 cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-white/15 transition-colors cursor-pointer shrink-0"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
       )}

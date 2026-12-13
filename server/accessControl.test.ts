@@ -213,7 +213,7 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
     // 1. Public site info loads cleanly and exposes ZERO private gallery records or service account emails
     const siteInfo = await apiJson(baseUrl, '/api/public/site-info');
     assert.equal(siteInfo.res.status, 200);
-    assert.equal(siteInfo.json?.appName, 'PaperGallery');
+    assert.equal(siteInfo.json?.appName, 'Piclaya');
     assert.equal('galleries' in (siteInfo.json || {}), false);
 
     // 2. Unauthenticated requests to workspace & super-admin endpoints return 401
@@ -242,6 +242,11 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
     const pubLocked = await apiJson(baseUrl, '/api/public/galleries/ayala-corporate-gala');
     assert.equal(pubLocked.res.status, 200);
     assert.equal(pubLocked.json?.status, 'locked');
+    assert.equal((pubLocked.json?.lockedPreview as { coverPreviewUrl?: string })?.coverPreviewUrl, '');
+
+    // Protected cover image must never be exposed before unlock
+    const lockedCoverRes = await fetch(`${baseUrl}/api/public/galleries/ayala-corporate-gala/cover`);
+    assert.equal(lockedCoverRes.status, 403);
 
     const badUnlock = await apiJson(baseUrl, '/api/public/galleries/ayala-corporate-gala/unlock', {
       method: 'POST',
@@ -256,6 +261,11 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
     assert.equal(goodUnlock.res.status, 200);
     const sessionToken = goodUnlock.json?.sessionToken as string;
     assert.ok(sessionToken);
+
+    const unlockedCoverRes = await fetch(`${baseUrl}/api/public/galleries/ayala-corporate-gala/cover`, {
+      headers: { 'x-gallery-session': sessionToken },
+    });
+    assert.equal(unlockedCoverRes.status, 200);
 
     const pubUnlocked = await apiJson(baseUrl, '/api/public/galleries/ayala-corporate-gala', {
       headers: { 'x-gallery-session': sessionToken },
@@ -285,7 +295,7 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
       'Super Admin should claim legacy seeded galleries',
     );
 
-    // 7. User A registers via self-service (NO invitation required), gets role='user' + planId='early_access' + empty workspace
+    // 7. User A registers via self-service (NO invitation required), gets role='user' + planId='free' + empty workspace
     const userASession = await apiJson(baseUrl, '/api/auth/session', {
       method: 'POST',
       token: 'tok-user-a',
@@ -293,7 +303,7 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
     });
     assert.equal(userASession.res.status, 200);
     assert.equal((userASession.json?.profile as { role: string })?.role, 'user');
-    assert.equal((userASession.json?.profile as { planId: string })?.planId, 'early_access');
+    assert.equal((userASession.json?.profile as { planId: string })?.planId, 'free');
 
     const userABootstrap = await apiJson(baseUrl, '/api/workspace/bootstrap', {
       token: 'tok-user-a',
@@ -316,7 +326,7 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
     });
     assert.equal(validProfileUpdate.res.status, 200);
     assert.equal((validProfileUpdate.json?.profile as { role: string })?.role, 'user');
-    assert.equal((validProfileUpdate.json?.profile as { planId: string })?.planId, 'early_access');
+    assert.equal((validProfileUpdate.json?.profile as { planId: string })?.planId, 'free');
     assert.equal((validProfileUpdate.json?.profile as { fullName: string })?.fullName, 'Alice Studio');
 
     // 9. Standard users are blocked (403) from all /api/super-admin/* endpoints
@@ -536,10 +546,10 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
     const reactivateBob = await apiJson(baseUrl, '/api/super-admin/users/uid-user-b', {
       method: 'PATCH',
       token: 'tok-super-admin',
-      body: { status: 'active', planId: 'pro' },
+      body: { status: 'active', planId: 'freelancer' },
     });
     assert.equal(reactivateBob.res.status, 200);
-    assert.equal((reactivateBob.json?.user as { planId: string }).planId, 'pro');
+    assert.equal((reactivateBob.json?.user as { planId: string }).planId, 'freelancer');
 
     const bobRestored = await apiJson(baseUrl, '/api/workspace/bootstrap', {
       token: 'tok-user-b',

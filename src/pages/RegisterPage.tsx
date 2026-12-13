@@ -28,7 +28,7 @@ export function RegisterPage() {
   const safeNext = isSafeInternalPath(rawNext);
 
   useEffect(() => {
-    document.title = 'Create Account · PaperGallery';
+    document.title = 'Create Account · Piclaya';
   }, []);
 
   useEffect(() => {
@@ -108,9 +108,9 @@ export function RegisterPage() {
 
   return (
     <AuthSplitShell
-      eyebrow="EARLY ACCESS · FREE ACCOUNT"
+      eyebrow="FREE ACCOUNT · NO CARD REQUIRED"
       title="Create your workspace"
-      subtitle="Get instant access to your own gallery studio. Connect Google Drive, design client galleries, and share links in minutes."
+      subtitle="Start on Free with 3 active galleries—no card or checkout needed. Connect Google Drive, design client galleries, and share links in minutes."
     >
       {!publicSiteInfo.registrationOpen && (
         <div

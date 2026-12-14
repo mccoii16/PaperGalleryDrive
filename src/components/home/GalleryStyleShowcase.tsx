@@ -1,305 +1,599 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Download, Heart, QrCode } from 'lucide-react';
-import weddingHeroImg from '../../assets/images/wedding_cebu_hero_1796299494343.jpg';
-import weddingFloralImg from '../../assets/images/wedding_floral_detail_1796299494768.jpg';
-import heroEditorialImg from '../../assets/images/homepage_hero_editorial_1796365497884.jpg';
-import corporateGalaImg from '../../assets/images/corporate_gala_editorial_1796299497060.jpg';
-import debutPortraitImg from '../../assets/images/debut_celebration_portrait_1796299495853.jpg';
-import studioPortraitImg from '../../assets/images/studio_portrait_minimal_1796299497377.jpg';
-import memoriesStillLifeImg from '../../assets/images/homepage_memories_stilllife_1796365498570.jpg';
-import photoboothStripImg from '../../assets/images/photobooth_strip_moment_1796299499061.jpg';
+import { ArrowRight, Heart, Maximize2, Play } from 'lucide-react';
+import weddingCoverImg from '../../assets/images/wedding_cebu_hero_1796299494343.jpg';
+import weddingFirstDanceImg from '../../assets/images/wedding_first_dance_1797233742927.jpg';
+import weddingCeremonyVowsImg from '../../assets/images/wedding_ceremony_vows_1797233742236.jpg';
+import weddingCourtyardBrideImg from '../../assets/images/homepage_hero_editorial_1796365497884.jpg';
+import weddingCakeChampagneImg from '../../assets/images/wedding_cake_champagne_1797233743974.jpg';
+import weddingAisleRecessionalImg from '../../assets/images/wedding_aisle_recessional_1797233745830.jpg';
+import weddingBouquetPortraitImg from '../../assets/images/wedding_bouquet_portrait_1797233743695.jpg';
+import weddingFloralTableImg from '../../assets/images/wedding_floral_detail_1796299494768.jpg';
+import weddingDinnerToastImg from '../../assets/images/auth_split_editorial_1796365500622.jpg';
+import weddingReceptionBanquetImg from '../../assets/images/corporate_gala_editorial_1796299497060.jpg';
+import weddingCoupleBenchImg from '../../assets/images/debut_celebration_portrait_1796299495853.jpg';
+import weddingKeepsakePrintsImg from '../../assets/images/homepage_memories_stilllife_1796365498570.jpg';
+import weddingBoothCandidImg from '../../assets/images/wedding_photobooth_candid_1797233746391.jpg';
+import weddingBoothMomentImg from '../../assets/images/photobooth_strip_moment_1796299499061.jpg';
+import weddingBoothToastImg from '../../assets/images/studio_portrait_minimal_1796299497377.jpg';
+import type { GalleryDesignConfig, PublicGalleryMediaItem } from '../../types/gallery';
 import { distributeMasonryColumns } from '../../utils/masonryLayout';
+import { resolveGalleryTheme } from '../../utils/galleryGridUtils';
+import { useRevealOnce } from '../../hooks/useMotion';
+import { PhotostripFrame, SafeImage } from '../SafeImage';
+import { PiclayaMark } from '../PiclayaLogo';
+import { GalleryLightbox } from '../gallery/GalleryLightbox';
+import { GallerySlideshow } from '../gallery/GallerySlideshow';
 
-type ShowcaseFilter = 'all' | 'portraits' | 'landscapes' | 'strips';
-
-interface ShowcaseItem {
+interface ShowcasePhotoItem {
   id: string;
-  kind: 'photo' | 'strip';
-  category: 'portraits' | 'landscapes' | 'strips';
+  filename: string;
+  width: number;
+  height: number;
   aspectRatio: number;
-  src?: string;
+  src: string;
   alt: string;
   objectPosition?: string;
-  stripCode?: string;
+  isPhotostrip?: boolean;
+  stripCaption?: string;
   stripFrames?: string[];
 }
 
-const SHOWCASE_ITEMS: readonly ShowcaseItem[] = [
+const STUDIO_NAME = 'Solana Photo Co.';
+const EVENT_TITLE = 'Isabella & Mateo';
+const EVENT_SUBTITLE = 'Garden Wedding & Reception';
+
+/**
+ * 12 unique, non-repeating photographs & authentic vertical 2×6 photobooth strip
+ * from one cohesive garden wedding collection. The cover banner uses a dedicated
+ * 13th photograph so no image repeats inside the gallery preview.
+ */
+const SHOWCASE_PHOTOS: readonly ShowcasePhotoItem[] = [
   {
-    id: 'portrait-1',
-    kind: 'photo',
-    category: 'portraits',
-    aspectRatio: 0.72,
-    src: debutPortraitImg,
-    alt: 'Warm ambient celebration portrait preserved in vertical frame',
-    objectPosition: '50% 22%',
-  },
-  {
-    id: 'landscape-1',
-    kind: 'photo',
-    category: 'landscapes',
-    aspectRatio: 1.5,
-    src: weddingHeroImg,
-    alt: 'Outdoor garden wedding couple walking under lights in wide landscape',
+    id: 'showcase-first-dance',
+    filename: 'Isabella-Mateo-014.jpg',
+    width: 896,
+    height: 1200,
+    aspectRatio: 896 / 1200,
+    src: weddingFirstDanceImg,
+    alt: 'Newlywed couple sharing their first dance beneath glowing garden string lights',
     objectPosition: '50% 28%',
   },
   {
-    id: 'strip-1',
-    kind: 'strip',
-    category: 'strips',
-    aspectRatio: 0.38,
-    alt: 'Uncut 2×6 photobooth strip preserved vertically',
-    stripCode: 'STRIP-018',
-    stripFrames: [photoboothStripImg, debutPortraitImg, weddingHeroImg],
+    id: 'showcase-ceremony-vows',
+    filename: 'Isabella-Mateo-004.jpg',
+    width: 1264,
+    height: 848,
+    aspectRatio: 1264 / 848,
+    src: weddingCeremonyVowsImg,
+    alt: 'Bride and groom exchanging vows beneath a stone floral garden arch',
+    objectPosition: '50% 35%',
   },
   {
-    id: 'portrait-2',
-    kind: 'photo',
-    category: 'portraits',
-    aspectRatio: 0.8,
-    src: studioPortraitImg,
-    alt: 'Minimal natural light studio portrait',
-    objectPosition: '50% 20%',
-  },
-  {
-    id: 'landscape-2',
-    kind: 'photo',
-    category: 'landscapes',
-    aspectRatio: 1.42,
-    src: corporateGalaImg,
-    alt: 'Evening gala celebration group portrait',
-    objectPosition: '50% 34%',
-  },
-  {
-    id: 'landscape-3',
-    kind: 'photo',
-    category: 'landscapes',
-    aspectRatio: 1.35,
-    src: weddingFloralImg,
-    alt: 'Botanical floral reception centerpiece detail',
-    objectPosition: '50% 45%',
-  },
-  {
-    id: 'portrait-3',
-    kind: 'photo',
-    category: 'portraits',
-    aspectRatio: 0.76,
-    src: heroEditorialImg,
-    alt: 'Couple portrait framed under stone courtyard archways',
+    id: 'showcase-courtyard-couple',
+    filename: 'Isabella-Mateo-008.jpg',
+    width: 896,
+    height: 1200,
+    aspectRatio: 896 / 1200,
+    src: weddingCourtyardBrideImg,
+    alt: 'Newlyweds embracing beneath sunlit stone courtyard archways',
     objectPosition: '50% 22%',
   },
   {
-    id: 'landscape-4',
-    kind: 'photo',
-    category: 'landscapes',
-    aspectRatio: 1.38,
-    src: memoriesStillLifeImg,
-    alt: 'Printed keepsake photographs arranged on warm table',
+    id: 'showcase-cake-champagne',
+    filename: 'Isabella-Mateo-021.jpg',
+    width: 1200,
+    height: 896,
+    aspectRatio: 1200 / 896,
+    src: weddingCakeChampagneImg,
+    alt: 'Three-tier buttercream wedding cake with fresh garden roses beside crystal coupes',
+    objectPosition: '50% 45%',
+  },
+  {
+    id: 'showcase-photostrip-018',
+    filename: 'Isabella-Mateo-STRIP-018.jpg',
+    width: 600,
+    height: 1800,
+    aspectRatio: 1 / 3,
+    src: weddingBoothCandidImg,
+    alt: 'Uncut vertical 2×6 reception photobooth strip preserved in original proportions',
+    isPhotostrip: true,
+    stripCaption: 'Isabella & Mateo',
+    stripFrames: [weddingBoothCandidImg, weddingBoothMomentImg, weddingBoothToastImg],
+  },
+  {
+    id: 'showcase-aisle-recessional',
+    filename: 'Isabella-Mateo-011.jpg',
+    width: 1264,
+    height: 848,
+    aspectRatio: 1264 / 848,
+    src: weddingAisleRecessionalImg,
+    alt: 'Newlyweds walking hand in hand down the garden aisle through tossed flower petals',
+    objectPosition: '50% 35%',
+  },
+  {
+    id: 'showcase-bouquet-detail',
+    filename: 'Isabella-Mateo-003.jpg',
+    width: 896,
+    height: 1200,
+    aspectRatio: 896 / 1200,
+    src: weddingBouquetPortraitImg,
+    alt: 'Close portrait of bride holding organic blush garden rose and ranunculus bouquet',
+    objectPosition: '50% 38%',
+  },
+  {
+    id: 'showcase-floral-tablescape',
+    filename: 'Isabella-Mateo-017.jpg',
+    width: 1200,
+    height: 896,
+    aspectRatio: 1200 / 896,
+    src: weddingCoupleBenchImg,
+    alt: 'Botanical garden reception tablescape dressed with blush roses and taper candles',
+    objectPosition: '50% 48%',
+  },
+  {
+    id: 'showcase-courtyard-bride',
+    filename: 'Isabella-Mateo-012.jpg',
+    width: 896,
+    height: 1200,
+    aspectRatio: 896 / 1200,
+    src: weddingFloralTableImg,
+    alt: 'Bridal portrait under sunlit stone archways with blush garden rose bouquet',
+    objectPosition: '50% 24%',
+  },
+  {
+    id: 'showcase-dinner-toast',
+    filename: 'Isabella-Mateo-025.jpg',
+    width: 896,
+    height: 1200,
+    aspectRatio: 896 / 1200,
+    src: weddingDinnerToastImg,
+    alt: 'Black-and-white documentary reception dinner toast by candlelight',
+    objectPosition: '50% 42%',
+  },
+  {
+    id: 'showcase-keepsake-prints',
+    filename: 'Isabella-Mateo-034.jpg',
+    width: 1200,
+    height: 896,
+    aspectRatio: 1200 / 896,
+    src: weddingKeepsakePrintsImg,
+    alt: 'Printed wedding keepsake photographs and linen album arranged on a stone table',
     objectPosition: '50% 50%',
   },
   {
-    id: 'strip-2',
-    kind: 'strip',
-    category: 'strips',
-    aspectRatio: 0.38,
-    alt: 'Reception booth 2×6 strip without cropping',
-    stripCode: 'STRIP-021',
-    stripFrames: [corporateGalaImg, weddingFloralImg, debutPortraitImg],
+    id: 'showcase-reception-banquet',
+    filename: 'Isabella-Mateo-029.jpg',
+    width: 1376,
+    height: 768,
+    aspectRatio: 1376 / 768,
+    src: weddingReceptionBanquetImg,
+    alt: 'Candlelit evening reception banquet dinner filled with family and friends',
+    objectPosition: '50% 42%',
   },
 ];
 
-const FILTER_TABS: ReadonlyArray<{ id: ShowcaseFilter; label: string }> = [
-  { id: 'all', label: 'All shapes' },
-  { id: 'portraits', label: 'Portraits' },
-  { id: 'landscapes', label: 'Landscapes' },
-  { id: 'strips', label: '2×6 Photostrips' },
-];
+const SHOWCASE_PUBLIC_ITEMS: PublicGalleryMediaItem[] = SHOWCASE_PHOTOS.map((item, idx) => ({
+  id: item.id,
+  filename: item.filename,
+  mimeType: 'image/jpeg',
+  sizeBytes: 0,
+  width: item.width,
+  height: item.height,
+  takenAt: '2026-11-18T16:00:00.000Z',
+  collectionId: 'highlights',
+  sortOrder: idx,
+  isPhotostrip: Boolean(item.isPhotostrip),
+  stripCaption: item.stripCaption,
+  stripFrames: item.stripFrames,
+  thumbUrl: item.src,
+  previewUrl: item.src,
+  fallbackThumbUrl: item.src,
+  fallbackPreviewUrl: item.src,
+  downloadUrl: item.src,
+}));
+
+const SHOWCASE_THEME = resolveGalleryTheme({
+  themePreset: 'modern_white',
+  accentColor: '#7020F8',
+  backgroundColor: '#FFFFFF',
+  textColor: '#111114',
+} as unknown as GalleryDesignConfig);
+
+function getResponsiveColumnCount(viewportWidth: number): number {
+  if (viewportWidth >= 1024) return 5;
+  if (viewportWidth >= 640) return 3;
+  return 2;
+}
 
 interface GalleryStyleShowcaseProps {
   reducedMotion: boolean;
 }
 
 export function GalleryStyleShowcase({ reducedMotion }: GalleryStyleShowcaseProps) {
-  const [filter, setFilter] = useState<ShowcaseFilter>('all');
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const revealed = useRevealOnce(sectionRef, reducedMotion);
 
-  const visibleItems = useMemo(
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+  const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+  const [heartPopId, setHeartPopId] = useState<string | null>(null);
+
+  const [lightboxState, setLightboxState] = useState<{
+    index: number;
+    originRect: DOMRect | null;
+  } | null>(null);
+  const [slideshowStartIndex, setSlideshowStartIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    onResize();
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const columnCount = getResponsiveColumnCount(viewportWidth);
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+
+  const masonryDistribution = useMemo(
     () =>
-      filter === 'all'
-        ? SHOWCASE_ITEMS
-        : SHOWCASE_ITEMS.filter((item) => item.category === filter),
-    [filter],
+      distributeMasonryColumns(SHOWCASE_PHOTOS, columnCount, (photo) => 1 / photo.aspectRatio),
+    [columnCount],
   );
 
-  const desktopMasonry = useMemo(() => {
-    const colCount = filter === 'strips' ? 2 : filter === 'all' ? 4 : 3;
-    return distributeMasonryColumns(visibleItems, colCount, (item) => 1 / item.aspectRatio);
-  }, [visibleItems, filter]);
+  const handleToggleFavorite = useCallback(
+    (mediaId: string) => {
+      setFavoriteIds((prev) => {
+        const exists = prev.includes(mediaId);
+        if (!exists && !reducedMotion) {
+          setHeartPopId(mediaId);
+          window.setTimeout(() => setHeartPopId((cur) => (cur === mediaId ? null : cur)), 280);
+        }
+        return exists ? prev.filter((id) => id !== mediaId) : [...prev, mediaId];
+      });
+    },
+    [reducedMotion],
+  );
+
+  const handleOpenPhoto = useCallback((index: number, originEl: HTMLElement | null) => {
+    setLightboxState({
+      index,
+      originRect: originEl?.getBoundingClientRect() ?? null,
+    });
+  }, []);
+
+  const handleLightboxClose = useCallback((lastItemId: string) => {
+    setLightboxState(null);
+    window.requestAnimationFrame(() => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        `[data-showcase-tile-id="${CSS.escape(lastItemId)}"] button[data-tile-trigger="true"]`,
+      );
+      if (btn && btn.isConnected) {
+        btn.focus({ preventScroll: true });
+      }
+    });
+  }, []);
+
+  const handleLaunchSlideshowFromLightbox = useCallback((startIndex: number) => {
+    setLightboxState(null);
+    setSlideshowStartIndex(startIndex);
+  }, []);
+
+  const handleSlideshowClose = useCallback((lastItemId: string) => {
+    setSlideshowStartIndex(null);
+    if (!lastItemId) return;
+    window.requestAnimationFrame(() => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        `[data-showcase-tile-id="${CSS.escape(lastItemId)}"] button[data-tile-trigger="true"]`,
+      );
+      if (btn && btn.isConnected) {
+        btn.focus({ preventScroll: true });
+      }
+    });
+  }, []);
+
+  const isVisible = reducedMotion || revealed;
 
   return (
     <section
       id="gallery-styles"
+      ref={sectionRef}
       data-testid="gallery-styles-section"
-      className="scroll-mt-24 bg-[#FAF9FF] py-20 sm:py-28 px-5 sm:px-8 border-t border-[#E7E5EF]"
+      aria-labelledby="gallery-showcase-heading"
+      className="scroll-mt-24 bg-[#FAF9FF] py-20 sm:py-28 px-4 sm:px-6 lg:px-8 border-t border-[#E7E5EF]"
     >
-      <div className="max-w-[1220px] mx-auto">
-        {/* Centered Header */}
-        <div className="max-w-[700px] mx-auto text-center">
-          <h2 className="text-[clamp(2.125rem,4vw,3.5rem)] font-bold leading-[1.06] tracking-[-0.045em] text-[#111114]">
-            Every photo, in its original shape.
-          </h2>
-          <p className="mt-4 text-[17px] sm:text-[19px] leading-[1.6] text-[#53535F]">
-            Portraits, landscapes, and photobooth strips fit together naturally in one gallery,
-            without awkward cropping.
-          </p>
-
-          {/* Interactive Photo Shape Filter */}
-          <div
-            role="tablist"
-            aria-label="Filter masonry gallery preview"
-            className="mt-8 inline-flex flex-wrap items-center justify-center gap-1 p-1.5 rounded-2xl bg-white border border-[#E7E5EF] shadow-[0_2px_12px_rgba(17,17,20,0.03)]"
+      <div className="max-w-[1260px] mx-auto">
+        {/* Centered Editorial Headline & Supporting Copy */}
+        <div
+          style={{
+            opacity: isVisible ? 1 : 0,
+            transform: isVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 20px, 0)',
+            transition: reducedMotion
+              ? 'none'
+              : 'opacity 550ms cubic-bezier(0.22, 1, 0.36, 1), transform 550ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+          className="max-w-[740px] mx-auto text-center"
+        >
+          <h2
+            id="gallery-showcase-heading"
+            className="text-[clamp(2.125rem,4.2vw,3.5rem)] font-bold leading-[1.06] tracking-[-0.045em] text-[#111114] text-balance"
           >
-            {FILTER_TABS.map((tab) => {
-              const isSelected = tab.id === filter;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  data-testid={`masonry-showcase-tab-${tab.id}`}
-                  aria-selected={isSelected}
-                  onClick={() => setFilter(tab.id)}
-                  className={`min-h-[40px] px-4 sm:px-5 py-2 rounded-xl text-[14px] font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-[#7020F8] text-white shadow-[0_4px_14px_rgba(112,32,248,0.24)]'
-                      : 'text-[#53535F] hover:text-[#111114] hover:bg-[#FAF9FF]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+            Your photos.{' '}
+            <span className="text-[#7020F8]">Beautifully arranged.</span>
+          </h2>
+          <p className="mt-4 sm:mt-5 text-[16.5px] sm:text-[18.5px] leading-[1.6] text-[#53535F] max-w-[650px] mx-auto">
+            From weddings and portraits to photobooth strips, Piclaya automatically arranges every
+            photo in a seamless gallery while preserving its original proportions.
+          </p>
         </div>
 
-        {/* Interactive Responsive Masonry Gallery Preview Stage */}
+        {/* Interactive Client Gallery Preview */}
         <div
-          data-testid="gallery-style-stage"
-          data-active-style="masonry"
-          className="mt-10 sm:mt-12 rounded-[24px] bg-white border border-[#E7E5EF] shadow-[0_24px_64px_rgba(17,17,20,0.06)] overflow-hidden"
+          style={{
+            opacity: isVisible ? 1 : 0,
+            transform: isVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 20px, 0)',
+            transition: reducedMotion
+              ? 'none'
+              : 'opacity 580ms cubic-bezier(0.22, 1, 0.36, 1) 80ms, transform 580ms cubic-bezier(0.22, 1, 0.36, 1) 80ms',
+          }}
+          className="relative mt-11 sm:mt-14"
         >
-          {/* Realistic Gallery Browser Chrome */}
-          <div className="px-5 sm:px-8 py-4 border-b border-[#E7E5EF] flex flex-wrap items-center justify-between gap-3 bg-white">
-            <div className="min-w-0">
-              <p className="text-[12px] font-medium text-[#747480]">
-                Solana Photo Co. · Responsive Masonry
-              </p>
-              <h3 className="text-[17px] sm:text-[19px] font-semibold tracking-[-0.02em] text-[#111114] truncate">
-                Isabella &amp; Mateo — Garden Wedding &amp; Reception Booth
-              </h3>
+          <div
+            data-testid="gallery-style-stage"
+            className="relative rounded-t-[20px] bg-white border-x border-t border-[#E7E5EF] shadow-[0_-6px_32px_rgba(17,17,20,0.03)] overflow-hidden"
+          >
+          {/* Minimal Published Gallery Header Bar */}
+          <div className="px-4 sm:px-7 h-[60px] border-b border-[#EFEFF5] bg-white flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <PiclayaMark size={20} tone="light" decorative />
+              <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#111114] truncate">
+                {STUDIO_NAME}
+              </span>
             </div>
-            <div className="flex items-center gap-2.5 text-[12.5px] font-medium text-[#53535F]">
-              <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E7E5EF]">
-                <Heart className="w-3.5 h-3.5 text-[#7020F8]" aria-hidden="true" />
-                Favorites
+
+            <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+              <span
+                aria-live="polite"
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#53535F] tabular-nums"
+              >
+                <Heart
+                  className={`w-3.5 h-3.5 transition-colors ${
+                    favoriteIds.length > 0
+                      ? 'text-[#7020F8] fill-[#7020F8]'
+                      : 'text-[#747480]'
+                  }`}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>
+                  {favoriteIds.length > 0 ? `${favoriteIds.length} saved` : 'Favorites'}
+                </span>
               </span>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111114] text-white">
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                Download all
-              </span>
+
+              <button
+                type="button"
+                onClick={() => setSlideshowStartIndex(0)}
+                aria-label="Play showcase slideshow"
+                data-testid="showcase-slideshow-btn"
+                className="min-h-[38px] px-3 sm:px-3.5 rounded-lg border border-[#E7E5EF] text-[13px] font-medium text-[#111114] hover:bg-[#FAF9FF] hover:border-[#7020F8]/35 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>Slideshow</span>
+              </button>
             </div>
           </div>
 
-          {/* True Shortest-Column Masonry Stage */}
-          <div
-            key={filter}
-            className={`p-4 sm:p-7 bg-[#FAF9FF]/55 ${reducedMotion ? '' : 'pg-preview-swap'}`}
-          >
+          {/* Cinematic Gallery Cover */}
+          <div className="relative h-[220px] sm:h-[290px] lg:h-[340px] w-full overflow-hidden bg-[#111114]">
+            <SafeImage
+              src={weddingCoverImg}
+              alt="Isabella and Mateo walking beneath warm garden string lights"
+              loading="lazy"
+              className="w-full h-full object-cover object-[50%_26%]"
+            />
             <div
-              className={`grid gap-3 sm:gap-3.5 items-start ${
-                filter === 'strips'
-                  ? 'grid-cols-2 max-w-[540px] mx-auto'
-                  : filter === 'all'
-                    ? 'grid-cols-2 md:grid-cols-4'
-                    : 'grid-cols-2 md:grid-cols-3'
-              }`}
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-t from-[#0D0D11]/78 via-[#0D0D11]/22 to-transparent"
+            />
+            <div className="absolute inset-x-0 bottom-0 p-5 sm:p-8 lg:p-10 text-white">
+              <p className="text-[11.5px] sm:text-[12px] font-medium tracking-[0.06em] text-white/80">
+                {STUDIO_NAME} · November 18, 2026
+              </p>
+              <h3 className="mt-1.5 text-[28px] sm:text-[38px] lg:text-[44px] font-bold tracking-[-0.035em] leading-[1.04]">
+                {EVENT_TITLE}
+              </h3>
+              <p className="mt-1 text-[14px] sm:text-[16px] text-white/85">
+                {EVENT_SUBTITLE}
+              </p>
+            </div>
+          </div>
+
+          {/* Responsive 5 / 3 / 2 Column Masonry Showcase */}
+          <div className="relative px-3 sm:px-5 pt-4 sm:pt-5 pb-3 sm:pb-4 bg-white">
+            <div
+              data-testid="homepage-masonry-grid"
+              data-columns={columnCount}
+              style={{
+                display: 'grid',
+                gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`,
+                gap: '10px',
+                alignItems: 'start',
+              }}
             >
-              {desktopMasonry.columns.map((col, colIdx) => (
-                <div key={`home-masonry-col-${colIdx}`} className="flex flex-col gap-3 sm:gap-3.5">
-                  {col.map(({ item }) =>
-                    item.kind === 'strip' && item.stripFrames ? (
-                      <div
+              {masonryDistribution.columns.map((colItems, colIdx) => (
+                <div
+                  key={`showcase-col-${colIdx}`}
+                  className="flex flex-col gap-[10px] min-w-0"
+                >
+                  {colItems.map(({ item, index }) => {
+                    const isFavorite = favoriteSet.has(item.id);
+                    const staggerMs = Math.min(index * 50, 300);
+
+                    return (
+                      <figure
                         key={item.id}
-                        className="bg-white rounded-[10px] border border-[#E7E5EF] p-2 shadow-[0_8px_24px_rgba(17,17,20,0.06)] flex flex-col gap-1.5"
+                        data-showcase-tile-id={item.id}
+                        data-testid="showcase-photo-tile"
+                        style={{
+                          opacity: isVisible ? 1 : 0,
+                          transform: isVisible
+                            ? 'translate3d(0, 0, 0)'
+                            : 'translate3d(0, 20px, 0)',
+                          transition: reducedMotion
+                            ? 'none'
+                            : `opacity 520ms cubic-bezier(0.22, 1, 0.36, 1) ${staggerMs}ms, transform 520ms cubic-bezier(0.22, 1, 0.36, 1) ${staggerMs}ms`,
+                        }}
+                        className="pc-tile group relative rounded-[10px] overflow-hidden bg-[#F2F2F7]"
                       >
-                        {item.stripFrames.map((src, fIdx) => (
-                          <div
-                            key={fIdx}
-                            className="aspect-[4/3] w-full rounded-[4px] overflow-hidden bg-[#FAF9FF]"
-                          >
-                            <img
-                              src={src}
-                              alt={`${item.stripCode} frame ${fIdx + 1}`}
-                              loading="lazy"
-                              decoding="async"
-                              referrerPolicy="no-referrer"
-                              className={`w-full h-full object-cover ${
-                                src === photoboothStripImg ? 'object-[50%_75%]' : 'object-[50%_22%]'
-                              }`}
-                            />
-                          </div>
-                        ))}
-                        <div className="pt-1 pb-0.5 text-center border-t border-[#E7E5EF]/70">
-                          <p className="text-[9.5px] font-bold tracking-[0.08em] uppercase text-[#111114]">
-                            Isabella &amp; Mateo
-                          </p>
-                          <p className="text-[8.5px] text-[#747480] tabular-nums">
-                            {item.stripCode} · 2×6
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      <div
-                        key={item.id}
-                        style={{ aspectRatio: String(item.aspectRatio) }}
-                        className="w-full rounded-[10px] overflow-hidden bg-[#E7E5EF]"
-                      >
-                        <img
-                          src={item.src}
-                          alt={item.alt}
-                          loading="lazy"
-                          decoding="async"
-                          referrerPolicy="no-referrer"
-                          style={{ objectPosition: item.objectPosition || '50% 42%' }}
-                          className="w-full h-full object-cover hover:scale-[1.03] transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                        <button
+                          type="button"
+                          data-tile-trigger="true"
+                          onClick={(e) =>
+                            handleOpenPhoto(index, e.currentTarget.closest('figure'))
+                          }
+                          aria-label={`View ${item.alt}`}
+                          className="block w-full text-left cursor-pointer focus-visible:outline-offset-[-2px]"
+                        >
+                          {item.isPhotostrip && item.stripFrames ? (
+                            <div className="w-full overflow-hidden">
+                              <div className="pc-tile-img w-full">
+                                <PhotostripFrame
+                                  frames={item.stripFrames}
+                                  caption={item.stripCaption}
+                                  alt={item.alt}
+                                  brandName={STUDIO_NAME}
+                                  compact
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <div
+                              style={{ aspectRatio: String(item.aspectRatio) }}
+                              className="w-full overflow-hidden"
+                            >
+                              <SafeImage
+                                src={item.src}
+                                alt={item.alt}
+                                loading="lazy"
+                                className="pc-tile-img block w-full h-full object-cover"
+                                style={{
+                                  objectPosition: item.objectPosition || '50% 40%',
+                                }}
+                              />
+                            </div>
+                          )}
+                        </button>
+
+                        {/* Subtle top hover scrim so stationary action icons remain crisp */}
+                        <div
+                          aria-hidden="true"
+                          className="pc-tile-scrim absolute inset-0 z-[5] pointer-events-none"
                         />
-                      </div>
-                    ),
-                  )}
+
+                        {/* Stationary Favorite & Expand Hover Icons */}
+                        <div
+                          data-pinned={isFavorite ? 'true' : 'false'}
+                          className="pc-tile-actions absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleFavorite(item.id);
+                            }}
+                            aria-label={
+                              isFavorite
+                                ? `Remove ${item.filename} from favorites`
+                                : `Favorite ${item.filename}`
+                            }
+                            aria-pressed={isFavorite}
+                            className="w-9 h-9 sm:w-8 sm:h-8 rounded-full bg-white/95 text-[#111114] shadow-[0_2px_8px_rgba(17,17,20,0.18)] flex items-center justify-center hover:bg-white transition-colors duration-150 cursor-pointer"
+                          >
+                            <Heart
+                              className={`w-4 h-4 ${heartPopId === item.id ? 'pc-heart-pop' : ''}`}
+                              strokeWidth={1.75}
+                              fill={isFavorite ? '#7020F8' : 'none'}
+                              stroke={isFavorite ? '#7020F8' : '#111114'}
+                              aria-hidden="true"
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenPhoto(index, e.currentTarget.closest('figure'));
+                            }}
+                            aria-label={`Expand ${item.filename}`}
+                            className="w-9 h-9 sm:w-8 sm:h-8 rounded-full bg-white/95 text-[#111114] shadow-[0_2px_8px_rgba(17,17,20,0.18)] flex items-center justify-center hover:bg-white transition-colors duration-150 cursor-pointer"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </figure>
+                    );
+                  })}
                 </div>
               ))}
             </div>
+
+          </div>
           </div>
 
-          {/* Caption Bar + Sample Gallery CTA */}
-          <div className="px-5 sm:px-8 py-4 border-t border-[#E7E5EF] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <p className="text-[14px] text-[#53535F] inline-flex items-center gap-2">
-              <QrCode className="w-4 h-4 text-[#7020F8] shrink-0" aria-hidden="true" />
-              <span>
-                Automatic responsive masonry preserves every vertical, horizontal, and 2×6 strip
-                original.
-              </span>
-            </p>
-            <Link
-              to="/g/cebu-garden-wedding"
-              className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#7020F8] hover:text-[#5814D4] transition-colors whitespace-nowrap shrink-0"
-            >
-              <span>Explore a sample gallery</span>
-              <ArrowRight className="w-4 h-4" aria-hidden="true" />
-            </Link>
-          </div>
+          {/* Subtle Bottom Fade Blending Card Borders & Bottom Row Into Page Background */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-x-3 -bottom-2 h-28 sm:h-36 bg-[linear-gradient(to_top,#FAF9FF_0%,#FAF9FF_18%,rgba(250,249,255,0.88)_50%,rgba(250,249,255,0)_100%)] z-20"
+          />
+        </div>
+
+        {/* Centered Primary Call to Action */}
+        <div className="relative z-30 mt-7 sm:mt-9 flex justify-center">
+          <Link
+            to="/g/cebu-garden-wedding"
+            data-testid="showcase-explore-live-cta"
+            className="min-h-[50px] px-7 py-3 rounded-[12px] bg-[#7020F8] hover:bg-[#5B14DB] text-white text-[15px] font-semibold inline-flex items-center gap-2 shadow-[0_10px_28px_rgba(112,32,248,0.28)] transition-colors duration-150 whitespace-nowrap"
+          >
+            <span>Explore live gallery</span>
+            <ArrowRight className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+          </Link>
         </div>
       </div>
+
+      {/* Existing Fullscreen Photo Lightbox */}
+      {lightboxState !== null && (
+        <GalleryLightbox
+          items={SHOWCASE_PUBLIC_ITEMS}
+          activeIndex={lightboxState.index}
+          originRect={lightboxState.originRect}
+          initialSlideshow={false}
+          eventName={`${EVENT_TITLE} — ${EVENT_SUBTITLE}`}
+          businessName={STUDIO_NAME}
+          theme={SHOWCASE_THEME}
+          favoriteSet={favoriteSet}
+          allowIndividualDownload={false}
+          reducedMotion={reducedMotion}
+          onChangeIndex={(nextIdx) =>
+            setLightboxState((prev) => (prev ? { ...prev, index: nextIdx } : null))
+          }
+          onLaunchSlideshow={handleLaunchSlideshowFromLightbox}
+          onCloseComplete={handleLightboxClose}
+          onToggleFavorite={handleToggleFavorite}
+        />
+      )}
+
+      {/* Existing Fullscreen Cinematic Slideshow */}
+      {slideshowStartIndex !== null && (
+        <GallerySlideshow
+          items={SHOWCASE_PUBLIC_ITEMS}
+          initialIndex={slideshowStartIndex}
+          eventName={`${EVENT_TITLE} — ${EVENT_SUBTITLE}`}
+          businessName={STUDIO_NAME}
+          reducedMotion={reducedMotion}
+          onClose={handleSlideshowClose}
+        />
+      )}
     </section>
   );
 }

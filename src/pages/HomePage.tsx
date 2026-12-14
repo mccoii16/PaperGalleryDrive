@@ -91,7 +91,7 @@ export function HomePage() {
                     files stay in your Google Drive account.
                   </p>
                   <p>
-                    We store only your account details, gallery layout settings, chapter metadata,
+                    We store only your account details, gallery design settings, chapter metadata,
                     and client favorite selections needed to render your galleries. Gallery
                     passwords are stored using one-way server-side cryptographic hashes.
                   </p>

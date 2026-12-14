@@ -340,15 +340,11 @@ export function OverviewPage() {
             }`}
           />
           <span className="font-semibold text-[#111114] dark:text-[#F4F4F8]">
-            {hasDriveIssue
-              ? driveStatus.configured
-                ? 'Google Drive needs attention'
-                : 'Google Drive not configured'
-              : 'Google Drive ready'}
+            {hasDriveIssue ? 'Google Drive needs attention' : 'Google Drive ready'}
           </span>
           <span className="text-[#626270] dark:text-[#A1A1B2]">
             {hasDriveIssue
-              ? driveStatus.lastError || 'Add Google Drive credentials on the server to sync live folders.'
+              ? 'Google Drive is temporarily unavailable. Please try again in a moment.'
               : soonestExpiring
                 ? `"${soonestExpiring.eventName}" expires in ${soonestDays} ${soonestDays === 1 ? 'day' : 'days'}${expiringSoon.length > 1 ? ` (+${expiringSoon.length - 1} more)` : ''}.`
                 : 'No galleries expire in the next 30 days.'}

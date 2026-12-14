@@ -74,12 +74,14 @@ export function FinalCTA({
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </Link>
 
-          <Link
-            to={demoGalleryPath}
+          <a
+            href={demoGalleryPath}
+            target="_blank"
+            rel="noopener noreferrer"
             className="min-h-[44px] inline-flex items-center justify-center px-4 py-2 text-[14px] font-medium text-white/80 hover:text-white underline underline-offset-4 decoration-white/30 hover:decoration-white transition-colors whitespace-nowrap"
           >
             View sample gallery
-          </Link>
+          </a>
         </div>
       </div>
     </section>

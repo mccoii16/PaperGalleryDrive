@@ -59,8 +59,10 @@ export function HeroSection({
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </Link>
 
-            <Link
-              to={demoGalleryPath}
+            <a
+              href={demoGalleryPath}
+              target="_blank"
+              rel="noopener noreferrer"
               data-testid="hero-view-demo-cta"
               className="min-h-[46px] inline-flex items-center justify-center gap-2.5 px-6 py-2.5 rounded-[12px] bg-white border border-[#E7E5EF] text-[#111114] text-[15px] font-semibold hover:border-[#111114]/30 hover:bg-[#FAF9FF] transition-all duration-150 whitespace-nowrap"
             >
@@ -81,7 +83,7 @@ export function HeroSection({
                 />
               </svg>
               <span>View demo</span>
-            </Link>
+            </a>
           </div>
 
           <p

@@ -64,9 +64,14 @@ export function Footer({
             <h3 className="text-[13px] font-semibold text-[#111114]">Resources</h3>
             <ul className="mt-4 space-y-2.5 text-[14px] text-[#53535F]">
               <li>
-                <Link to={demoGalleryPath} className="hover:text-[#111114] transition-colors">
+                <a
+                  href={demoGalleryPath}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-[#111114] transition-colors"
+                >
                   Sample gallery
-                </Link>
+                </a>
               </li>
               <li>
                 <a href="#faq" className="hover:text-[#111114] transition-colors">

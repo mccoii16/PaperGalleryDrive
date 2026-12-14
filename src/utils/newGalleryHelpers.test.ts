@@ -2,9 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildMoreOptionsSummary,
+  classifyDriveConnectionError,
+  detectPhonePlatform,
+  detectPreferredDriveGuideDevice,
   findExistingGalleriesForFolder,
+  FRIENDLY_DRIVE_ERROR_MESSAGES,
+  getManualPasteHint,
   resolveGalleryNameOnFolderConnect,
   shouldAutoExpandAccessHelp,
+  shouldShowGuideInitially,
   validateNewGallerySubmission,
 } from './newGalleryHelpers';
 import type { GalleryRecord } from '../types/gallery';
@@ -219,4 +225,100 @@ test('findExistingGalleriesForFolder detects existing owner galleries for a Driv
   const found = findExistingGalleriesForFolder(galleries, 'folder-abc');
   assert.equal(found.length, 2);
   assert.equal(found[0].id, 'g2');
+});
+
+test('classifyDriveConnectionError maps every scenario to exact plain-English copy without jargon', () => {
+  assert.equal(
+    classifyDriveConnectionError({ rawMessage: 'Please paste your Google Drive folder link.' }).message,
+    FRIENDLY_DRIVE_ERROR_MESSAGES.empty,
+  );
+
+  const singlePhoto = classifyDriveConnectionError({
+    rawMessage: 'This link opens a single photo. Please copy the link to the folder containing your photos instead.',
+  });
+  assert.equal(singlePhoto.kind, 'single_photo');
+  assert.equal(singlePhoto.highlightStep2, false);
+
+  const invalidLink = classifyDriveConnectionError({
+    rawMessage: 'Enter a valid Google Drive folder URL',
+  });
+  assert.equal(invalidLink.kind, 'invalid_link');
+  assert.equal(invalidLink.message, FRIENDLY_DRIVE_ERROR_MESSAGES.invalid_link);
+
+  const restricted = classifyDriveConnectionError({
+    rawMessage: 'Permission denied by Google Drive (403) — share with connector email',
+  });
+  assert.equal(restricted.kind, 'restricted');
+  assert.equal(restricted.message, FRIENDLY_DRIVE_ERROR_MESSAGES.restricted);
+  assert.equal(restricted.highlightStep2, true);
+  assert.equal(restricted.showOpenDriveAction, true);
+  assert.equal(restricted.showRetryAction, true);
+
+  const emptyFolder = classifyDriveConnectionError({ photoCount: 0 });
+  assert.equal(emptyFolder.kind, 'empty_folder');
+  assert.equal(emptyFolder.message, FRIENDLY_DRIVE_ERROR_MESSAGES.empty_folder);
+
+  const notFound = classifyDriveConnectionError({ rawMessage: '404 Folder in the trash' });
+  assert.equal(notFound.kind, 'not_found');
+  assert.equal(notFound.message, FRIENDLY_DRIVE_ERROR_MESSAGES.not_found);
+
+  const orgRestricted = classifyDriveConnectionError({
+    rawMessage: 'cannotShareOutside domain policy restriction',
+  });
+  assert.equal(orgRestricted.kind, 'org_restricted');
+  assert.equal(orgRestricted.message, FRIENDLY_DRIVE_ERROR_MESSAGES.org_restricted);
+
+  const network = classifyDriveConnectionError({ isNetworkError: true });
+  assert.equal(network.kind, 'network');
+  assert.equal(network.message, FRIENDLY_DRIVE_ERROR_MESSAGES.network);
+
+  const tempService = classifyDriveConnectionError({
+    rawMessage: 'Google Drive API quota limit reached (429)',
+  });
+  assert.equal(tempService.kind, 'temporary_service');
+  assert.equal(tempService.message, FRIENDLY_DRIVE_ERROR_MESSAGES.temporary_service);
+
+  // Must never leak service account or raw API strings
+  const unconfigured = classifyDriveConnectionError({
+    rawMessage: 'GOOGLE_SERVICE_ACCOUNT_EMAIL not configured',
+  });
+  assert.equal(unconfigured.kind, 'temporary_service');
+  assert.ok(!unconfigured.message.toLowerCase().includes('service account'));
+  assert.ok(!unconfigured.message.includes('GOOGLE_SERVICE_ACCOUNT'));
+});
+
+test('device detection, phone platform, manual paste hint, and first-time guide visibility work accurately', () => {
+  assert.equal(
+    detectPreferredDriveGuideDevice({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }),
+    'phone',
+  );
+  assert.equal(
+    detectPreferredDriveGuideDevice({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)' }),
+    'phone',
+  );
+  assert.equal(
+    detectPreferredDriveGuideDevice({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', viewportWidth: 1440 }),
+    'computer',
+  );
+  assert.equal(detectPreferredDriveGuideDevice({ viewportWidth: 390, hasCoarsePointer: true }), 'phone');
+
+  assert.equal(detectPhonePlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8)'), 'android');
+  assert.equal(detectPhonePlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)'), 'iphone');
+
+  assert.equal(
+    getManualPasteHint({ isMobile: true }),
+    'Press and hold inside the box, then tap Paste.',
+  );
+  assert.equal(
+    getManualPasteHint({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)', isMobile: false }),
+    'Click inside the box and press Command + V.',
+  );
+  assert.equal(
+    getManualPasteHint({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', isMobile: false }),
+    'Click inside the box and press Ctrl + V.',
+  );
+
+  assert.equal(shouldShowGuideInitially({ hasConnectedFolders: false, hasExistingGalleries: false }), true);
+  assert.equal(shouldShowGuideInitially({ hasConnectedFolders: true, hasExistingGalleries: false }), false);
+  assert.equal(shouldShowGuideInitially({ hasConnectedFolders: false, hasExistingGalleries: true }), false);
 });

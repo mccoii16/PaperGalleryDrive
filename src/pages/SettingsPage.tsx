@@ -2,10 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
-  Check,
   CheckCircle2,
   ChevronDown,
-  Copy,
+  ExternalLink,
+  Eye,
+  Globe,
   KeyRound,
   Loader2,
   LogOut,
@@ -87,7 +88,6 @@ export function SettingsPage() {
   const [sendingReset, setSendingReset] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
-  const [copiedReader, setCopiedReader] = useState(false);
 
   // Unsaved-changes guard modal when switching sections
   const [pendingSection, setPendingSection] = useState<SettingsSectionId | null>(null);
@@ -213,19 +213,6 @@ export function SettingsPage() {
     }
   };
 
-  const handleCopyReaderEmail = async () => {
-    const email = driveStatus.serviceAccountShareEmail || driveStatus.serviceAccountEmailMasked;
-    if (!email) return;
-    try {
-      await navigator.clipboard.writeText(email);
-      setCopiedReader(true);
-      pushToast('Reader address copied.', 'success');
-      window.setTimeout(() => setCopiedReader(false), 2000);
-    } catch {
-      pushToast('Copy failed — select and copy manually.', 'info');
-    }
-  };
-
   const handleSendPasswordReset = async () => {
     if (!currentUser?.email) return;
     setSendingReset(true);
@@ -252,7 +239,6 @@ export function SettingsPage() {
   const isSavingAny = saving || savingAccount;
 
   const isEmailVerified = Boolean(currentUser?.emailVerified || userProfile?.emailVerified);
-  const readerEmail = driveStatus.serviceAccountShareEmail || driveStatus.serviceAccountEmailMasked || '';
 
   return (
     <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12 space-y-8">
@@ -672,86 +658,88 @@ export function SettingsPage() {
             <div className="max-w-[660px] space-y-6">
               <div className="space-y-1">
                 <h2 className="text-[24px] font-semibold tracking-[-0.025em]">Google Drive</h2>
-                <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
-                  Piclaya reads photos directly from folders you share with it. Your files stay in Drive and permissions are never changed automatically.
+                <p className="text-[15px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                  Your original photos stay safely in Google Drive. Piclaya never changes your Google Drive sharing settings.
                 </p>
               </div>
 
-              <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-5 space-y-4">
-                <div className="flex items-center justify-between gap-3">
+              <div className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <span
                       className={`w-2.5 h-2.5 rounded-full ${
                         driveStatus.configured ? 'bg-[#16A34A]' : 'bg-[#D97706]'
                       }`}
                     />
-                    <span className="text-[15px] font-semibold">
-                      {driveStatus.configured ? 'Google Drive connector active' : 'Google Drive not configured'}
+                    <span className="text-[15.5px] font-semibold">
+                      {driveStatus.configured ? 'Google Drive ready' : 'Google Drive temporarily unavailable'}
                     </span>
                   </div>
                   <Link
                     to="/galleries/new"
-                    className="text-[13.5px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline"
+                    className="text-[14px] font-semibold text-[#7020F8] dark:text-[#A78BFA] hover:underline"
                   >
                     Connect folder →
                   </Link>
                 </div>
 
-                {driveStatus.configured && readerEmail ? (
-                  <div className="space-y-2">
-                    <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">
-                      Share private Google Drive folders with this read-only Viewer address:
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="px-3 py-2 rounded-[10px] bg-[#FAFAFC] dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13px] font-mono break-all">
-                        {readerEmail}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyReaderEmail()}
-                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13px] font-medium hover:border-[#7020F8] cursor-pointer"
-                      >
-                        {copiedReader ? (
-                          <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedReader ? 'Copied' : 'Copy address'}</span>
-                      </button>
+                <div className="space-y-3 pt-1">
+                  <p className="text-[14.5px] text-[#4A4A5A] dark:text-[#CFCFE0] leading-relaxed">
+                    To connect a photo folder from Google Drive, set its sharing settings to:
+                  </p>
+
+                  <div className="rounded-[12px] bg-[#F4EFFF] dark:bg-[#221A3B] border border-[#DDD0FE] dark:border-[#43307A] p-4 space-y-2.5">
+                    <div className="flex items-center gap-2.5 text-[15px] font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                      <Globe className="w-4 h-4 text-[#7020F8] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
+                      <span>General access: Anyone with the link</span>
+                    </div>
+                    <div className="flex items-center gap-2.5 text-[15px] font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                      <Eye className="w-4 h-4 text-[#7020F8] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
+                      <span>Role: Viewer</span>
                     </div>
                   </div>
-                ) : (
-                  <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2]">
-                    {driveStatus.lastError ||
-                      'Configure GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY on the server to enable live Drive syncing.'}
+
+                  <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                    Anyone with your Google Drive link can view those photos. Only include photos you&apos;re comfortable sharing.
                   </p>
-                )}
+
+                  <div className="pt-1">
+                    <a
+                      href="https://drive.google.com/drive/my-drive"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] hover:border-[#7020F8] text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8] transition-colors"
+                    >
+                      <span>Open Google Drive</span>
+                      <ExternalLink className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" aria-hidden="true" />
+                    </a>
+                  </div>
+                </div>
               </div>
 
               <div className="space-y-3">
                 <h3 className="text-[16px] font-semibold">
-                  Verified folders ({verifiedFolders.length})
+                  Connected folders ({verifiedFolders.length})
                 </h3>
                 {verifiedFolders.length === 0 ? (
-                  <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2]">
-                    No verified Google Drive folders yet. Connect your first folder from New gallery.
+                  <p className="text-[14.5px] text-[#626270] dark:text-[#A1A1B2]">
+                    No connected Google Drive folders yet. Connect your first folder from New gallery.
                   </p>
                 ) : (
                   <ul className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] divide-y divide-[#EFEFF5] dark:divide-[#262730] bg-white dark:bg-[#17181E]">
                     {verifiedFolders.map((auth) => (
                       <li
                         key={auth.folderId}
-                        className="px-4 py-3.5 flex items-center justify-between gap-3 text-[14px]"
+                        className="px-4 py-3.5 flex items-center justify-between gap-3 text-[14.5px]"
                       >
                         <div className="min-w-0">
-                          <p className="font-medium truncate">{auth.folderName || auth.folderId}</p>
-                          <p className="text-[12px] font-mono text-[#626270] dark:text-[#A1A1B2] truncate">
-                            {auth.folderId}
+                          <p className="font-medium truncate">
+                            {auth.folderName || 'Connected Google Drive folder'}
                           </p>
                         </div>
-                        <span className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#16A34A] shrink-0">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Verified
+                        <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[#16A34A] shrink-0">
+                          <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                          Connected
                         </span>
                       </li>
                     ))}

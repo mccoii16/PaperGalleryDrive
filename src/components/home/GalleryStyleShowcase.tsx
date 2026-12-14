@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { ArrowRight, Heart, Maximize2, Play } from 'lucide-react';
 import type { GalleryDesignConfig, PublicSampleGallerySummary } from '../../types/gallery';
 import {
@@ -387,14 +386,16 @@ export function GalleryStyleShowcase({
 
         {/* Centered Primary Call to Action */}
         <div className="relative z-30 mt-7 sm:mt-9 flex flex-col items-center gap-3.5">
-          <Link
-            to={demoGalleryPath}
+          <a
+            href={demoGalleryPath}
+            target="_blank"
+            rel="noopener noreferrer"
             data-testid="showcase-explore-live-cta"
             className="min-h-[50px] px-7 py-3 rounded-[12px] bg-[#7020F8] hover:bg-[#5B14DB] text-white text-[15px] font-semibold inline-flex items-center gap-2 shadow-[0_10px_28px_rgba(112,32,248,0.28)] transition-colors duration-150 whitespace-nowrap"
           >
             <span>Explore live gallery</span>
             <ArrowRight className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
-          </Link>
+          </a>
 
           {sampleGalleries.length > 1 && (
             <div
@@ -405,13 +406,15 @@ export function GalleryStyleShowcase({
               {sampleGalleries
                 .filter((s) => `/g/${encodeURIComponent(s.slug)}` !== demoGalleryPath)
                 .map((sample) => (
-                  <Link
+                  <a
                     key={sample.id}
-                    to={`/g/${encodeURIComponent(sample.slug)}`}
+                    href={`/g/${encodeURIComponent(sample.slug)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="font-medium text-[#111114] hover:text-[#7020F8] underline underline-offset-4 decoration-[#DCDCE4] hover:decoration-[#7020F8] transition-colors"
                   >
                     {sample.eventName}
-                  </Link>
+                  </a>
                 ))}
             </div>
           )}

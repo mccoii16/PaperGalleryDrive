@@ -393,13 +393,15 @@ export function GalleryEditorPage() {
               >
                 <QrCode className="w-3.5 h-3.5" />
               </button>
-              <Link
-                to={`/g/${encodeURIComponent(gallery.slug)}`}
+              <a
+                href={`/g/${encodeURIComponent(gallery.slug)}`}
+                target="_blank"
+                rel="noopener noreferrer"
                 aria-label="Open published gallery"
                 className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] text-[13px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> Live
-              </Link>
+              </a>
             </>
           )}
 

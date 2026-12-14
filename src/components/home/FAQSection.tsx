@@ -12,7 +12,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'How does Piclaya work with Google Drive?',
-    a: 'Share your Google Drive event folder as "Anyone with the link → Viewer" (or share it privately with our read-only connector) and paste the folder link into Piclaya. Your photos are organized into a live gallery while your originals stay in your own Drive.',
+    a: 'In Google Drive, set your photo folder’s General access to "Anyone with the link" and select "Viewer", then copy and paste the folder link into Piclaya. Your photos are arranged into a live gallery while your originals stay safely in your own Drive.',
   },
   {
     q: 'Do I need to upload my photos again?',

@@ -362,13 +362,15 @@ export function GalleryDashboardCard({
           </Link>
 
           {gallery.status === 'published' ? (
-            <Link
-              to={`/g/${encodeURIComponent(gallery.slug)}`}
+            <a
+              href={`/g/${encodeURIComponent(gallery.slug)}`}
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 min-h-[36px] text-[13.5px] font-medium text-[#111114] dark:text-[#E4E4EE] hover:text-[#7020F8] dark:hover:text-[#A78BFA] transition-colors whitespace-nowrap"
             >
               <ExternalLink className="w-[15px] h-[15px]" strokeWidth={1.8} aria-hidden="true" />
               <span>View</span>
-            </Link>
+            </a>
           ) : (
             <Link
               to={`/editor/${gallery.id}`}
@@ -448,19 +450,29 @@ export function GalleryDashboardCard({
               <span>Open live editor</span>
             </Link>
 
-            <Link
-              role="menuitem"
-              to={
-                gallery.status === 'published'
-                  ? `/g/${encodeURIComponent(gallery.slug)}`
-                  : `/editor/${gallery.id}`
-              }
-              onClick={() => setMenuOpen(false)}
-              className="flex items-center gap-2.5 px-3.5 py-2 font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors"
-            >
-              <ExternalLink className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} aria-hidden="true" />
-              <span>Preview gallery</span>
-            </Link>
+            {gallery.status === 'published' ? (
+              <a
+                role="menuitem"
+                href={`/g/${encodeURIComponent(gallery.slug)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setMenuOpen(false)}
+                className="flex items-center gap-2.5 px-3.5 py-2 font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors"
+              >
+                <ExternalLink className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} aria-hidden="true" />
+                <span>Preview gallery</span>
+              </a>
+            ) : (
+              <Link
+                role="menuitem"
+                to={`/editor/${gallery.id}`}
+                onClick={() => setMenuOpen(false)}
+                className="flex items-center gap-2.5 px-3.5 py-2 font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors"
+              >
+                <ExternalLink className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} aria-hidden="true" />
+                <span>Preview gallery</span>
+              </Link>
+            )}
 
             <div className="my-1 border-t border-[#E5E5EC] dark:border-[#262730]" />
 

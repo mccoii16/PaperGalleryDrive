@@ -21,7 +21,11 @@ var SUPPORTED_IMAGE_MIME_TYPES = /* @__PURE__ */ new Set([
 function extractDriveFolderId(rawInput) {
   const input = rawInput.trim();
   if (!input) {
-    return { valid: false, folderId: null, error: "Please paste a Google Drive folder link or folder ID." };
+    return {
+      valid: false,
+      folderId: null,
+      error: "Please paste your Google Drive folder link."
+    };
   }
   if (/^[a-zA-Z0-9_-]{18,64}$/.test(input)) {
     return { valid: true, folderId: input };
@@ -33,25 +37,29 @@ function extractDriveFolderId(rawInput) {
     return {
       valid: false,
       folderId: null,
-      error: "Enter a valid Google Drive folder URL (e.g., https://drive.google.com/drive/folders/...)."
+      error: "This doesn't look like a Google Drive folder link. Please check the link and try again."
     };
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return { valid: false, folderId: null, error: "Only https:// Google Drive URLs are supported." };
+    return {
+      valid: false,
+      folderId: null,
+      error: "This doesn't look like a Google Drive folder link. Please check the link and try again."
+    };
   }
   const hostname = parsed.hostname.toLowerCase();
   if (hostname !== "drive.google.com" && hostname !== "www.drive.google.com") {
     return {
       valid: false,
       folderId: null,
-      error: "The link must point to drive.google.com."
+      error: "This doesn't look like a Google Drive folder link. Please check the link and try again."
     };
   }
-  if (parsed.pathname.includes("/file/d/")) {
+  if (parsed.pathname.includes("/file/d/") || parsed.pathname.includes("/uc") || parsed.pathname.includes("/thumbnail")) {
     return {
       valid: false,
       folderId: null,
-      error: "This looks like a single file link. Please paste a Google Drive folder link instead."
+      error: "This link opens a single photo. Please copy the link to the folder containing your photos instead."
     };
   }
   const folderMatch = parsed.pathname.match(/\/folders\/([a-zA-Z0-9_-]{10,64})/);
@@ -65,7 +73,7 @@ function extractDriveFolderId(rawInput) {
   return {
     valid: false,
     folderId: null,
-    error: "Could not find a folder identifier in this Google Drive URL."
+    error: "This doesn't look like a Google Drive folder link. Please check the link and try again."
   };
 }
 function isGalleryExpired(expiresAt, now = /* @__PURE__ */ new Date()) {

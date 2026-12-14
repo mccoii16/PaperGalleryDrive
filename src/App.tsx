@@ -39,6 +39,8 @@ export default function App() {
           <Routes>
             {/* Public SaaS Homepage */}
             <Route path="/" element={<HomePage />} />
+            <Route path="/privacy" element={<HomePage legalModal="privacy" />} />
+            <Route path="/terms" element={<HomePage legalModal="terms" />} />
 
             {/* Self-Service Authentication Flows */}
             <Route path="/login" element={<LoginPage />} />

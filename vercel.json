@@ -11,6 +11,10 @@
   },
   "rewrites": [
     {
+      "source": "/__/auth/:path*",
+      "destination": "https://pdc-gallery.firebaseapp.com/__/auth/:path*"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api"
     },

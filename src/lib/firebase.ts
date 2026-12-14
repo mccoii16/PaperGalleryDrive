@@ -25,7 +25,11 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import type { AppSettings, GalleryRecord } from '../types/gallery';
 
-const app = initializeApp(firebaseConfig);
+// Only the production hostname serves Firebase's helpers via the Vercel rewrite.
+const authDomain = typeof window !== 'undefined' && window.location.origin === 'https://www.piclaya.com'
+  ? 'www.piclaya.com'
+  : firebaseConfig.authDomain;
+const app = initializeApp({ ...firebaseConfig, authDomain });
 
 function createFirestoreDb() {
   try {
@@ -239,7 +243,7 @@ export function getFirebaseProjectSummary() {
   return {
     projectId: firebaseConfig.projectId,
     firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
-    authDomain: firebaseConfig.authDomain,
+    authDomain: app.options.authDomain,
   };
 }
 

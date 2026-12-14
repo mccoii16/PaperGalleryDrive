@@ -5,13 +5,11 @@ import { PiclayaLogo } from '../PiclayaLogo';
 interface FooterProps {
   supportEmail?: string;
   demoGalleryPath?: string;
-  onOpenLegal: (type: 'privacy' | 'terms') => void;
 }
 
 export function Footer({
   supportEmail,
   demoGalleryPath = '/g/cebu-garden-wedding',
-  onOpenLegal,
 }: FooterProps) {
   const currentYear = new Date().getFullYear();
 
@@ -96,22 +94,20 @@ export function Footer({
             <h3 className="text-[13px] font-semibold text-[#111114]">Legal</h3>
             <ul className="mt-4 space-y-2.5 text-[14px] text-[#53535F]">
               <li>
-                <button
-                  type="button"
-                  onClick={() => onOpenLegal('privacy')}
+                <Link
+                  to="/privacy"
                   className="hover:text-[#111114] transition-colors cursor-pointer"
                 >
                   Privacy policy
-                </button>
+                </Link>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onOpenLegal('terms')}
+                <Link
+                  to="/terms"
                   className="hover:text-[#111114] transition-colors cursor-pointer"
                 >
                   Terms of service
-                </button>
+                </Link>
               </li>
             </ul>
           </div>

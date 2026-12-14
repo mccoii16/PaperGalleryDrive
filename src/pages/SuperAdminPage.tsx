@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { BrandLoadingIndicator, PiclayaLogo } from '../components/PiclayaLogo';
 import type {
   DriveProviderStatus,
   PersistenceStatus,
@@ -212,11 +213,7 @@ export function SuperAdminPage() {
   };
 
   if (!authReady || (currentUser && !userProfile)) {
-    return (
-      <div className="min-h-screen bg-[#F7F6F2] flex items-center justify-center">
-        <Loader2 className="w-5 h-5 animate-spin text-[#6A625A]" />
-      </div>
-    );
+    return <BrandLoadingIndicator label="Loading Super Admin console…" tone="light" fullScreen />;
   }
 
   if (!currentUser) {
@@ -256,10 +253,10 @@ export function SuperAdminPage() {
               <ArrowLeft className="w-3.5 h-3.5" /> My Workspace
             </Link>
             <span className="h-4 w-[1px] bg-[#E4E0DA]" aria-hidden="true" />
-            <div className="flex items-center gap-2 min-w-0">
-              <Shield className="w-4 h-4 text-[#7A3E48] shrink-0" />
-              <span className="font-editorial text-xl tracking-tight truncate">
-                Piclaya · Super Admin
+            <div className="flex items-center gap-2.5 min-w-0">
+              <PiclayaLogo variant="full" tone="light" size="sm" />
+              <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#7020F8] bg-[#F4EFFF] px-2 py-0.5 rounded-md whitespace-nowrap">
+                Super Admin
               </span>
             </div>
           </div>

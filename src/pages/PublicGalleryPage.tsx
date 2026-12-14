@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Clock, Lock, ShieldAlert, X } from 'lucide-react';
 import { GalleryRenderer } from '../components/GalleryRenderer';
+import { BrandLoadingIndicator, PiclayaLogo, PiclayaMark } from '../components/PiclayaLogo';
 import { useApp } from '../context/AppContext';
 import type { PublicGalleryMediaItem, PublicGalleryResponse } from '../types/gallery';
 import { formatEventDate } from '../utils/galleryUtils';
@@ -319,14 +320,7 @@ export function PublicGalleryPage() {
   };
 
   if (loading || !authReady) {
-    return (
-      <div className="min-h-screen bg-white text-[#111114] flex flex-col items-center justify-center p-8 space-y-4">
-        <p className="text-[15px] font-medium text-[#111114]">Opening gallery…</p>
-        <div className="w-36 h-1 rounded-full bg-[#E8E8EE] overflow-hidden">
-          <div className="w-1/2 h-full rounded-full bg-[#7020F8] animate-pulse" />
-        </div>
-      </div>
-    );
+    return <BrandLoadingIndicator label="Opening gallery…" tone="light" fullScreen />;
   }
 
   if (data?.status === 'forbidden') {
@@ -372,13 +366,14 @@ export function PublicGalleryPage() {
             {data?.message ||
               'This gallery link is not published or is no longer active. Please reach out to your photographer if you need access.'}
           </p>
-          <div className="pt-2 flex items-center justify-center">
+          <div className="pt-2 flex flex-col items-center gap-4">
             <Link
               to="/"
               className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-[13px] font-medium bg-[#111114] text-white hover:opacity-90 transition-opacity"
             >
               <ArrowLeft className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" /> Return to Piclaya
             </Link>
+            <PiclayaLogo variant="full" tone="light" size="xs" className="opacity-75" />
           </div>
         </div>
       </div>
@@ -403,9 +398,12 @@ export function PublicGalleryPage() {
             dark ? 'border-white/10' : 'border-[#E8E8EE]'
           }`}
         >
-          <span className="text-[15px] font-semibold tracking-[-0.02em] truncate">
-            {lp.businessName || 'Piclaya'}
-          </span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <PiclayaMark tone={dark ? 'dark' : 'light'} size={22} decorative />
+            <span className="text-[15px] font-semibold tracking-[-0.02em] truncate">
+              {lp.businessName || 'Piclaya'}
+            </span>
+          </div>
           <span
             className={`inline-flex items-center gap-1.5 text-[12.5px] ${
               dark ? 'text-[#A1A1AE]' : 'text-[#64646E]'

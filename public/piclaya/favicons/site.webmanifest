@@ -1,0 +1,22 @@
+{
+  "name": "Piclaya",
+  "short_name": "Piclaya",
+  "description": "Turn Google Drive folders into professional client photo galleries.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#7020F8",
+  "icons": [
+    {
+      "src": "/piclaya/favicons/favicon-128.png",
+      "sizes": "128x128",
+      "type": "image/png"
+    },
+    {
+      "src": "/piclaya/favicons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

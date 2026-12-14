@@ -1,4 +1,5 @@
 import React from 'react';
+import { PiclayaLogo } from './PiclayaLogo';
 
 interface State {
   hasError: boolean;
@@ -26,18 +27,21 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     if (this.state.hasError) {
       return (
         <div className="min-h-screen flex items-center justify-center bg-[#FAF9FF] dark:bg-[#101014] px-6">
-          <div className="max-w-md w-full rounded-2xl border border-[#E7E5EF] dark:border-white/10 bg-white dark:bg-[#1A1918] p-8 text-center">
-            <p className="text-xs font-semibold tracking-wide text-[#7020F8] mb-2">Piclaya</p>
-            <h1 className="font-editorial text-3xl text-[#191919] dark:text-[#F5F3EF] mb-3">
+          <div className="max-w-md w-full rounded-2xl border border-[#E7E5EF] dark:border-white/10 bg-white dark:bg-[#17181E] p-8 text-center">
+            <div className="flex justify-center mb-4">
+              <PiclayaLogo variant="full" tone="light" size="sm" className="dark:hidden" />
+              <PiclayaLogo variant="full" tone="dark" size="sm" className="hidden dark:inline-flex" />
+            </div>
+            <h1 className="text-2xl font-bold tracking-[-0.02em] text-[#111114] dark:text-[#F4F4F8] mb-3">
               Something interrupted this view
             </h1>
-            <p className="text-sm text-[#6E6A67] dark:text-[#A9A4A0] mb-6 break-words">
+            <p className="text-sm text-[#626270] dark:text-[#A1A1B2] mb-6 break-words">
               {this.state.message}
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-5 py-2.5 text-sm font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] hover:opacity-90 transition-opacity"
+              className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#111114] text-white dark:bg-white dark:text-[#111114] hover:opacity-90 transition-opacity cursor-pointer"
             >
               Reload workspace
             </button>

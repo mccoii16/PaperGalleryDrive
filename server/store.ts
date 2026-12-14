@@ -137,7 +137,7 @@ export function makeDefaultPlatformSettings(): PlatformSettings {
     defaultExpirationDays: 90,
     maxZipFiles: 50,
     maxZipMb: 250,
-    supportEmail: 'hello@papergallery.app',
+    supportEmail: 'hello@piclaya.app',
     publicBaseUrl: resolveDefaultPublicBaseUrl(),
   };
 }
@@ -244,22 +244,22 @@ export function makeDefaultPlans(): PlanDefinition[] {
 
 function makeLegacyOwnerSettings(): AppSettings {
   return {
-    businessName: 'Paper Dreams Cebu',
+    businessName: 'Piclaya',
     logoText: 'Piclaya',
     logoUrl: '',
-    contactEmail: 'hello@paperdreamscebu.com',
-    websiteUrl: 'https://paperdreamscebu.com',
-    facebookUrl: 'https://facebook.com/paperdreamscebu',
-    messengerUrl: 'https://m.me/paperdreamscebu',
-    footerMessage: 'Beautiful moments, captured by Paper Dreams Cebu.',
+    contactEmail: 'hello@piclaya.app',
+    websiteUrl: '',
+    facebookUrl: '',
+    messengerUrl: '',
+    footerMessage: 'Delivered with Piclaya.',
     publicBaseUrl: resolveDefaultPublicBaseUrl(),
     defaultExpirationDays: 90,
     defaultAllowIndividualDownload: true,
     defaultAllowBulkDownload: true,
     defaultTheme: 'light',
-    defaultBackgroundColor: '#F3ECDF',
-    defaultAccentColor: '#B84634',
-    defaultHeadingFont: 'Cormorant Garamond',
+    defaultBackgroundColor: '#FFFFFF',
+    defaultAccentColor: '#7020F8',
+    defaultHeadingFont: 'Manrope',
     defaultBodyFont: 'Manrope',
     hidePlatformAttribution: false,
     maxZipFiles: 50,
@@ -403,7 +403,7 @@ function createInitialStore(): ServerStoreState {
     ...g5Base,
     layout: 'editorial',
     coverStyle: 'minimal',
-    welcomeMessage: 'Intimate natural-light portrait session at Paper Dreams Cebu Studio.',
+    welcomeMessage: 'Intimate natural-light studio portrait session.',
   };
 
   const galleries: InternalGallery[] = [
@@ -1263,6 +1263,26 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
   const legacyOwnerId = existingSuperAdmin?.uid || LEGACY_SUPER_ADMIN_OWNER_ID;
 
   const demoCorporate = fallback.galleries.find((g) => g.id === 'gal-ayala-gala');
+  const sanitizeSampleDemoDesign = (cfg: GalleryDesignConfig | null | undefined) => {
+    if (!cfg) return cfg;
+    const isLegacyStudio = (cfg.businessName || '').trim().toLowerCase() === 'paper dreams cebu';
+    if (!isLegacyStudio) return cfg;
+    return {
+      ...cfg,
+      businessName: 'Piclaya',
+      logoText: 'Piclaya',
+      websiteUrl: (cfg.websiteUrl || '').includes('paperdreamscebu.com') ? '' : cfg.websiteUrl,
+      facebookUrl: (cfg.facebookUrl || '').includes('paperdreamscebu') ? '' : cfg.facebookUrl,
+      messengerUrl: (cfg.messengerUrl || '').includes('paperdreamscebu') ? '' : cfg.messengerUrl,
+      footerMessage: (cfg.footerMessage || '').includes('Paper Dreams Cebu')
+        ? 'Delivered with Piclaya.'
+        : cfg.footerMessage,
+      welcomeMessage: (cfg.welcomeMessage || '').includes('Paper Dreams Cebu')
+        ? 'Intimate natural-light studio portrait session.'
+        : cfg.welcomeMessage,
+    };
+  };
+
   const hydratedGalleries: InternalGallery[] = parsed.galleries.map((g) => {
     const copy = { ...g } as InternalGallery;
     if (!copy.ownerId) {
@@ -1270,6 +1290,13 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
     }
     if (copy.id === 'gal-ayala-gala' && !copy.passwordHash && demoCorporate?.passwordHash) {
       copy.passwordHash = demoCorporate.passwordHash;
+    }
+    // Only normalize seeded sample demo galleries; never overwrite real user-created studio branding
+    if (copy.isSampleDemo) {
+      copy.draftConfig = sanitizeSampleDemoDesign(copy.draftConfig) || copy.draftConfig;
+      if (copy.publishedConfig) {
+        copy.publishedConfig = sanitizeSampleDemoDesign(copy.publishedConfig) || copy.publishedConfig;
+      }
     }
     return copy;
   });
@@ -1588,17 +1615,24 @@ export class GalleryServerStore {
 
   getPublicSiteInfo(): PublicSiteInfo {
     const p = this.state.platformSettings;
-    const brandName = !p.appName || p.appName === 'PaperGallery' ? 'Piclaya' : p.appName;
+    const brandName =
+      !p.appName || p.appName === 'PaperGallery' || p.appName === 'Paper Gallery'
+        ? 'Piclaya'
+        : p.appName;
+    const supportEmail =
+      !p.supportEmail || p.supportEmail === 'hello@papergallery.app'
+        ? 'hello@piclaya.app'
+        : p.supportEmail;
     return {
       appName: brandName,
       brandingTagline: p.brandingTagline,
       earlyAccessEnabled: p.earlyAccessEnabled,
       earlyAccessBannerText: p.earlyAccessBannerText,
       registrationOpen: p.registrationOpen,
-      supportEmail: p.supportEmail,
+      supportEmail,
       businessName: brandName,
       logoText: brandName,
-      contactEmail: p.supportEmail,
+      contactEmail: supportEmail,
       websiteUrl: p.publicBaseUrl,
       facebookUrl: '',
       messengerUrl: '',

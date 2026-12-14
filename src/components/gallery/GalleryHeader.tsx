@@ -9,11 +9,8 @@ import {
   Share2,
 } from 'lucide-react';
 import type { GalleryDesignConfig } from '../../types/gallery';
-import {
-  PICLAYA_MARK_ASSET,
-  type ResolvedGalleryTheme,
-} from '../../utils/galleryGridUtils';
-import { PiclayaLogo } from '../PiclayaLogo';
+import type { ResolvedGalleryTheme } from '../../utils/galleryGridUtils';
+import { PiclayaMark } from '../PiclayaLogo';
 
 interface GalleryHeaderProps {
   eventName: string;
@@ -52,7 +49,6 @@ export function GalleryHeader({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [copiedRecently, setCopiedRecently] = useState(false);
   const [customLogoError, setCustomLogoError] = useState(false);
-  const [markAssetError, setMarkAssetError] = useState(false);
 
   const shareMenuRef = useRef<HTMLDivElement | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -128,19 +124,11 @@ export function GalleryHeader({
               onError={() => setCustomLogoError(true)}
               className="h-7 w-auto max-w-[132px] object-contain shrink-0"
             />
-          ) : !markAssetError ? (
-            <img
-              src={PICLAYA_MARK_ASSET}
-              alt=""
-              aria-hidden="true"
-              onError={() => setMarkAssetError(true)}
-              className="w-[24px] h-[24px] object-contain shrink-0"
-            />
           ) : (
-            <PiclayaLogo
-              variant="symbol"
-              size="sm"
-              tone={theme.isDark ? 'purple-on-dark' : 'light'}
+            <PiclayaMark
+              size={24}
+              tone={theme.isDark ? 'dark' : 'light'}
+              decorative
             />
           )
         )}

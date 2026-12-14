@@ -152,12 +152,16 @@ export function GalleryTile({
         className="block w-full text-left cursor-pointer focus-visible:outline-offset-[-2px]"
       >
         {hasStripFrames && item.stripFrames ? (
-          <PhotostripFrame
-            frames={item.stripFrames}
-            caption={item.stripCaption || eventName}
-            alt={item.filename}
-            brandName={businessName}
-          />
+          <div className="w-full overflow-hidden">
+            <div className="pc-tile-img w-full">
+              <PhotostripFrame
+                frames={item.stripFrames}
+                caption={item.stripCaption || eventName}
+                alt={item.filename}
+                brandName={businessName}
+              />
+            </div>
+          </div>
         ) : (
           <div
             style={{ aspectRatio: String(naturalAspectRatio) }}
@@ -180,7 +184,7 @@ export function GalleryTile({
                   onNaturalDimensions(item.id, img.naturalWidth, img.naturalHeight);
                 }
               }}
-              className={`pc-tile-img w-full h-full ${
+              className={`pc-tile-img block w-full h-full ${
                 isStrip ? 'object-contain bg-white' : 'object-cover'
               }`}
               style={{
@@ -190,6 +194,12 @@ export function GalleryTile({
           </div>
         )}
       </button>
+
+      {/* Subtle top hover scrim so stationary action buttons remain clear on bright photographs */}
+      <div
+        aria-hidden="true"
+        className="pc-tile-scrim absolute inset-0 z-[5] pointer-events-none"
+      />
 
       {/* Multi-select checkbox overlay (top-left) when active */}
       {(selectionMode || isSelected) && (

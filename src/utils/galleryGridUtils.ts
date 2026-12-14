@@ -8,8 +8,8 @@ export type GalleryViewLayout = 'masonry';
 export type GallerySortOption = 'order' | 'newest' | 'oldest' | 'filename';
 export type DensityLevel = -1 | 0 | 1 | 2;
 
-export const PICLAYA_MARK_ASSET = '/assets/aistudio/Piclaya-Mark_424b7879.png';
-export const PICLAYA_LOGO_ASSET = '/assets/aistudio/Piclaya-Logo_ec9d428b.png';
+export const PICLAYA_MARK_ASSET = '/piclaya/brand/piclaya-mark-128.png';
+export const PICLAYA_LOGO_ASSET = '/piclaya/brand/piclaya.png';
 
 const LEGACY_LIGHT_BG = new Set(['#f9f8f5', '#f7f6f2', '#f3ecdf', '#f7f1e7', '#faf9ff']);
 const LEGACY_DARK_BG = new Set(['#101f1e', '#101d17', '#141413', '#101014']);

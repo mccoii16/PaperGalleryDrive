@@ -181,7 +181,7 @@ export function NewGalleryLivePreview({
                         <div
                           key={photo.id}
                           style={{ aspectRatio: `${ratio}` }}
-                          className={`w-full rounded-[6px] overflow-hidden ${
+                          className={`pc-tile relative w-full rounded-[6px] overflow-hidden ${
                             isDarkPreview ? 'bg-[#1E1F27]' : 'bg-[#F2F2F7]'
                           }`}
                         >
@@ -190,7 +190,7 @@ export function NewGalleryLivePreview({
                             fallbackSrc={photo.previewUrl}
                             alt={photo.filename}
                             loading="lazy"
-                            className="w-full h-full object-cover"
+                            className="pc-tile-img block w-full h-full object-cover"
                           />
                         </div>
                       );
@@ -292,7 +292,7 @@ export function NewGalleryLivePreview({
                       onSelectCover(photo.id);
                       setPickerOpen(false);
                     }}
-                    className={`relative aspect-[4/3] rounded-[10px] overflow-hidden border-2 transition-all cursor-pointer ${
+                    className={`pc-tile relative aspect-[4/3] rounded-[10px] overflow-hidden border-2 transition-colors cursor-pointer ${
                       selected
                         ? 'border-[#7020F8] ring-2 ring-[#7020F8]/30'
                         : 'border-transparent hover:border-[#7020F8]/60'
@@ -303,10 +303,10 @@ export function NewGalleryLivePreview({
                       fallbackSrc={photo.previewUrl}
                       alt={photo.filename}
                       loading="lazy"
-                      className="w-full h-full object-cover"
+                      className="pc-tile-img block w-full h-full object-cover"
                     />
                     {selected && (
-                      <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#7020F8] text-white flex items-center justify-center shadow">
+                      <span className="absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded-full bg-[#7020F8] text-white flex items-center justify-center shadow">
                         <Check className="w-3.5 h-3.5" aria-hidden="true" />
                       </span>
                     )}

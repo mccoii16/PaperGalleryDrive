@@ -27,6 +27,7 @@ interface GalleryLightboxProps {
   allowIndividualDownload: boolean;
   reducedMotion: boolean;
   onChangeIndex: (nextIndex: number) => void;
+  onLaunchSlideshow?: (startIndex: number) => void;
   onCloseComplete: (lastItemId: string) => void;
   onToggleFavorite?: (mediaId: string) => void;
   onDownloadSingle?: (item: PublicGalleryMediaItem) => Promise<void> | void;
@@ -59,6 +60,7 @@ export function GalleryLightbox({
   allowIndividualDownload,
   reducedMotion,
   onChangeIndex,
+  onLaunchSlideshow,
   onCloseComplete,
   onToggleFavorite,
   onDownloadSingle,
@@ -426,13 +428,25 @@ export function GalleryLightbox({
           {total > 1 && (
             <button
               type="button"
-              onClick={() => setSlideshowPlaying((p) => !p)}
-              aria-label={slideshowPlaying ? 'Pause slideshow' : 'Play slideshow'}
-              aria-pressed={slideshowPlaying}
+              onClick={() => {
+                if (onLaunchSlideshow) {
+                  onLaunchSlideshow(safeIndex);
+                } else {
+                  setSlideshowPlaying((p) => !p);
+                }
+              }}
+              aria-label={
+                onLaunchSlideshow
+                  ? 'Start fullscreen slideshow from this photo'
+                  : slideshowPlaying
+                    ? 'Pause slideshow'
+                    : 'Play slideshow'
+              }
+              aria-pressed={onLaunchSlideshow ? undefined : slideshowPlaying}
               data-testid="lightbox-slideshow-toggle"
               className="h-9 px-3 rounded-lg border border-white/18 bg-white/6 hover:bg-white/14 text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              {slideshowPlaying ? (
+              {!onLaunchSlideshow && slideshowPlaying ? (
                 <>
                   <Pause className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
                   <span className="hidden sm:inline">Pause</span>

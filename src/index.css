@@ -430,32 +430,62 @@
   animation: pcHeartPop 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* Subtle top gradient scrim on hover/keyboard focus so stationary tile buttons stay legible over bright highlights */
+.pc-tile-scrim {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: linear-gradient(
+    180deg,
+    rgba(8, 8, 12, 0.36) 0%,
+    rgba(8, 8, 12, 0.08) 38%,
+    rgba(8, 8, 12, 0) 60%
+  );
+}
+
 /* Touch devices always show tile actions cleanly; pointer/desktop fades them in on hover or keyboard focus */
 .pc-tile-actions {
   opacity: 0;
-  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.pc-tile:hover .pc-tile-actions,
-.pc-tile:focus-within .pc-tile-actions,
 .pc-tile-actions[data-pinned="true"] {
   opacity: 1;
 }
 
-@media (hover: none) {
-  .pc-tile-actions {
+/* Inner-image-only subtle zoom (1.0 -> 1.055 over 450ms ease-out); outer frame stays completely fixed */
+.pc-tile-img {
+  transform: scale(1);
+  transform-origin: center center;
+  transition: transform 450ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  will-change: transform;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pc-tile:hover .pc-tile-img {
+    transform: scale(1.055);
+  }
+
+  .pc-tile:hover .pc-tile-scrim,
+  .pc-tile:hover .pc-tile-actions {
     opacity: 1;
   }
 }
 
-/* Hover / keyboard focus zoom on thumbnail image only (1.04 over 280ms) */
-.pc-tile-img {
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+/* Keyboard focus equivalent without triggering sticky hover zoom on touch taps */
+.pc-tile:has(:focus-visible) .pc-tile-img {
+  transform: scale(1.055);
 }
 
-.pc-tile:hover .pc-tile-img,
-.pc-tile:focus-within .pc-tile-img {
-  transform: scale(1.04);
+.pc-tile:has(:focus-visible) .pc-tile-scrim,
+.pc-tile:has(:focus-visible) .pc-tile-actions {
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .pc-tile-actions {
+    opacity: 1;
+  }
 }
 
 /* Custom slim thumbnail size range slider */
@@ -554,8 +584,10 @@
     animation: none !important;
   }
 
+  .pc-tile-img,
   .pc-tile:hover .pc-tile-img,
   .pc-tile:focus-within .pc-tile-img,
+  .pc-tile:has(:focus-visible) .pc-tile-img,
   .group:hover .pc-cover-zoom,
   .group:focus-within .pc-cover-zoom {
     transform: none !important;

@@ -98,7 +98,7 @@ export function PhotostripFrame({
   frames,
   caption,
   alt,
-  brandName = 'Paper Dreams Cebu',
+  brandName = 'Piclaya',
   compact = false,
   className = '',
 }: PhotostripFrameProps) {

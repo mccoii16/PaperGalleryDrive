@@ -15,7 +15,6 @@ import type {
 import { usePrefersReducedMotion } from '../hooks/useMotion';
 import { sanitizeExternalUrl, splitIntoZipBatches } from '../utils/galleryUtils';
 import {
-  PICLAYA_MARK_ASSET,
   resolveGalleryTheme,
   sortGalleryMedia,
   type DensityLevel,
@@ -32,8 +31,9 @@ import { GalleryCover } from './gallery/GalleryCover';
 import { GalleryToolbar, type GalleryChapterTab } from './gallery/GalleryToolbar';
 import { GalleryTile } from './gallery/GalleryTile';
 import { GalleryLightbox } from './gallery/GalleryLightbox';
+import { GallerySlideshow } from './gallery/GallerySlideshow';
 import { GalleryFavoritesModal, GalleryQrModal } from './gallery/GalleryModals';
-import { PiclayaLogo } from './PiclayaLogo';
+import { PiclayaMark } from './PiclayaLogo';
 
 interface GalleryRendererProps {
   eventName: string;
@@ -102,11 +102,11 @@ export function GalleryRenderer({
     originRect: DOMRect | null;
     slideshow: boolean;
   } | null>(null);
+  const [slideshowStartIndex, setSlideshowStartIndex] = useState<number | null>(null);
 
   const [showFavoritesModal, setShowFavoritesModal] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
-  const [footerMarkError, setFooterMarkError] = useState(false);
 
   // Cache natural dimensions for any images whose metadata omitted width/height
   const [dimCache, setDimCache] = useState<Record<string, { w: number; h: number }>>({});
@@ -417,16 +417,27 @@ export function GalleryRenderer({
 
   const handleStartSlideshow = useCallback(() => {
     if (filteredAndSortedMedia.length === 0) return;
-    const firstId = filteredAndSortedMedia[0]?.id;
-    const tileEl = firstId
-      ? document.querySelector<HTMLElement>(`[data-photo-tile-id="${CSS.escape(firstId)}"]`)
-      : null;
-    setLightboxState({
-      index: 0,
-      originRect: tileEl?.getBoundingClientRect() ?? null,
-      slideshow: true,
+    setLightboxState(null);
+    setSlideshowStartIndex(0);
+  }, [filteredAndSortedMedia.length]);
+
+  const handleLaunchSlideshowFromLightbox = useCallback((startIndex: number) => {
+    setLightboxState(null);
+    setSlideshowStartIndex(startIndex);
+  }, []);
+
+  const handleSlideshowClose = useCallback((lastItemId: string) => {
+    setSlideshowStartIndex(null);
+    if (!lastItemId) return;
+    window.requestAnimationFrame(() => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        `[data-photo-tile-id="${CSS.escape(lastItemId)}"] button[data-tile-trigger="true"]`,
+      );
+      if (btn && btn.isConnected) {
+        btn.focus({ preventScroll: true });
+      }
     });
-  }, [filteredAndSortedMedia]);
+  }, []);
 
   const handleLightboxCloseComplete = useCallback((lastItemId: string) => {
     setLightboxState(null);
@@ -754,22 +765,11 @@ export function GalleryRenderer({
                 style={{ color: theme.textPrimary }}
                 className="inline-flex items-center gap-1 font-semibold hover:underline underline-offset-4"
               >
-                {!footerMarkError ? (
-                  <img
-                    src={PICLAYA_MARK_ASSET}
-                    alt=""
-                    aria-hidden="true"
-                    onError={() => setFooterMarkError(true)}
-                    className="w-3.5 h-3.5 object-contain"
-                  />
-                ) : (
-                  <PiclayaLogo
-                    variant="symbol"
-                    size="sm"
-                    tone={theme.isDark ? 'purple-on-dark' : 'light'}
-                    className="scale-75"
-                  />
-                )}
+                <PiclayaMark
+                  size={14}
+                  tone={theme.isDark ? 'dark' : 'light'}
+                  decorative
+                />
                 <span>Piclaya</span>
               </a>
             </div>
@@ -777,7 +777,7 @@ export function GalleryRenderer({
         </footer>
       )}
 
-      {/* Fullscreen Lightbox & 4s Slideshow Viewer */}
+      {/* Fullscreen Lightbox Viewer */}
       {lightboxState !== null && filteredAndSortedMedia.length > 0 && (
         <GalleryLightbox
           items={filteredAndSortedMedia}
@@ -793,9 +793,22 @@ export function GalleryRenderer({
           onChangeIndex={(nextIdx) =>
             setLightboxState((prev) => (prev ? { ...prev, index: nextIdx } : null))
           }
+          onLaunchSlideshow={handleLaunchSlideshowFromLightbox}
           onCloseComplete={handleLightboxCloseComplete}
           onToggleFavorite={onToggleFavorite}
           onDownloadSingle={onDownloadSingle}
+        />
+      )}
+
+      {/* Fullscreen Cinematic Slideshow */}
+      {slideshowStartIndex !== null && (
+        <GallerySlideshow
+          items={filteredAndSortedMedia}
+          initialIndex={slideshowStartIndex}
+          eventName={eventName}
+          businessName={config.businessName || 'Piclaya'}
+          reducedMotion={reducedMotion}
+          onClose={handleSlideshowClose}
         />
       )}
 

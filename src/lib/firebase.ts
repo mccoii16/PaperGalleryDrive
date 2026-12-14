@@ -150,7 +150,7 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'Unable to connect right now. Please check your internet connection and try again.';
     case 'auth/operation-not-allowed':
-      return 'This sign-in method is not enabled in Firebase Authentication yet. Please contact Paper Dreams Cebu.';
+      return 'This sign-in method is not enabled in Firebase Authentication yet. Please contact Piclaya support.';
     default:
       return error instanceof Error && error.message
         ? error.message

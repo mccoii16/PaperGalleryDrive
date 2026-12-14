@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { PiclayaLogo } from './PiclayaLogo';
+import { BrandLoadingIndicator, PiclayaLogo } from './PiclayaLogo';
 import { getUserInitials } from '../utils/masonryLayout';
 
 const NAV_ITEMS = [
@@ -90,12 +90,26 @@ export function AdminLayout() {
     });
   };
 
+  const isAuthenticatedActive = Boolean(
+    authReady && currentUser && userProfile?.status !== 'suspended',
+  );
+
   useLayoutEffect(() => {
+    if (!isAuthenticatedActive) return;
     updateNavIndicator();
     const handleResize = () => updateNavIndicator();
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [location.pathname]);
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) updateNavIndicator();
+      });
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [location.pathname, isAuthenticatedActive]);
 
   useEffect(() => {
     setAccountMenuOpen(false);
@@ -125,15 +139,11 @@ export function AdminLayout() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-white dark:bg-[#111216] text-[#111114] dark:text-[#F4F4F8] flex items-center justify-center p-6">
-        <div className="flex flex-col items-center gap-3 text-[13px] text-[#626270] dark:text-[#A1A1B2]">
-          <PiclayaLogo variant="full" tone={isDark ? 'dark' : 'light'} size="sm" />
-          <div className="flex items-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-[#7020F8] dark:text-[#A78BFA]" />
-            <span>Loading your workspace…</span>
-          </div>
-        </div>
-      </div>
+      <BrandLoadingIndicator
+        label="Loading your workspace…"
+        tone={isDark ? 'dark' : 'light'}
+        fullScreen
+      />
     );
   }
 

@@ -12,19 +12,24 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PiclayaLogo } from '../PiclayaLogo';
-import { getPublicPricingNavLabel, SHOW_PUBLIC_PRICING } from '../../config/publicSiteFlags';
-
-const NAV_LINKS = [
-  { label: 'How it works', href: '#how-it-works' },
-  { label: 'Gallery preview', href: '#gallery-styles' },
-  { label: 'Features', href: '#features' },
-  { label: getPublicPricingNavLabel(SHOW_PUBLIC_PRICING), href: '#pricing' },
-  { label: 'FAQ', href: '#faq' },
-] as const;
+import {
+  getPublicPricingNavLabel,
+  resolveShowPublicPricing,
+} from '../../config/publicSiteFlags';
 
 export function Navbar() {
   const navigate = useNavigate();
-  const { currentUser, userProfile, isSuperAdmin, authReady, signOutAccount } = useApp();
+  const { currentUser, userProfile, isSuperAdmin, authReady, publicSiteInfo, signOutAccount } =
+    useApp();
+
+  const showPublicPricing = resolveShowPublicPricing(publicSiteInfo.earlyAccessEnabled);
+  const navLinks = [
+    { label: 'How it works', href: '#how-it-works' },
+    { label: 'Gallery preview', href: '#gallery-styles' },
+    { label: 'Features', href: '#features' },
+    { label: getPublicPricingNavLabel(showPublicPricing), href: '#pricing' },
+    { label: 'FAQ', href: '#faq' },
+  ];
 
   const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -88,7 +93,7 @@ export function Navbar() {
             aria-label="Primary"
             className="hidden lg:flex items-center gap-7 xl:gap-8 text-[14.5px] font-medium text-[#53535F]"
           >
-            {NAV_LINKS.map((item) => (
+            {navLinks.map((item) => (
               <a
                 key={item.href}
                 href={item.href}
@@ -237,7 +242,7 @@ export function Navbar() {
           <div className="overflow-hidden">
             <div className="rounded-2xl bg-white border border-[#E7E5EF] shadow-[0_20px_48px_rgba(17,17,20,0.12)] px-5 py-5 space-y-4">
               <nav aria-label="Mobile" className="flex flex-col text-[15px] font-medium">
-                {NAV_LINKS.map((item) => (
+                {navLinks.map((item) => (
                   <a
                     key={item.href}
                     href={item.href}

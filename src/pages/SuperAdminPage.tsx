@@ -12,8 +12,11 @@ import {
 import { SuperAdminUsersSection } from '../components/admin/SuperAdminUsersSection';
 import { SuperAdminPlansSection } from '../components/admin/SuperAdminPlansSection';
 import { SuperAdminSettingsSection } from '../components/admin/SuperAdminSettingsSection';
+import { SuperAdminFeedbackSection } from '../components/admin/SuperAdminFeedbackSection';
 import type {
   DriveProviderStatus,
+  FeedbackStatus,
+  FeedbackSubmission,
   PersistenceStatus,
   PlanDefinition,
   PlatformSettings,
@@ -35,6 +38,7 @@ export function SuperAdminPage() {
     toasts,
     dismissToast,
     refreshPublicSiteInfo,
+    refreshBootstrap,
     uiTheme,
     toggleUiTheme,
     signOutAccount,
@@ -57,8 +61,10 @@ export function SuperAdminPage() {
   const [featuredSampleId, setFeaturedSampleId] = useState<string | null>(null);
   const [sampleGalleryIds, setSampleGalleryIds] = useState<string[]>([]);
   const [resolvedFeaturedSlug, setResolvedFeaturedSlug] = useState<string>('cebu-garden-wedding');
+  const [feedbackItems, setFeedbackItems] = useState<FeedbackSubmission[]>([]);
 
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [busyFeedbackId, setBusyFeedbackId] = useState<string | null>(null);
   const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingSamples, setSavingSamples] = useState(false);
@@ -79,24 +85,26 @@ export function SuperAdminPage() {
     setError(null);
     try {
       const headers = await getAuthHeaders();
-      const [ovRes, usrRes, plRes, setRes, sampleRes] = await Promise.all([
+      const [ovRes, usrRes, plRes, setRes, sampleRes, fbRes] = await Promise.all([
         fetch('/api/super-admin/overview', { headers, cache: 'no-store' }),
         fetch('/api/super-admin/users', { headers, cache: 'no-store' }),
         fetch('/api/super-admin/plans', { headers, cache: 'no-store' }),
         fetch('/api/super-admin/settings', { headers, cache: 'no-store' }),
         fetch('/api/super-admin/sample-galleries', { headers, cache: 'no-store' }),
+        fetch('/api/super-admin/feedback', { headers, cache: 'no-store' }),
       ]);
 
-      if (!ovRes.ok || !usrRes.ok || !plRes.ok || !setRes.ok || !sampleRes.ok) {
+      if (!ovRes.ok || !usrRes.ok || !plRes.ok || !setRes.ok || !sampleRes.ok || !fbRes.ok) {
         throw new Error('Unable to load Super Admin console data.');
       }
 
-      const [ovData, usrData, plData, setData, sampleData] = await Promise.all([
+      const [ovData, usrData, plData, setData, sampleData, fbData] = await Promise.all([
         ovRes.json(),
         usrRes.json(),
         plRes.json(),
         setRes.json(),
         sampleRes.json(),
+        fbRes.json(),
       ]);
 
       setOverview(ovData.overview || null);
@@ -110,6 +118,7 @@ export function SuperAdminPage() {
       setFeaturedSampleId(sampleData.featuredSampleGalleryId ?? null);
       setSampleGalleryIds(sampleData.sampleGalleryIds || []);
       setResolvedFeaturedSlug(sampleData.resolvedFeaturedSlug || 'cebu-garden-wedding');
+      setFeedbackItems(fbData.feedback || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load platform data.');
     } finally {
@@ -216,7 +225,16 @@ export function SuperAdminPage() {
         return false;
       }
       setPlatformSettings(data.settings);
-      void refreshPublicSiteInfo();
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              earlyAccessEnabled: Boolean(data.settings?.earlyAccessEnabled),
+              registrationOpen: Boolean(data.settings?.registrationOpen),
+            }
+          : prev,
+      );
+      await Promise.all([refreshPublicSiteInfo(), refreshBootstrap()]);
       pushToast('Platform settings saved.', 'success');
       return true;
     } catch {
@@ -224,6 +242,36 @@ export function SuperAdminPage() {
       return false;
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleUpdateFeedbackStatus = async (
+    feedbackId: string,
+    status: FeedbackStatus,
+  ): Promise<boolean> => {
+    setBusyFeedbackId(feedbackId);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/super-admin/feedback/${encodeURIComponent(feedbackId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ status }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.feedback) {
+        pushToast(data.error || 'Unable to update feedback status.', 'error');
+        return false;
+      }
+      setFeedbackItems((prev) =>
+        prev.map((item) => (item.id === feedbackId ? (data.feedback as FeedbackSubmission) : item)),
+      );
+      pushToast('Feedback status updated.', 'success');
+      return true;
+    } catch {
+      pushToast('Network error updating feedback status.', 'error');
+      return false;
+    } finally {
+      setBusyFeedbackId(null);
     }
   };
 
@@ -345,6 +393,9 @@ export function SuperAdminPage() {
         onSelectSection={setSection}
         counts={{
           samples: sampleGalleryIds.length,
+          feedback: feedbackItems.filter(
+            (i) => i.status === 'new' || i.status === 'under_review' || i.status === 'in_progress',
+          ).length,
           users: users.length,
           plans: plans.length,
         }}
@@ -404,6 +455,14 @@ export function SuperAdminPage() {
                   saving={savingSamples}
                   onUpdateSamples={handleUpdateSamples}
                   onCopyLink={handleCopySampleLink}
+                />
+              )}
+
+              {section === 'feedback' && (
+                <SuperAdminFeedbackSection
+                  items={feedbackItems}
+                  busyFeedbackId={busyFeedbackId}
+                  onUpdateStatus={handleUpdateFeedbackStatus}
                 />
               )}
 

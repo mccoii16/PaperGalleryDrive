@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Check,
   Loader2,
+  MessageSquarePlus,
   Sparkles,
   Ticket,
   X,
@@ -19,6 +20,7 @@ import {
   resolvePrepaidOffer,
 } from '../../shared/planCatalog';
 import type { BillingPeriod } from '../data/pricingPackages';
+import { PUBLIC_BETA_LIMIT_MESSAGE } from '../config/publicSiteFlags';
 
 interface UpgradeLimitModalProps {
   open: boolean;
@@ -40,6 +42,9 @@ export function UpgradeLimitModal({
   const {
     billing,
     galleries,
+    isPublicBetaMode,
+    publicSiteInfo,
+    openFeedbackModal,
     archiveGallery,
     startBillingCheckout,
     pushToast,
@@ -175,18 +180,24 @@ export function UpgradeLimitModal({
         <div className="px-6 py-5 border-b border-[#E5E5EC] dark:border-[#262730] flex items-start justify-between gap-4">
           <div className="space-y-1">
             <p className="text-[12px] font-medium text-[#7020F8] dark:text-[#A78BFA]">
-              {planName} · {activeCount} of {limit} active galleries
+              {isPublicBetaMode
+                ? `Public Beta · ${activeCount} of ${limit} active galleries`
+                : `${planName} · ${activeCount} of ${limit} active galleries`}
             </p>
             <h2
               id="upgrade-limit-title"
               className="text-[22px] sm:text-[24px] font-semibold tracking-[-0.025em] leading-snug"
             >
-              You’re using all {limit} {planName} galleries
+              {isPublicBetaMode
+                ? 'Public Beta gallery limit reached'
+                : `You’re using all ${limit} ${planName} galleries`}
             </h2>
             <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
-              {targetGalleryName
-                ? `"${targetGalleryName}" is saved as a private draft. Free a slot or upgrade to publish it.`
-                : 'Your draft is preserved. Free an active slot or add capacity to publish.'}
+              {isPublicBetaMode
+                ? PUBLIC_BETA_LIMIT_MESSAGE
+                : targetGalleryName
+                  ? `"${targetGalleryName}" is saved as a private draft. Free a slot or upgrade to publish it.`
+                  : 'Your draft is preserved. Free an active slot or add capacity to publish.'}
             </p>
           </div>
           <button
@@ -233,9 +244,15 @@ export function UpgradeLimitModal({
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Archive className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" aria-hidden="true" />
-                <h3 className="text-[15px] font-semibold">1. Archive a completed gallery</h3>
+                <h3 className="text-[15px] font-semibold">
+                  {isPublicBetaMode
+                    ? 'Archive a completed gallery to free a slot'
+                    : '1. Archive a completed gallery'}
+                </h3>
               </div>
-              <span className="text-[12px] font-medium text-[#626270] dark:text-[#A1A1B2]">₱0 · Instant</span>
+              <span className="text-[12px] font-medium text-[#626270] dark:text-[#A1A1B2]">
+                {isPublicBetaMode ? 'Instant' : '₱0 · Instant'}
+              </span>
             </div>
             <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
               Archived galleries do not count against your active limit and keep all settings and selections intact.
@@ -268,94 +285,130 @@ export function UpgradeLimitModal({
             )}
           </section>
 
-          {/* Option 2: Event Pass */}
-          <section className="p-4 sm:p-5 rounded-[14px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Ticket className="w-4 h-4 text-[#7020F8] dark:text-[#A78BFA]" aria-hidden="true" />
-                <h3 className="text-[15px] font-semibold">
-                  2. Buy a {formatPhp(eventPassOffer.amountPhp)} Event Pass for this gallery
-                </h3>
+          {isPublicBetaMode ? (
+            <section className="p-4 sm:p-5 rounded-[14px] bg-[#F4EFFF]/60 dark:bg-[#221A3B] border border-[#7020F8]/20 dark:border-[#7020F8]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="text-[15px] font-semibold">Need more active galleries for testing?</h3>
+                <p className="text-[13.5px] text-[#4C4C5C] dark:text-[#D4D4E0] leading-relaxed">
+                  {targetGalleryName
+                    ? `"${targetGalleryName}" is safely saved as a draft. Let us know if you need additional access during Public Beta.`
+                    : 'Your draft is safely saved. Let us know if you need additional access during Public Beta.'}
+                </p>
               </div>
-              <span className="text-[12px] font-medium text-[#7020F8] dark:text-[#A78BFA]">One-time · 60 days</span>
-            </div>
-            <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
-              Adds 1 dedicated active slot for <strong className="text-[#111114] dark:text-white">{targetGalleryName || 'this gallery'}</strong> with Freelancer studio branding until <strong className="text-[#111114] dark:text-white">{eventPassEndDate}</strong>. Manual renewal — no recurring charge.
-            </p>
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <span className="text-[12px] text-[#626270] dark:text-[#A1A1B2]">
-                PayMongo Checkout · GCash, Maya, Cards &amp; QRPh
-              </span>
-              <button
-                type="button"
-                disabled={startingCheckout !== null || !targetGalleryId}
-                onClick={() => void handleStartEventPass()}
-                className="inline-flex items-center gap-2 h-10 px-4 text-[13.5px] font-semibold rounded-[10px] border border-[#111114] dark:border-[#E5E5EC] bg-[#111114] dark:bg-white text-white dark:text-[#111114] hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer whitespace-nowrap"
-              >
-                {startingCheckout === 'event-pass' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{eventPassOffer.ctaLabel}</span>
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </section>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openFeedbackModal('other');
+                  }}
+                  className="inline-flex items-center gap-2 h-10 px-4 text-[13.5px] font-semibold rounded-[10px] bg-[#7020F8] text-white hover:bg-[#5814D4] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <MessageSquarePlus className="w-4 h-4" aria-hidden="true" />
+                  <span>Contact via feedback</span>
+                </button>
+                {publicSiteInfo.supportEmail && (
+                  <a
+                    href={`mailto:${publicSiteInfo.supportEmail}?subject=${encodeURIComponent('Piclaya Public Beta access request')}`}
+                    className="inline-flex items-center h-10 px-3.5 text-[13px] font-medium rounded-[10px] border border-[#E5E5EC] dark:border-[#343642] bg-white dark:bg-[#17181E] hover:border-[#7020F8] transition-colors whitespace-nowrap"
+                  >
+                    Email support
+                  </a>
+                )}
+              </div>
+            </section>
+          ) : (
+            <>
+              {/* Option 2: Event Pass */}
+              <section className="p-4 sm:p-5 rounded-[14px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Ticket className="w-4 h-4 text-[#7020F8] dark:text-[#A78BFA]" aria-hidden="true" />
+                    <h3 className="text-[15px] font-semibold">
+                      2. Buy a {formatPhp(eventPassOffer.amountPhp)} Event Pass for this gallery
+                    </h3>
+                  </div>
+                  <span className="text-[12px] font-medium text-[#7020F8] dark:text-[#A78BFA]">One-time · 60 days</span>
+                </div>
+                <p className="text-[13.5px] text-[#626270] dark:text-[#A1A1B2] leading-relaxed">
+                  Adds 1 dedicated active slot for <strong className="text-[#111114] dark:text-white">{targetGalleryName || 'this gallery'}</strong> with Freelancer studio branding until <strong className="text-[#111114] dark:text-white">{eventPassEndDate}</strong>. Manual renewal — no recurring charge.
+                </p>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <span className="text-[12px] text-[#626270] dark:text-[#A1A1B2]">
+                    PayMongo Checkout · GCash, Maya, Cards &amp; QRPh
+                  </span>
+                  <button
+                    type="button"
+                    disabled={startingCheckout !== null || !targetGalleryId}
+                    onClick={() => void handleStartEventPass()}
+                    className="inline-flex items-center gap-2 h-10 px-4 text-[13.5px] font-semibold rounded-[10px] border border-[#111114] dark:border-[#E5E5EC] bg-[#111114] dark:bg-white text-white dark:text-[#111114] hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer whitespace-nowrap"
+                  >
+                    {startingCheckout === 'event-pass' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{eventPassOffer.ctaLabel}</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </section>
 
-          {/* Option 3: Upgrade to Freelancer */}
-          <section className="p-4 sm:p-5 rounded-[14px] bg-[#F4EFFF]/60 dark:bg-[#221A3B] border border-[#7020F8]/25 dark:border-[#7020F8]/40 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#7020F8] dark:text-[#C4B5FD]" aria-hidden="true" />
-                <h3 className="text-[15px] font-semibold">
-                  3. Upgrade to Freelancer (20 active galleries)
-                </h3>
-              </div>
-              <div className="inline-flex p-0.5 rounded-[10px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] text-[12px]">
-                <button
-                  type="button"
-                  onClick={() => setFreelancerPeriod('monthly')}
-                  className={`px-3 py-1 rounded-[8px] font-medium cursor-pointer transition-colors ${
-                    freelancerPeriod === 'monthly'
-                      ? 'bg-[#7020F8] text-white'
-                      : 'text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
-                  }`}
-                >
-                  ₱299 / month
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFreelancerPeriod('annual')}
-                  className={`px-3 py-1 rounded-[8px] font-medium cursor-pointer transition-colors ${
-                    freelancerPeriod === 'annual'
-                      ? 'bg-[#7020F8] text-white'
-                      : 'text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
-                  }`}
-                >
-                  ₱2,990 / year
-                </button>
-              </div>
-            </div>
-            <p className="text-[13.5px] text-[#4C4C5C] dark:text-[#D4D4E0] leading-relaxed">
-              Publish up to 20 active galleries with custom studio branding and no Piclaya attribution. Active through <strong className="text-[#111114] dark:text-white">{freelancerEndDate}</strong> — manual renewal, no auto-charge.
-            </p>
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <Link
-                to="/billing"
-                onClick={onClose}
-                className="text-[13px] font-medium text-[#7020F8] dark:text-[#C4B5FD] hover:underline"
-              >
-                Compare all plans in Billing
-              </Link>
-              <button
-                type="button"
-                disabled={startingCheckout !== null}
-                onClick={() => void handleStartFreelancer()}
-                className="inline-flex items-center gap-2 h-10 px-4 text-[13.5px] font-semibold rounded-[10px] bg-[#7020F8] text-white hover:bg-[#5814D4] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {startingCheckout === 'freelancer' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{freelancerOffer.ctaLabel}</span>
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </section>
+              {/* Option 3: Upgrade to Freelancer */}
+              <section className="p-4 sm:p-5 rounded-[14px] bg-[#F4EFFF]/60 dark:bg-[#221A3B] border border-[#7020F8]/25 dark:border-[#7020F8]/40 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#7020F8] dark:text-[#C4B5FD]" aria-hidden="true" />
+                    <h3 className="text-[15px] font-semibold">
+                      3. Upgrade to Freelancer (20 active galleries)
+                    </h3>
+                  </div>
+                  <div className="inline-flex p-0.5 rounded-[10px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] text-[12px]">
+                    <button
+                      type="button"
+                      onClick={() => setFreelancerPeriod('monthly')}
+                      className={`px-3 py-1 rounded-[8px] font-medium cursor-pointer transition-colors ${
+                        freelancerPeriod === 'monthly'
+                          ? 'bg-[#7020F8] text-white'
+                          : 'text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
+                      }`}
+                    >
+                      ₱299 / month
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFreelancerPeriod('annual')}
+                      className={`px-3 py-1 rounded-[8px] font-medium cursor-pointer transition-colors ${
+                        freelancerPeriod === 'annual'
+                          ? 'bg-[#7020F8] text-white'
+                          : 'text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
+                      }`}
+                    >
+                      ₱2,990 / year
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[13.5px] text-[#4C4C5C] dark:text-[#D4D4E0] leading-relaxed">
+                  Publish up to 20 active galleries with custom studio branding and no Piclaya attribution. Active through <strong className="text-[#111114] dark:text-white">{freelancerEndDate}</strong> — manual renewal, no auto-charge.
+                </p>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <Link
+                    to="/billing"
+                    onClick={onClose}
+                    className="text-[13px] font-medium text-[#7020F8] dark:text-[#C4B5FD] hover:underline"
+                  >
+                    Compare all plans in Billing
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={startingCheckout !== null}
+                    onClick={() => void handleStartFreelancer()}
+                    className="inline-flex items-center gap-2 h-10 px-4 text-[13.5px] font-semibold rounded-[10px] bg-[#7020F8] text-white hover:bg-[#5814D4] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {startingCheckout === 'freelancer' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{freelancerOffer.ctaLabel}</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </section>
+            </>
+          )}
         </div>
       </div>
     </div>

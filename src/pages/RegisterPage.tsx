@@ -26,6 +26,7 @@ import {
   validateRegistrationForm,
   type RegistrationFieldErrors,
 } from '../utils/authValidation';
+import { resolveShowPublicPricing } from '../config/publicSiteFlags';
 
 type TouchedFields = {
   fullName: boolean;
@@ -191,9 +192,10 @@ export function RegisterPage() {
   const loginHref = safeNext ? `/login?next=${encodeURIComponent(safeNext)}` : '/login';
   const isBusy = submitting || googleSubmitting;
   const registrationClosed = !publicSiteInfo.registrationOpen;
+  const showPublicPricing = resolveShowPublicPricing(publicSiteInfo.earlyAccessEnabled);
 
   return (
-    <AuthLayout title="Create your account" description={formatPublicSignupSubtitle()}>
+    <AuthLayout title="Create your account" description={formatPublicSignupSubtitle(showPublicPricing)}>
       {registrationClosed && (
         <AuthAlert tone="error" className="mb-5">
           New account registration is currently paused by the platform administrator.

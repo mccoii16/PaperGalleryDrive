@@ -256,7 +256,7 @@ export function SuperAdminSettingsSection({
                   Registration &amp; access
                 </h2>
                 <p className="text-[14px] text-[#60606F] dark:text-[#A1A1B2]">
-                  Control self-service account creation and Early Access program messaging.
+                  Control self-service account creation and the platform-wide Public Beta Mode switch.
                 </p>
               </div>
 
@@ -278,34 +278,54 @@ export function SuperAdminSettingsSection({
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-4 px-4 py-4 cursor-pointer">
-                  <div>
-                    <span className="block text-[14.5px] font-semibold text-[#111114] dark:text-[#F4F4F8]">
-                      Early Access program mode
-                    </span>
-                    <span className="block text-[13px] text-[#60606F] dark:text-[#A1A1B2]">
-                      Display Early Access status and messaging across eligible workspaces.
+                <label className="flex items-start justify-between gap-4 px-4 py-4 cursor-pointer">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[14.5px] font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                        Public Beta Mode
+                      </span>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                          form.earlyAccessEnabled
+                            ? 'bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF]'
+                            : 'bg-[#EFEFF5] dark:bg-[#22232D] text-[#60606F] dark:text-[#A1A1B2]'
+                        }`}
+                      >
+                        {form.earlyAccessEnabled ? 'Enabled' : 'Disabled'}
+                      </span>
+                    </div>
+                    <span className="block text-[13px] text-[#60606F] dark:text-[#A1A1B2] leading-relaxed">
+                      Single source of truth for the beta experience: hides customer-facing pricing and
+                      billing navigation, pauses new PayMongo checkouts, and displays Public Beta
+                      messaging across the homepage and dashboards. Turning this off restores pricing
+                      and checkout eligibility without charging users or modifying existing galleries or
+                      feedback.
                     </span>
                   </div>
                   <input
                     type="checkbox"
+                    data-testid="public-beta-mode-toggle"
                     checked={form.earlyAccessEnabled}
                     onChange={(e) => setForm({ ...form, earlyAccessEnabled: e.target.checked })}
-                    className="w-4 h-4 accent-[#7020F8] cursor-pointer shrink-0"
+                    className="mt-1 w-4 h-4 accent-[#7020F8] cursor-pointer shrink-0"
                   />
                 </label>
               </div>
 
               <label className="block space-y-1.5">
                 <span className="text-[14px] font-semibold text-[#111114] dark:text-[#F4F4F8]">
-                  Early Access banner text
+                  Public Beta announcement banner text
                 </span>
                 <input
                   type="text"
+                  maxLength={220}
                   value={form.earlyAccessBannerText}
                   onChange={(e) => setForm({ ...form, earlyAccessBannerText: e.target.value })}
                   className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[#111114] dark:text-[#F4F4F8]"
                 />
+                <span className="block text-[12px] text-[#60606F] dark:text-[#A1A1B2]">
+                  Displayed on the public homepage while Public Beta Mode is enabled.
+                </span>
               </label>
             </div>
           )}
@@ -424,6 +444,20 @@ export function SuperAdminSettingsSection({
                 <div className="py-3.5 flex items-center justify-between gap-4">
                   <dt className="text-[#60606F] dark:text-[#A1A1B2]">Checkout currency</dt>
                   <dd className="font-semibold text-[#111114] dark:text-[#F4F4F8]">PHP (₱)</dd>
+                </div>
+                <div className="py-3.5 flex items-center justify-between gap-4">
+                  <dt className="text-[#60606F] dark:text-[#A1A1B2]">Customer checkout</dt>
+                  <dd>
+                    <span
+                      className={`inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-semibold ${
+                        savedSettings.earlyAccessEnabled
+                          ? 'bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF]'
+                          : 'bg-[#ECFDF3] dark:bg-[#0F2E1E] text-[#16A34A] dark:text-[#4ADE80]'
+                      }`}
+                    >
+                      {savedSettings.earlyAccessEnabled ? 'Paused (Public Beta)' : 'Enabled'}
+                    </span>
+                  </dd>
                 </div>
                 <div className="py-3.5 flex items-center justify-between gap-4">
                   <dt className="text-[#60606F] dark:text-[#A1A1B2]">Renewal model</dt>

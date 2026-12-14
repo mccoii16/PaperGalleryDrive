@@ -6,11 +6,13 @@ import { getPublicPricingNavLabel, SHOW_PUBLIC_PRICING } from '../../config/publ
 interface FooterProps {
   supportEmail?: string;
   demoGalleryPath?: string;
+  showPublicPricing?: boolean;
 }
 
 export function Footer({
   supportEmail,
   demoGalleryPath = '/g/cebu-garden-wedding',
+  showPublicPricing = SHOW_PUBLIC_PRICING,
 }: FooterProps) {
   const currentYear = new Date().getFullYear();
 
@@ -52,7 +54,7 @@ export function Footer({
               </li>
               <li>
                 <a href="#pricing" className="hover:text-[#111114] transition-colors">
-                  {getPublicPricingNavLabel(SHOW_PUBLIC_PRICING)}
+                  {getPublicPricingNavLabel(showPublicPricing)}
                 </a>
               </li>
             </ul>

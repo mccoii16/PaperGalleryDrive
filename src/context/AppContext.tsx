@@ -8,6 +8,7 @@ import type {
   DriveFolderAuthorization,
   DriveProviderStatus,
   FavoriteSubmission,
+  FeedbackCategory,
   GalleryCollection,
   GalleryMediaItem,
   GalleryRecord,
@@ -29,6 +30,10 @@ import {
   signOutAdmin,
 } from '../lib/firebase';
 import { addDaysIso } from '../utils/galleryUtils';
+import {
+  DEFAULT_PUBLIC_BETA_BANNER_TEXT,
+  resolvePublicBetaMode,
+} from '../config/publicSiteFlags';
 
 export interface ToastMessage {
   id: string;
@@ -126,7 +131,18 @@ interface AppContextValue {
   billing: WorkspaceBillingSummary | null;
   platformSettings: PlatformSettings | null;
   isSuperAdmin: boolean;
+  isPublicBetaMode: boolean;
   publicSiteInfo: PublicSiteInfo;
+  feedbackModalOpen: boolean;
+  feedbackModalCategory: FeedbackCategory;
+  openFeedbackModal: (defaultCategory?: FeedbackCategory) => void;
+  closeFeedbackModal: () => void;
+  submitFeedback: (payload: {
+    category: FeedbackCategory;
+    subject: string;
+    description: string;
+    pagePath: string;
+  }) => Promise<{ ok: true; message: string }>;
   galleries: GalleryRecord[];
   collections: GalleryCollection[];
   media: GalleryMediaItem[];
@@ -188,7 +204,7 @@ const DEFAULT_PUBLIC_SITE: PublicSiteInfo = {
   appName: 'Piclaya',
   brandingTagline: 'Turn Google Drive folders into professional photo galleries.',
   earlyAccessEnabled: true,
-  earlyAccessBannerText: 'All available features are free during early access. No payment is required today.',
+  earlyAccessBannerText: DEFAULT_PUBLIC_BETA_BANNER_TEXT,
   registrationOpen: true,
   supportEmail: 'hello@piclaya.app',
   businessName: 'Piclaya',
@@ -280,6 +296,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [driveStatus, setDriveStatus] = useState<DriveProviderStatus>(DEFAULT_DRIVE_STATUS);
   const [persistence, setPersistence] = useState<PersistenceStatus>(DEFAULT_PERSISTENCE);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [feedbackModalCategory, setFeedbackModalCategory] = useState<FeedbackCategory>('feedback');
   const [uiTheme, setUiTheme] = useState<'light' | 'dark'>(() => {
     try {
       return localStorage.getItem('pg_ui_theme') === 'dark' ? 'dark' : 'light';
@@ -289,6 +307,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   });
 
   const isSuperAdmin = Boolean(userProfile?.role === 'super_admin' && userProfile?.status === 'active');
+  const isPublicBetaMode = resolvePublicBetaMode(
+    platformSettings ? platformSettings.earlyAccessEnabled : publicSiteInfo.earlyAccessEnabled,
+  );
+
+  const openFeedbackModal = useCallback((defaultCategory: FeedbackCategory = 'feedback') => {
+    setFeedbackModalCategory(defaultCategory);
+    setFeedbackModalOpen(true);
+  }, []);
+
+  const closeFeedbackModal = useCallback(() => {
+    setFeedbackModalOpen(false);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', uiTheme === 'dark');
@@ -791,6 +821,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [getAuthHeaders, pushToast, refreshBootstrap],
   );
 
+  const submitFeedback = useCallback(
+    async (payload: {
+      category: FeedbackCategory;
+      subject: string;
+      description: string;
+      pagePath: string;
+    }): Promise<{ ok: true; message: string }> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw toWorkspaceApiError(res.status, data, 'Unable to submit feedback right now.');
+      }
+      const message =
+        typeof data.message === 'string' && data.message
+          ? data.message
+          : 'Thank you for helping us improve Piclaya!';
+      pushToast(message, 'success');
+      return { ok: true, message };
+    },
+    [getAuthHeaders, pushToast],
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -804,7 +861,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         billing,
         platformSettings,
         isSuperAdmin,
+        isPublicBetaMode,
         publicSiteInfo,
+        feedbackModalOpen,
+        feedbackModalCategory,
+        openFeedbackModal,
+        closeFeedbackModal,
+        submitFeedback,
         galleries,
         collections,
         media,

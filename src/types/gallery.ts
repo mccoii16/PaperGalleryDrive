@@ -535,6 +535,27 @@ export interface SuperAdminOverview {
   verifiedDriveFolders: number;
   earlyAccessEnabled: boolean;
   registrationOpen: boolean;
+  totalFeedbackCount?: number;
+  openFeedbackCount?: number;
+}
+
+export type FeedbackCategory = 'bug' | 'feature' | 'feedback' | 'other';
+
+export type FeedbackStatus = 'new' | 'under_review' | 'in_progress' | 'resolved' | 'closed';
+
+export interface FeedbackSubmission {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  category: FeedbackCategory;
+  subject: string;
+  description: string;
+  pagePath: string;
+  status: FeedbackStatus;
+  createdAt: string;
+  updatedAt: string;
+  updatedByUid?: string | null;
 }
 
 export interface SuperAdminUserSummary {

@@ -11,6 +11,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  MessageSquarePlus,
   Moon,
   Settings,
   Shield,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { BrandLoadingIndicator, PiclayaLogo } from './PiclayaLogo';
+import { FeedbackModal } from './FeedbackModal';
 import { getUserInitials } from '../utils/masonryLayout';
 
 const NAV_ITEMS = [
@@ -49,12 +51,17 @@ export function AdminLayout() {
     authReady,
     currentUser,
     isSuperAdmin,
+    isPublicBetaMode,
+    publicSiteInfo,
     userProfile,
     billing,
     signOutAccount,
     toasts,
     dismissToast,
-    publicSiteInfo,
+    feedbackModalOpen,
+    feedbackModalCategory,
+    openFeedbackModal,
+    closeFeedbackModal,
     uiTheme,
     toggleUiTheme,
   } = useApp();
@@ -200,21 +207,25 @@ export function AdminLayout() {
   const userInitials = getUserInitials(displayName, displayEmail);
   const roleLabel = isSuperAdmin ? 'Super Admin' : 'Photographer';
 
-  const planIndicatorText = billing
-    ? billing.isGrandfatheredEarlyAccess || publicSiteInfo.earlyAccessEnabled
-      ? 'Early access'
-      : billing.activeGalleriesLimit === null
-        ? billing.effectivePlanName
-        : `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount}/${billing.activeGalleriesLimit}`
-    : publicSiteInfo.earlyAccessEnabled
-      ? 'Early access'
+  const showBillingLinks = !isPublicBetaMode || isSuperAdmin;
+
+  const planIndicatorText = isPublicBetaMode
+    ? 'Public Beta'
+    : billing
+      ? billing.isGrandfatheredEarlyAccess
+        ? 'Early access'
+        : billing.activeGalleriesLimit === null
+          ? billing.effectivePlanName
+          : `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount}/${billing.activeGalleriesLimit}`
       : 'Free';
 
-  const planIndicatorTitle = billing
-    ? billing.activeGalleriesLimit === null
-      ? `${billing.effectivePlanName} · ${billing.activeGalleriesCount} active galleries`
-      : `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit} active galleries`
-    : 'View billing & plan';
+  const planIndicatorTitle = isPublicBetaMode
+    ? 'You are using Piclaya Public Beta — free access while we improve the platform'
+    : billing
+      ? billing.activeGalleriesLimit === null
+        ? `${billing.effectivePlanName} · ${billing.activeGalleriesCount} active galleries`
+        : `${billing.effectivePlanName} · ${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit} active galleries`
+      : 'View billing & plan';
 
   const handleSignOut = async () => {
     setAccountMenuOpen(false);
@@ -278,16 +289,37 @@ export function AdminLayout() {
             />
           </nav>
 
-          {/* Right: Plan status, divider, website shortcut, account menu */}
-          <div className="flex items-center gap-2 sm:gap-3.5 shrink-0">
-            <Link
-              to="/billing"
-              title={planIndicatorTitle}
-              data-testid="header-plan-usage"
-              className="hidden sm:inline-flex items-center text-[13.5px] font-medium text-[#111114]/80 dark:text-[#D4D4E0] hover:text-[#7020F8] dark:hover:text-[#A78BFA] transition-colors whitespace-nowrap"
+          {/* Right: Beta/Plan status, feedback action, website shortcut, account menu */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {isPublicBetaMode ? (
+              <span
+                title={planIndicatorTitle}
+                data-testid="header-beta-badge"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF] text-[12px] font-semibold tracking-[0.01em] whitespace-nowrap"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-[#7020F8] dark:bg-[#C4B5FD]" aria-hidden="true" />
+                <span>Public Beta</span>
+              </span>
+            ) : (
+              <Link
+                to="/billing"
+                title={planIndicatorTitle}
+                data-testid="header-plan-usage"
+                className="hidden sm:inline-flex items-center text-[13.5px] font-medium text-[#111114]/80 dark:text-[#D4D4E0] hover:text-[#7020F8] dark:hover:text-[#A78BFA] transition-colors whitespace-nowrap"
+              >
+                {planIndicatorText}
+              </Link>
+            )}
+
+            <button
+              type="button"
+              onClick={() => openFeedbackModal('feedback')}
+              data-testid="header-give-feedback-btn"
+              className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] text-[13px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:border-[#7020F8]/50 hover:text-[#7020F8] dark:hover:text-[#C4B5FD] transition-colors cursor-pointer whitespace-nowrap"
             >
-              {planIndicatorText}
-            </Link>
+              <MessageSquarePlus className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden="true" />
+              <span>Give Feedback</span>
+            </button>
 
             <span
               aria-hidden="true"
@@ -357,15 +389,29 @@ export function AdminLayout() {
                       <User className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} aria-hidden="true" />
                       <span>Account settings</span>
                     </Link>
-                    <Link
+                    {showBillingLinks && (
+                      <Link
+                        role="menuitem"
+                        to="/billing"
+                        onClick={() => setAccountMenuOpen(false)}
+                        className="flex items-center gap-2.5 px-4 py-2.5 text-[13.5px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors"
+                      >
+                        <CreditCard className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} aria-hidden="true" />
+                        <span>Billing &amp; plan</span>
+                      </Link>
+                    )}
+                    <button
                       role="menuitem"
-                      to="/billing"
-                      onClick={() => setAccountMenuOpen(false)}
-                      className="flex items-center gap-2.5 px-4 py-2.5 text-[13.5px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors"
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        openFeedbackModal('feedback');
+                      }}
+                      className="w-full flex items-center gap-2.5 px-4 py-2.5 text-[13.5px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors cursor-pointer"
                     >
-                      <CreditCard className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} aria-hidden="true" />
-                      <span>Billing &amp; plan</span>
-                    </Link>
+                      <MessageSquarePlus className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} aria-hidden="true" />
+                      <span>Give Feedback</span>
+                    </button>
                     <button
                       role="menuitem"
                       type="button"
@@ -487,14 +533,33 @@ export function AdminLayout() {
                   {displayEmail}
                 </p>
               </div>
-              <Link
-                to="/billing"
-                onClick={() => setMobileDrawerOpen(false)}
-                className="flex items-center gap-2.5 min-h-[44px] px-3 rounded-[10px] text-[14px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D]"
+              {showBillingLinks ? (
+                <Link
+                  to="/billing"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="flex items-center gap-2.5 min-h-[44px] px-3 rounded-[10px] text-[14px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D]"
+                >
+                  <CreditCard className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} />
+                  <span>{planIndicatorText}</span>
+                </Link>
+              ) : (
+                <div className="px-3 py-1.5">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF] text-[12px] font-semibold">
+                    Public Beta
+                  </span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  openFeedbackModal('feedback');
+                }}
+                className="w-full flex items-center gap-2.5 min-h-[44px] px-3 rounded-[10px] text-[14px] font-medium text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
               >
-                <CreditCard className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} />
-                <span>{planIndicatorText}</span>
-              </Link>
+                <MessageSquarePlus className="w-4 h-4 text-[#626270] dark:text-[#A1A1B2]" strokeWidth={1.75} />
+                <span>Give Feedback</span>
+              </button>
               <button
                 type="button"
                 onClick={toggleUiTheme}
@@ -571,6 +636,11 @@ export function AdminLayout() {
           ))}
         </div>
       )}
+      <FeedbackModal
+        open={feedbackModalOpen}
+        onClose={closeFeedbackModal}
+        defaultCategory={feedbackModalCategory}
+      />
     </div>
   );
 }

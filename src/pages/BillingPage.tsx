@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
@@ -34,6 +34,8 @@ export function BillingPage() {
   const {
     billing,
     galleries,
+    isPublicBetaMode,
+    isSuperAdmin,
     refreshBilling,
     startBillingCheckout,
     reconcileBillingOrder,
@@ -66,10 +68,22 @@ export function BillingPage() {
   const handledReturnKeyRef = useRef<string | null>(null);
   const plansSectionRef = useRef<HTMLElement | null>(null);
 
+  const betaRedirectNotifiedRef = useRef(false);
+
   useEffect(() => {
+    if (isPublicBetaMode && !isSuperAdmin) {
+      if (!betaRedirectNotifiedRef.current) {
+        betaRedirectNotifiedRef.current = true;
+        pushToast(
+          'Piclaya is free during Public Beta — paid plans and checkout are currently paused.',
+          'info',
+        );
+      }
+      return;
+    }
     document.title = 'Billing & Plans · Piclaya';
     void refreshBilling();
-  }, [refreshBilling]);
+  }, [isPublicBetaMode, isSuperAdmin, pushToast, refreshBilling]);
 
   // Select a sensible default gallery for Event Pass if none selected
   const eligibleEventPassGalleries = useMemo(() => {
@@ -319,9 +333,30 @@ export function BillingPage() {
     plansSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  if (isPublicBetaMode && !isSuperAdmin) {
+    return <Navigate to="/dashboard" replace />;
+  }
+
   return (
     <div className="w-full px-4 sm:px-[4.5vw] pt-8 sm:pt-10 pb-12">
       <div className="max-w-[1200px] mx-auto space-y-9 pc-panel-enter">
+        {isPublicBetaMode && isSuperAdmin && (
+          <div className="p-4 rounded-[14px] border border-[#7020F8]/25 bg-[#F4EFFF]/80 dark:bg-[#221A3B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-[13.5px] text-[#2F2B3D] dark:text-[#E7E3F8]">
+              <strong className="font-semibold text-[#7020F8] dark:text-[#D8C4FF]">
+                Public Beta Mode is active:
+              </strong>{' '}
+              Customer-facing billing navigation and PayMongo checkout are temporarily paused for
+              beta participants. You are viewing this page as a Super Admin.
+            </p>
+            <Link
+              to="/super-admin"
+              className="text-[13px] font-semibold text-[#7020F8] dark:text-[#C4B5FD] hover:underline whitespace-nowrap shrink-0"
+            >
+              Manage in Super Admin →
+            </Link>
+          </div>
+        )}
         {/* Page Header */}
         <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1.5">

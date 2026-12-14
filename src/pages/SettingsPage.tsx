@@ -64,6 +64,8 @@ export function SettingsPage() {
     userProfile,
     plan,
     billing,
+    isSuperAdmin,
+    isPublicBetaMode,
     uiTheme,
     toggleUiTheme,
     getAuthHeaders,
@@ -71,6 +73,14 @@ export function SettingsPage() {
     signOutAccount,
     pushToast,
   } = useApp();
+
+  const visibleSections = useMemo(
+    () =>
+      isPublicBetaMode && !isSuperAdmin
+        ? SECTIONS.filter((sec) => sec.id !== 'billing')
+        : SECTIONS,
+    [isPublicBetaMode, isSuperAdmin],
+  );
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(() =>
     parseSectionParam(searchParams.get('section')),
@@ -98,8 +108,13 @@ export function SettingsPage() {
 
   useEffect(() => {
     const paramSection = parseSectionParam(searchParams.get('section'));
+    if (isPublicBetaMode && !isSuperAdmin && paramSection === 'billing') {
+      setActiveSection('studio');
+      setSearchParams({}, { replace: true });
+      return;
+    }
     setActiveSection(paramSection);
-  }, [searchParams]);
+  }, [searchParams, isPublicBetaMode, isSuperAdmin, setSearchParams]);
 
   useEffect(() => {
     setForm(settings);
@@ -267,7 +282,7 @@ export function SettingsPage() {
         aria-label="Settings sections"
         className="lg:hidden flex items-center gap-1.5 overflow-x-auto pc-no-scrollbar pb-1 border-b border-[#E5E5EC] dark:border-[#262730]"
       >
-        {SECTIONS.map((sec) => {
+        {visibleSections.map((sec) => {
           const active = activeSection === sec.id;
           return (
             <button
@@ -291,7 +306,7 @@ export function SettingsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-8 lg:gap-12 items-start">
         {/* Desktop Vertical Section Nav */}
         <nav aria-label="Settings sections" className="hidden lg:flex flex-col gap-1 sticky top-[98px]">
-          {SECTIONS.map((sec) => {
+          {visibleSections.map((sec) => {
             const active = activeSection === sec.id;
             return (
               <button
@@ -467,8 +482,10 @@ export function SettingsPage() {
                           </span>
                           <span className="block text-[12.5px] text-[#626270] dark:text-[#A1A1B2]">
                             {billing?.canRemoveAttribution
-                              ? 'Included with your current plan.'
-                              : 'Available on Freelancer, Studio, and Event Pass galleries.'}
+                              ? 'Included with your current access.'
+                              : isPublicBetaMode
+                                ? 'Standard Piclaya attribution is displayed on galleries during Public Beta.'
+                                : 'Available on Freelancer, Studio, and Event Pass galleries.'}
                           </span>
                         </div>
                         <input

@@ -24,7 +24,7 @@ export function formatPublicSignupSubtitle(
   }
   const limit = getFreePlanGalleryAllowance();
   const noun = limit === 1 ? 'active gallery' : 'active galleries';
-  return `Free during early access with up to ${limit} ${noun}. No payment or credit card required.`;
+  return `Free during Public Beta with up to ${limit} ${noun}. No payment or credit card required.`;
 }
 
 export function validateName(value: string): string | null {

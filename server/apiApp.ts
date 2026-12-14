@@ -36,9 +36,17 @@ import {
 } from './paymongo.js';
 import { ROLLOUT_POLICY, SERVER_PLAN_CATALOG } from '../shared/planCatalog.js';
 import { extractDriveFolderId, isGalleryExpired } from '../src/utils/galleryUtils.js';
+import {
+  isFeedbackCategory,
+  isFeedbackStatus,
+  sanitizeFeedbackPagePath,
+  validateFeedbackInput,
+} from '../src/utils/feedbackUtils.js';
 import type {
   CheckoutBillingPeriod,
   DriveProviderStatus,
+  FeedbackCategory,
+  FeedbackStatus,
   GalleryMediaItem,
   PaidPackageId,
   UserProfile,
@@ -138,6 +146,26 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   // Deduplicates concurrent Drive auto-syncs per gallery and enforces cooldown across requests
   const lastAutoSyncAttemptByGallery = new Map<string, number>();
   const inFlightGallerySyncs = new Map<string, Promise<{ addedCount: number; removedCount: number; totalVisible: number; changed: boolean; syncedAt: string } | null>>();
+
+  // Per-user sliding-window rate limiter for authenticated feedback submissions (5 per 15 min)
+  const FEEDBACK_RATE_WINDOW_MS = 15 * 60 * 1000;
+  const FEEDBACK_RATE_MAX_SUBMISSIONS = 5;
+  const feedbackSubmissionsByUser = new Map<string, number[]>();
+
+  function checkAndRecordFeedbackRateLimit(uid: string): { allowed: boolean; retryAfterSeconds: number } {
+    const nowMs = options.now ? options.now().getTime() : Date.now();
+    const cutoff = nowMs - FEEDBACK_RATE_WINDOW_MS;
+    const recent = (feedbackSubmissionsByUser.get(uid) || []).filter((ts) => ts > cutoff);
+    if (recent.length >= FEEDBACK_RATE_MAX_SUBMISSIONS) {
+      const oldest = recent[0] || nowMs;
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + FEEDBACK_RATE_WINDOW_MS - nowMs) / 1000));
+      feedbackSubmissionsByUser.set(uid, recent);
+      return { allowed: false, retryAfterSeconds };
+    }
+    recent.push(nowMs);
+    feedbackSubmissionsByUser.set(uid, recent);
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
 
   async function maybeAutoSyncGallery(
     galleryId: string,
@@ -1367,6 +1395,14 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     const user = await requireActiveUser(req, res);
     if (!user) return;
 
+    if (store.isPublicBetaEnabled()) {
+      res.status(403).json({
+        code: 'PUBLIC_BETA_PAYMENTS_DISABLED',
+        error: 'Paid plans and checkout are paused while Piclaya is in Public Beta. Enjoy free access during the beta.',
+      });
+      return;
+    }
+
     const packageId = String(req.body?.packageId || '').trim() as PaidPackageId;
     const billingPeriod = String(req.body?.billingPeriod || '').trim() as CheckoutBillingPeriod;
     const galleryId = typeof req.body?.galleryId === 'string' ? req.body.galleryId.trim() : null;
@@ -1816,6 +1852,101 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
 
     await store.flushPersistence();
     res.json(result);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Authenticated User Feedback Submission & Super Admin Feedback Management
+  // ---------------------------------------------------------------------------
+
+  app.post('/api/feedback', async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+
+    const validation = validateFeedbackInput({
+      category: req.body?.category,
+      subject: req.body?.subject,
+      description: req.body?.description,
+    });
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
+    const rate = checkAndRecordFeedbackRateLimit(user.uid);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({
+        code: 'FEEDBACK_RATE_LIMITED',
+        error: 'You have sent several feedback notes recently. Please wait a few minutes and try again.',
+        retryAfterSeconds: rate.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const pagePath = sanitizeFeedbackPagePath(req.body?.pagePath);
+    const created = store.createFeedbackSubmission({
+      user,
+      category: validation.data.category,
+      subject: validation.data.subject,
+      description: validation.data.description,
+      pagePath,
+      nowIso: getNowIso(),
+    });
+    await store.flushPersistence();
+
+    res.status(201).json({
+      ok: true,
+      message: 'Thank you for helping us improve Piclaya!',
+      feedback: {
+        id: created.id,
+        category: created.category,
+        subject: created.subject,
+        status: created.status,
+        pagePath: created.pagePath,
+        createdAt: created.createdAt,
+      },
+    });
+  });
+
+  app.get('/api/super-admin/feedback', async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+
+    const rawCategory = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+
+    const category: FeedbackCategory | undefined =
+      rawCategory && rawCategory !== 'all' && isFeedbackCategory(rawCategory) ? rawCategory : undefined;
+    const status: FeedbackStatus | undefined =
+      rawStatus && rawStatus !== 'all' && isFeedbackStatus(rawStatus) ? rawStatus : undefined;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      feedback: store.listFeedbackForSuperAdmin({ category, status }),
+    });
+  });
+
+  app.patch('/api/super-admin/feedback/:feedbackId', async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+
+    const feedbackId = String(req.params.feedbackId || '').trim();
+    const rawStatus = req.body?.status;
+    if (!isFeedbackStatus(rawStatus)) {
+      res.status(400).json({
+        error: 'Provide a valid status ("new" | "under_review" | "in_progress" | "resolved" | "closed").',
+      });
+      return;
+    }
+
+    const result = store.updateFeedbackStatusBySuperAdmin(feedbackId, rawStatus, admin.uid, getNowIso());
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.json({ ok: true, feedback: result.feedback });
   });
 
   return app;

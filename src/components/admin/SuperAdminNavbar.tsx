@@ -9,6 +9,7 @@ import {
   Layers,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   RefreshCw,
   Settings,
@@ -21,13 +22,14 @@ import {
 import { PiclayaLogo } from '../PiclayaLogo';
 import { getUserInitials } from '../../utils/masonryLayout';
 
-export type SuperAdminSection = 'overview' | 'samples' | 'users' | 'plans' | 'settings';
+export type SuperAdminSection = 'overview' | 'samples' | 'feedback' | 'users' | 'plans' | 'settings';
 
 interface SuperAdminNavbarProps {
   activeSection: SuperAdminSection;
   onSelectSection: (section: SuperAdminSection) => void;
   counts: {
     samples: number;
+    feedback: number;
     users: number;
     plans: number;
   };
@@ -47,6 +49,7 @@ const NAV_TABS: Array<{
 }> = [
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'samples', label: 'Sample Galleries', icon: Images },
+  { id: 'feedback', label: 'Feedback', icon: MessageSquare },
   { id: 'users', label: 'Users', icon: Users },
   { id: 'plans', label: 'Plans', icon: Layers },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -78,6 +81,7 @@ export function SuperAdminNavbar({
 
   const getTabCount = (id: SuperAdminSection): number | null => {
     if (id === 'samples') return counts.samples;
+    if (id === 'feedback') return counts.feedback;
     if (id === 'users') return counts.users;
     if (id === 'plans') return counts.plans;
     return null;
@@ -114,7 +118,7 @@ export function SuperAdminNavbar({
       cancelled = true;
       window.removeEventListener('resize', handleResize);
     };
-  }, [activeSection, counts.samples, counts.users, counts.plans]);
+  }, [activeSection, counts.samples, counts.feedback, counts.users, counts.plans]);
 
   useEffect(() => {
     if (!accountMenuOpen && !mobileDrawerOpen) return;

@@ -14,7 +14,12 @@ import { PricingSection } from '../components/PricingSection';
 import { FAQSection } from '../components/home/FAQSection';
 import { FinalCTA } from '../components/home/FinalCTA';
 import { Footer } from '../components/home/Footer';
-import { getPublicTermsAccessCopy, SHOW_PUBLIC_PRICING } from '../config/publicSiteFlags';
+import {
+  getPublicBetaBannerText,
+  getPublicTermsAccessCopy,
+  resolvePublicBetaMode,
+  resolveShowPublicPricing,
+} from '../config/publicSiteFlags';
 
 export function HomePage({ legalModal }: { legalModal?: 'privacy' | 'terms' }) {
   const { currentUser, publicSiteInfo } = useApp();
@@ -36,6 +41,9 @@ export function HomePage({ legalModal }: { legalModal?: 'privacy' | 'terms' }) {
   const featuredSlug = publicSiteInfo.featuredSampleGallerySlug || 'cebu-garden-wedding';
   const demoGalleryPath = `/g/${encodeURIComponent(featuredSlug)}`;
   const sampleGalleries = publicSiteInfo.sampleGalleries || [];
+  const publicBetaEnabled = resolvePublicBetaMode(publicSiteInfo.earlyAccessEnabled);
+  const showPublicPricing = resolveShowPublicPricing(publicSiteInfo.earlyAccessEnabled);
+  const betaBannerText = getPublicBetaBannerText(publicSiteInfo.earlyAccessBannerText);
 
   return (
     <div id="top" className="min-h-screen bg-[#FAF9FF] text-[#111114] overflow-x-clip">
@@ -46,6 +54,8 @@ export function HomePage({ legalModal }: { legalModal?: 'privacy' | 'terms' }) {
           isSignedIn={isSignedIn}
           reducedMotion={reducedMotion}
           demoGalleryPath={demoGalleryPath}
+          publicBetaEnabled={publicBetaEnabled}
+          betaBannerText={betaBannerText}
         />
         <HowItWorks reducedMotion={reducedMotion} />
         <GalleryStyleShowcase
@@ -55,14 +65,19 @@ export function HomePage({ legalModal }: { legalModal?: 'privacy' | 'terms' }) {
         />
         <FeatureShowcase />
         <UseCases />
-        <PricingSection reducedMotion={reducedMotion} isSignedIn={isSignedIn} />
-        <FAQSection reducedMotion={reducedMotion} />
+        <PricingSection
+          reducedMotion={reducedMotion}
+          isSignedIn={isSignedIn}
+          showPublicPricing={showPublicPricing}
+        />
+        <FAQSection reducedMotion={reducedMotion} showPublicPricing={showPublicPricing} />
         <FinalCTA isSignedIn={isSignedIn} demoGalleryPath={demoGalleryPath} />
       </main>
 
       <Footer
         supportEmail={supportEmail}
         demoGalleryPath={demoGalleryPath}
+        showPublicPricing={showPublicPricing}
       />
 
       {/* Accessible Legal Modal */}
@@ -138,7 +153,7 @@ export function HomePage({ legalModal }: { legalModal?: 'privacy' | 'terms' }) {
                     archive, password-protect, or disconnect any gallery from your dashboard at any
                     time.
                   </p>
-                  <p>{getPublicTermsAccessCopy(SHOW_PUBLIC_PRICING)}</p>
+                  <p>{getPublicTermsAccessCopy(showPublicPricing)}</p>
                 </>
               )}
             </div>

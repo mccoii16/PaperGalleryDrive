@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Plus } from 'lucide-react';
+import { AlertTriangle, ArrowRight, MessageSquarePlus, Plus } from 'lucide-react';
 import { WorkspaceApiError, useApp } from '../context/AppContext';
 import { QrShareModal } from '../components/QrShareModal';
 import { UpgradeLimitModal } from '../components/UpgradeLimitModal';
@@ -8,6 +8,7 @@ import { GalleryDashboardCard } from '../components/dashboard/GalleryDashboardCa
 import { usePrefersReducedMotion } from '../hooks/useMotion';
 import type { GalleryMediaItem, GalleryRecord } from '../types/gallery';
 import { buildPublicGalleryUrl, daysUntilExpiration } from '../utils/galleryUtils';
+import { PUBLIC_BETA_DASHBOARD_MESSAGE } from '../config/publicSiteFlags';
 import {
   distributeMasonryColumns,
   getDashboardCardHeightWeight,
@@ -21,6 +22,8 @@ export function OverviewPage() {
     settings,
     driveStatus,
     billing,
+    isPublicBetaMode,
+    openFeedbackModal,
     publishGallery,
     updateGallery,
     duplicateGallery,
@@ -192,21 +195,55 @@ export function OverviewPage() {
         </Link>
       </div>
 
-      {/* Over-Limit Billing Notice (only shown when genuinely over limit after expiry) */}
+      {/* Subtle Public Beta Dashboard Notice */}
+      {isPublicBetaMode && (
+        <div
+          data-testid="overview-beta-notice"
+          className="px-4 py-3.5 sm:px-5 rounded-[14px] border border-[#7020F8]/18 dark:border-[#7020F8]/35 bg-[#F4EFFF]/65 dark:bg-[#221A3B]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex flex-wrap items-center gap-2.5 text-[13.5px] sm:text-[14px] text-[#2F2B3D] dark:text-[#E7E3F8]">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#7020F8] text-white text-[11px] font-semibold tracking-[0.01em] shrink-0">
+              Public Beta
+            </span>
+            <span>{PUBLIC_BETA_DASHBOARD_MESSAGE}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => openFeedbackModal('feedback')}
+            className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#7020F8] dark:text-[#C4B5FD] hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Give Feedback</span>
+          </button>
+        </div>
+      )}
+
+      {/* Over-Limit Notice (only shown when genuinely over limit after expiry) */}
       {billing?.isOverFreeLimitAfterExpiry && (
         <div className="p-4 rounded-[14px] border border-[#FDE68A] dark:border-[#78350F] bg-[#FFFBEB] dark:bg-[#2B1F0E] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-[14px] text-[#92400E] dark:text-[#FCD34D]">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Your workspace is over the Free active gallery limit ({billing.baseActiveGalleriesCount} of {billing.activeGalleriesLimit}). Existing links still work, and you can renew or archive a gallery to publish new ones.
+              {isPublicBetaMode
+                ? `You've reached your current Public Beta active gallery limit (${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit}). Existing links still work, and you can archive a gallery to publish new ones or contact us if you need additional access.`
+                : `Your workspace is over the Free active gallery limit (${billing.baseActiveGalleriesCount} of ${billing.activeGalleriesLimit}). Existing links still work, and you can renew or archive a gallery to publish new ones.`}
             </span>
           </div>
-          <Link
-            to="/billing"
-            className="text-[13.5px] font-semibold text-[#7020F8] dark:text-[#C4B5FD] hover:underline whitespace-nowrap shrink-0"
-          >
-            Renew plan →
-          </Link>
+          {isPublicBetaMode ? (
+            <Link
+              to="/galleries"
+              className="text-[13.5px] font-semibold text-[#7020F8] dark:text-[#C4B5FD] hover:underline whitespace-nowrap shrink-0"
+            >
+              Manage galleries →
+            </Link>
+          ) : (
+            <Link
+              to="/billing"
+              className="text-[13.5px] font-semibold text-[#7020F8] dark:text-[#C4B5FD] hover:underline whitespace-nowrap shrink-0"
+            >
+              Renew plan →
+            </Link>
+          )}
         </div>
       )}
 

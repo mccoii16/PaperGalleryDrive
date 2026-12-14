@@ -50,6 +50,7 @@ export function GalleryEditorPage() {
     media,
     settings,
     billing,
+    isPublicBetaMode,
     updateGallery,
     publishGallery,
     syncGalleryNow,
@@ -1034,60 +1035,62 @@ export function GalleryEditorPage() {
                     />
                   </label>
 
-                  {/* Freelancer Branding Tool: Remove Piclaya Attribution */}
-                  <div className="pt-4 mt-2 border-t border-[#191919]/10 dark:border-white/10 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-xs">Studio white-label branding</span>
-                      <span className="text-[10px] font-medium px-2 py-0.5 bg-[#195451]/12 text-[#195451] dark:text-[#9FD1CD]">
-                        {canRemoveAttributionForGallery ? 'Unlocked' : 'Freelancer · ₱299/mo'}
-                      </span>
-                    </div>
-
-                    <label className="flex items-start gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(draftConfig.hidePlatformAttribution)}
-                        onChange={(e) =>
-                          applyConfigPatch({ hidePlatformAttribution: e.target.checked })
-                        }
-                        className="mt-0.5 accent-[#195451]"
-                      />
-                      <span className="leading-relaxed">
-                        Remove &ldquo;Powered by Piclaya&rdquo; attribution on this live gallery
-                      </span>
-                    </label>
-
-                    {!canRemoveAttributionForGallery && (
-                      <div className="p-3 border border-[#195451]/25 bg-[#FAF6EE] dark:bg-[#1E1D1B] text-[#142D2B] dark:text-[#F5F3EF] space-y-2">
-                        <p className="text-[11px] leading-relaxed">
-                          Your draft setting is saved automatically. Upgrade to{' '}
-                          <strong>Freelancer (Pay ₱299 for one month)</strong> or add a{' '}
-                          <strong>₱149 Event Pass</strong> to remove Piclaya attribution on the
-                          live guest page—then return right here to publish.
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          <Link
-                            to={`/billing?package=freelancer&period=monthly&returnTo=${encodeURIComponent(
-                              `/editor/${gallery.id}?tab=branding`,
-                            )}`}
-                            className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium rounded-full bg-[#B84634] text-[#FFFAF6] hover:bg-[#9E3929]"
-                          >
-                            Pay ₱299 for one month
-                          </Link>
-                          <Link
-                            to={`/billing?package=event-pass&galleryId=${encodeURIComponent(
-                              gallery.id,
-                            )}&returnTo=${encodeURIComponent(
-                              `/editor/${gallery.id}?tab=branding`,
-                            )}`}
-                            className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium rounded-full border border-[#195451]/35 text-[#195451] dark:text-[#9FD1CD]"
-                          >
-                            ₱149 Event Pass
-                          </Link>
-                        </div>
+                  {/* Studio White-Label Branding: Remove Piclaya Attribution */}
+                  {(!isPublicBetaMode || canRemoveAttributionForGallery) && (
+                    <div className="pt-4 mt-2 border-t border-[#191919]/10 dark:border-white/10 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-xs">Studio white-label branding</span>
+                        <span className="text-[10px] font-medium px-2 py-0.5 bg-[#195451]/12 text-[#195451] dark:text-[#9FD1CD]">
+                          {canRemoveAttributionForGallery ? 'Unlocked' : 'Freelancer · ₱299/mo'}
+                        </span>
                       </div>
-                    )}
-                  </div>
+
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(draftConfig.hidePlatformAttribution)}
+                          onChange={(e) =>
+                            applyConfigPatch({ hidePlatformAttribution: e.target.checked })
+                          }
+                          className="mt-0.5 accent-[#195451]"
+                        />
+                        <span className="leading-relaxed">
+                          Remove &ldquo;Powered by Piclaya&rdquo; attribution on this live gallery
+                        </span>
+                      </label>
+
+                      {!canRemoveAttributionForGallery && (
+                        <div className="p-3 border border-[#195451]/25 bg-[#FAF6EE] dark:bg-[#1E1D1B] text-[#142D2B] dark:text-[#F5F3EF] space-y-2">
+                          <p className="text-[11px] leading-relaxed">
+                            Your draft setting is saved automatically. Upgrade to{' '}
+                            <strong>Freelancer (Pay ₱299 for one month)</strong> or add a{' '}
+                            <strong>₱149 Event Pass</strong> to remove Piclaya attribution on the
+                            live guest page—then return right here to publish.
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <Link
+                              to={`/billing?package=freelancer&period=monthly&returnTo=${encodeURIComponent(
+                                `/editor/${gallery.id}?tab=branding`,
+                              )}`}
+                              className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium rounded-full bg-[#B84634] text-[#FFFAF6] hover:bg-[#9E3929]"
+                            >
+                              Pay ₱299 for one month
+                            </Link>
+                            <Link
+                              to={`/billing?package=event-pass&galleryId=${encodeURIComponent(
+                                gallery.id,
+                              )}&returnTo=${encodeURIComponent(
+                                `/editor/${gallery.id}?tab=branding`,
+                              )}`}
+                              className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium rounded-full border border-[#195451]/35 text-[#195451] dark:text-[#9FD1CD]"
+                            >
+                              ₱149 Event Pass
+                            </Link>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 

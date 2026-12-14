@@ -12,6 +12,9 @@ import type {
   DriveFolderAuthorization,
   EventPassGrant,
   FavoriteSubmission,
+  FeedbackCategory,
+  FeedbackStatus,
+  FeedbackSubmission,
   GalleryCollection,
   GalleryDesignConfig,
   GalleryMediaItem,
@@ -40,6 +43,11 @@ import {
   isGalleryExpired,
   normalizePublicBaseUrl,
 } from '../src/utils/galleryUtils.js';
+import {
+  isFeedbackCategory,
+  isFeedbackStatus,
+  sanitizeFeedbackPagePath,
+} from '../src/utils/feedbackUtils.js';
 import {
   calculatePrepaidAccessEndDate,
   resolvePrepaidOffer,
@@ -114,6 +122,8 @@ export interface ServerStoreState {
   billingOrders: BillingOrder[];
   billingPayments: BillingPayment[];
   eventPasses: EventPassGrant[];
+  // Authenticated user feedback & bug reports
+  feedback: FeedbackSubmission[];
   // Preserved non-destructively for migration auditing; no longer used for onboarding
   memberships: GalleryMembership[];
   invitations: LegacyGalleryInvitationRecord[];
@@ -129,12 +139,15 @@ function resolveDefaultPublicBaseUrl(): string {
   );
 }
 
+const DEFAULT_PUBLIC_BETA_BANNER_TEXT =
+  'Piclaya is in Public Beta! Enjoy free access while we improve the platform. Your feedback helps us make Piclaya better.';
+
 export function makeDefaultPlatformSettings(): PlatformSettings {
   return {
     appName: 'Piclaya',
     brandingTagline: 'Turn Google Drive folders into professional photo galleries.',
     earlyAccessEnabled: true,
-    earlyAccessBannerText: 'All available features are free during early access. No payment is required today.',
+    earlyAccessBannerText: DEFAULT_PUBLIC_BETA_BANNER_TEXT,
     registrationOpen: true,
     defaultExpirationDays: 90,
     maxZipFiles: 50,
@@ -1122,6 +1135,7 @@ function createInitialStore(): ServerStoreState {
     billingOrders: [],
     billingPayments: [],
     eventPasses: [],
+    feedback: [],
     memberships: [],
     invitations: [],
     pendingEmailAssignments: [],
@@ -1198,9 +1212,20 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
   }
 
   const now = new Date().toISOString();
+  const rawBannerText =
+    typeof parsed.platformSettings?.earlyAccessBannerText === 'string'
+      ? parsed.platformSettings.earlyAccessBannerText.trim()
+      : '';
+  const hydratedBannerText =
+    !rawBannerText ||
+    rawBannerText === 'All available features are free during early access. No payment is required today.'
+      ? DEFAULT_PUBLIC_BETA_BANNER_TEXT
+      : rawBannerText;
+
   const platformSettings: PlatformSettings = {
     ...fallback.platformSettings,
     ...(parsed.platformSettings || {}),
+    earlyAccessBannerText: hydratedBannerText,
     publicBaseUrl: normalizePublicBaseUrl(
       parsed.platformSettings?.publicBaseUrl ||
         parsed.settings?.publicBaseUrl ||
@@ -1384,6 +1409,16 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
     billingOrders: Array.isArray(parsed.billingOrders) ? parsed.billingOrders : [],
     billingPayments: Array.isArray(parsed.billingPayments) ? parsed.billingPayments : [],
     eventPasses: Array.isArray(parsed.eventPasses) ? parsed.eventPasses : [],
+    feedback: Array.isArray(parsed.feedback)
+      ? parsed.feedback
+          .filter((item): item is FeedbackSubmission => Boolean(item && typeof item.id === 'string'))
+          .map((item) => ({
+            ...item,
+            category: isFeedbackCategory(item.category) ? item.category : 'other',
+            status: isFeedbackStatus(item.status) ? item.status : 'new',
+            pagePath: sanitizeFeedbackPagePath(item.pagePath),
+          }))
+      : [],
     // Non-destructively preserved legacy records
     memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
     invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
@@ -1428,6 +1463,7 @@ export class GalleryServerStore {
         billingOrders: [],
         billingPayments: [],
         eventPasses: [],
+        feedback: [],
         memberships: [],
         invitations: [],
         pendingEmailAssignments: [],
@@ -1590,6 +1626,10 @@ export class GalleryServerStore {
     return { ...this.state.platformSettings };
   }
 
+  isPublicBetaEnabled(): boolean {
+    return Boolean(this.state.platformSettings.earlyAccessEnabled);
+  }
+
   updatePlatformSettings(patch: Partial<PlatformSettings>): PlatformSettings {
     const cleanPatch: Partial<PlatformSettings> = {};
     if (typeof patch.appName === 'string' && patch.appName.trim()) {
@@ -1602,7 +1642,7 @@ export class GalleryServerStore {
       cleanPatch.earlyAccessEnabled = patch.earlyAccessEnabled;
     }
     if (typeof patch.earlyAccessBannerText === 'string') {
-      cleanPatch.earlyAccessBannerText = patch.earlyAccessBannerText.trim().slice(0, 160);
+      cleanPatch.earlyAccessBannerText = patch.earlyAccessBannerText.trim().slice(0, 220);
     }
     if (typeof patch.registrationOpen === 'boolean') {
       cleanPatch.registrationOpen = patch.registrationOpen;
@@ -2014,7 +2054,16 @@ export class GalleryServerStore {
     nowIso?: string;
   }):
     | { ok: true; order: BillingOrder; accessEndDatePreview: string; durationLabel: string; shortDescription: string }
-    | { ok: false; status: number; error: string } {
+    | { ok: false; status: number; code?: string; error: string } {
+    if (this.isPublicBetaEnabled()) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PUBLIC_BETA_PAYMENTS_DISABLED',
+        error: 'Paid plans and checkout are paused while Piclaya is in Public Beta. Enjoy free access during the beta.',
+      };
+    }
+
     const nowIso = input.nowIso || new Date().toISOString();
     const offer = resolvePrepaidOffer(input.packageId, input.billingPeriod);
     if (!offer) {
@@ -3775,6 +3824,11 @@ export class GalleryServerStore {
     const totalFavorites = this.state.galleries.reduce((sum, g) => sum + g.favoritesCount, 0);
     const verifiedDriveFolders = this.state.driveAuthorizations.filter((a) => a.status === 'verified').length;
 
+    const totalFeedbackCount = this.state.feedback.length;
+    const openFeedbackCount = this.state.feedback.filter(
+      (item) => item.status === 'new' || item.status === 'under_review' || item.status === 'in_progress',
+    ).length;
+
     return {
       totalUsers,
       activeUsers,
@@ -3789,6 +3843,8 @@ export class GalleryServerStore {
       verifiedDriveFolders,
       earlyAccessEnabled: this.state.platformSettings.earlyAccessEnabled,
       registrationOpen: this.state.platformSettings.registrationOpen,
+      totalFeedbackCount,
+      openFeedbackCount,
     };
   }
 
@@ -3992,6 +4048,69 @@ export class GalleryServerStore {
       settings: this.getPlatformSettings(),
       ...listing,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // User Feedback & Bug Reports (Authenticated Submit + Super Admin Triage)
+  // ---------------------------------------------------------------------------
+
+  createFeedbackSubmission(input: {
+    user: UserProfile;
+    category: FeedbackCategory;
+    subject: string;
+    description: string;
+    pagePath: string;
+    nowIso?: string;
+  }): FeedbackSubmission {
+    const now = input.nowIso || new Date().toISOString();
+    const record: FeedbackSubmission = {
+      id: `fb-${crypto.randomUUID().slice(0, 10)}`,
+      userId: input.user.uid,
+      userEmail: input.user.email,
+      userName: input.user.fullName || input.user.email.split('@')[0] || 'Creator',
+      category: input.category,
+      subject: input.subject,
+      description: input.description,
+      pagePath: sanitizeFeedbackPagePath(input.pagePath),
+      status: 'new',
+      createdAt: now,
+      updatedAt: now,
+      updatedByUid: null,
+    };
+    this.state.feedback.unshift(record);
+    this.persistState();
+    return { ...record };
+  }
+
+  listFeedbackForSuperAdmin(filters?: {
+    category?: FeedbackCategory;
+    status?: FeedbackStatus;
+  }): FeedbackSubmission[] {
+    return this.state.feedback
+      .filter((item) => {
+        if (filters?.category && item.category !== filters.category) return false;
+        if (filters?.status && item.status !== filters.status) return false;
+        return true;
+      })
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .map((item) => ({ ...item }));
+  }
+
+  updateFeedbackStatusBySuperAdmin(
+    feedbackId: string,
+    status: FeedbackStatus,
+    adminUid: string,
+    nowIso?: string,
+  ): { ok: true; feedback: FeedbackSubmission } | { ok: false; status: number; error: string } {
+    const item = this.state.feedback.find((entry) => entry.id === feedbackId);
+    if (!item) {
+      return { ok: false, status: 404, error: 'Feedback entry not found.' };
+    }
+    item.status = status;
+    item.updatedAt = nowIso || new Date().toISOString();
+    item.updatedByUid = adminUid;
+    this.persistState();
+    return { ok: true, feedback: { ...item } };
   }
 }
 

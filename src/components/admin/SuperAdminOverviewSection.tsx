@@ -7,6 +7,7 @@ import {
   Eye,
   HardDrive,
   Images,
+  MessageSquare,
   Server,
   Sparkles,
   UserPlus,
@@ -111,11 +112,21 @@ export function SuperAdminOverviewSection({
       icon: UserPlus,
     },
     {
-      label: 'Early access',
-      value: overview.earlyAccessEnabled ? 'Active' : 'Standard',
+      label: 'Public Beta Mode',
+      value: overview.earlyAccessEnabled ? 'Active' : 'Off',
       tone: overview.earlyAccessEnabled ? 'success' : 'neutral',
       icon: Sparkles,
     },
+    ...(typeof overview.totalFeedbackCount === 'number'
+      ? [
+          {
+            label: 'User feedback',
+            value: `${overview.openFeedbackCount ?? 0} open · ${overview.totalFeedbackCount} total`,
+            tone: (overview.openFeedbackCount ?? 0) > 0 ? ('warning' as const) : ('neutral' as const),
+            icon: MessageSquare,
+          },
+        ]
+      : []),
   ];
 
   if (paymentGateway) {

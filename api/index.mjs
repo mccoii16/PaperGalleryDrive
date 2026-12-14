@@ -146,6 +146,115 @@ function createDefaultDesignConfig(settings, coverMediaId = "") {
   };
 }
 
+// src/utils/feedbackUtils.ts
+var FEEDBACK_CATEGORIES = [
+  {
+    value: "bug",
+    label: "Report a bug",
+    description: "Something is broken, stuck, or behaving unexpectedly."
+  },
+  {
+    value: "feature",
+    label: "Suggest a feature",
+    description: "Share an idea that would improve your workflow."
+  },
+  {
+    value: "feedback",
+    label: "Share feedback",
+    description: "Tell us what is working well or what feels confusing."
+  },
+  {
+    value: "other",
+    label: "Other",
+    description: "General questions, limit requests, or anything else."
+  }
+];
+var FEEDBACK_STATUSES = [
+  { value: "new", label: "New" },
+  { value: "under_review", label: "Under Review" },
+  { value: "in_progress", label: "In Progress" },
+  { value: "resolved", label: "Resolved" },
+  { value: "closed", label: "Closed" }
+];
+var VALID_FEEDBACK_CATEGORIES = new Set(
+  FEEDBACK_CATEGORIES.map((c) => c.value)
+);
+var VALID_FEEDBACK_STATUSES = new Set(
+  FEEDBACK_STATUSES.map((s) => s.value)
+);
+var FEEDBACK_SUBJECT_MIN = 3;
+var FEEDBACK_SUBJECT_MAX = 120;
+var FEEDBACK_DESCRIPTION_MIN = 10;
+var FEEDBACK_DESCRIPTION_MAX = 2e3;
+function isFeedbackCategory(value) {
+  return typeof value === "string" && VALID_FEEDBACK_CATEGORIES.has(value);
+}
+function isFeedbackStatus(value) {
+  return typeof value === "string" && VALID_FEEDBACK_STATUSES.has(value);
+}
+function sanitizeFeedbackPagePath(rawPath) {
+  if (typeof rawPath !== "string") return "/dashboard";
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "/dashboard";
+  let pathname = trimmed;
+  if (/^https?:\/\//i.test(pathname)) {
+    try {
+      pathname = new URL(pathname).pathname;
+    } catch {
+      return "/dashboard";
+    }
+  }
+  pathname = pathname.split(/[?#]/)[0] || "/dashboard";
+  pathname = pathname.replace(/[\u0000-\u001F\u007F\s]+/g, "");
+  pathname = pathname.replace(/\.\.+/g, "").replace(/\/{2,}/g, "/");
+  if (!pathname.startsWith("/")) {
+    pathname = `/${pathname}`;
+  }
+  if (pathname.length > 160) {
+    pathname = pathname.slice(0, 160);
+  }
+  return pathname || "/dashboard";
+}
+function validateFeedbackInput(input) {
+  if (!isFeedbackCategory(input.category)) {
+    return { ok: false, error: "Please choose a feedback category." };
+  }
+  const subject = typeof input.subject === "string" ? input.subject.trim().replace(/\s+/g, " ") : "";
+  if (subject.length < FEEDBACK_SUBJECT_MIN) {
+    return {
+      ok: false,
+      error: `Please enter a short subject (at least ${FEEDBACK_SUBJECT_MIN} characters).`
+    };
+  }
+  if (subject.length > FEEDBACK_SUBJECT_MAX) {
+    return {
+      ok: false,
+      error: `Subject must be ${FEEDBACK_SUBJECT_MAX} characters or fewer.`
+    };
+  }
+  const description = typeof input.description === "string" ? input.description.trim() : "";
+  if (description.length < FEEDBACK_DESCRIPTION_MIN) {
+    return {
+      ok: false,
+      error: `Please share a few more details (at least ${FEEDBACK_DESCRIPTION_MIN} characters).`
+    };
+  }
+  if (description.length > FEEDBACK_DESCRIPTION_MAX) {
+    return {
+      ok: false,
+      error: `Description must be ${FEEDBACK_DESCRIPTION_MAX} characters or fewer.`
+    };
+  }
+  return {
+    ok: true,
+    data: {
+      category: input.category,
+      subject,
+      description
+    }
+  };
+}
+
 // shared/planCatalog.ts
 var ROLLOUT_POLICY = {
   newSignupsDefaultPlanId: "free",
@@ -585,12 +694,13 @@ function resolveDefaultPublicBaseUrl() {
     process.env.PUBLIC_BASE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "")
   );
 }
+var DEFAULT_PUBLIC_BETA_BANNER_TEXT = "Piclaya is in Public Beta! Enjoy free access while we improve the platform. Your feedback helps us make Piclaya better.";
 function makeDefaultPlatformSettings() {
   return {
     appName: "Piclaya",
     brandingTagline: "Turn Google Drive folders into professional photo galleries.",
     earlyAccessEnabled: true,
-    earlyAccessBannerText: "All available features are free during early access. No payment is required today.",
+    earlyAccessBannerText: DEFAULT_PUBLIC_BETA_BANNER_TEXT,
     registrationOpen: true,
     defaultExpirationDays: 90,
     maxZipFiles: 50,
@@ -1548,6 +1658,7 @@ function createInitialStore() {
     billingOrders: [],
     billingPayments: [],
     eventPasses: [],
+    feedback: [],
     memberships: [],
     invitations: [],
     pendingEmailAssignments: []
@@ -1605,9 +1716,12 @@ function hydrateLoadedState(parsed, fallback) {
     return null;
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();
+  const rawBannerText = typeof parsed.platformSettings?.earlyAccessBannerText === "string" ? parsed.platformSettings.earlyAccessBannerText.trim() : "";
+  const hydratedBannerText = !rawBannerText || rawBannerText === "All available features are free during early access. No payment is required today." ? DEFAULT_PUBLIC_BETA_BANNER_TEXT : rawBannerText;
   const platformSettings = {
     ...fallback.platformSettings,
     ...parsed.platformSettings || {},
+    earlyAccessBannerText: hydratedBannerText,
     publicBaseUrl: normalizePublicBaseUrl(
       parsed.platformSettings?.publicBaseUrl || parsed.settings?.publicBaseUrl || resolveDefaultPublicBaseUrl()
     ),
@@ -1753,6 +1867,12 @@ function hydrateLoadedState(parsed, fallback) {
     billingOrders: Array.isArray(parsed.billingOrders) ? parsed.billingOrders : [],
     billingPayments: Array.isArray(parsed.billingPayments) ? parsed.billingPayments : [],
     eventPasses: Array.isArray(parsed.eventPasses) ? parsed.eventPasses : [],
+    feedback: Array.isArray(parsed.feedback) ? parsed.feedback.filter((item) => Boolean(item && typeof item.id === "string")).map((item) => ({
+      ...item,
+      category: isFeedbackCategory(item.category) ? item.category : "other",
+      status: isFeedbackStatus(item.status) ? item.status : "new",
+      pagePath: sanitizeFeedbackPagePath(item.pagePath)
+    })) : [],
     // Non-destructively preserved legacy records
     memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
     invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
@@ -1790,6 +1910,7 @@ var GalleryServerStore = class {
         billingOrders: [],
         billingPayments: [],
         eventPasses: [],
+        feedback: [],
         memberships: [],
         invitations: [],
         pendingEmailAssignments: []
@@ -1931,6 +2052,9 @@ var GalleryServerStore = class {
   getPlatformSettings() {
     return { ...this.state.platformSettings };
   }
+  isPublicBetaEnabled() {
+    return Boolean(this.state.platformSettings.earlyAccessEnabled);
+  }
   updatePlatformSettings(patch) {
     const cleanPatch = {};
     if (typeof patch.appName === "string" && patch.appName.trim()) {
@@ -1943,7 +2067,7 @@ var GalleryServerStore = class {
       cleanPatch.earlyAccessEnabled = patch.earlyAccessEnabled;
     }
     if (typeof patch.earlyAccessBannerText === "string") {
-      cleanPatch.earlyAccessBannerText = patch.earlyAccessBannerText.trim().slice(0, 160);
+      cleanPatch.earlyAccessBannerText = patch.earlyAccessBannerText.trim().slice(0, 220);
     }
     if (typeof patch.registrationOpen === "boolean") {
       cleanPatch.registrationOpen = patch.registrationOpen;
@@ -2214,6 +2338,14 @@ var GalleryServerStore = class {
   // Prepaid Billing Orders, Atomic Webhook Confirmation & Event Passes
   // ---------------------------------------------------------------------------
   createPendingBillingOrder(input) {
+    if (this.isPublicBetaEnabled()) {
+      return {
+        ok: false,
+        status: 403,
+        code: "PUBLIC_BETA_PAYMENTS_DISABLED",
+        error: "Paid plans and checkout are paused while Piclaya is in Public Beta. Enjoy free access during the beta."
+      };
+    }
     const nowIso = input.nowIso || (/* @__PURE__ */ new Date()).toISOString();
     const offer = resolvePrepaidOffer(input.packageId, input.billingPeriod);
     if (!offer) {
@@ -3533,6 +3665,10 @@ var GalleryServerStore = class {
     const totalDownloads = this.state.galleries.reduce((sum, g) => sum + g.downloadsCount, 0);
     const totalFavorites = this.state.galleries.reduce((sum, g) => sum + g.favoritesCount, 0);
     const verifiedDriveFolders = this.state.driveAuthorizations.filter((a) => a.status === "verified").length;
+    const totalFeedbackCount = this.state.feedback.length;
+    const openFeedbackCount = this.state.feedback.filter(
+      (item) => item.status === "new" || item.status === "under_review" || item.status === "in_progress"
+    ).length;
     return {
       totalUsers,
       activeUsers,
@@ -3546,7 +3682,9 @@ var GalleryServerStore = class {
       totalFavorites,
       verifiedDriveFolders,
       earlyAccessEnabled: this.state.platformSettings.earlyAccessEnabled,
-      registrationOpen: this.state.platformSettings.registrationOpen
+      registrationOpen: this.state.platformSettings.registrationOpen,
+      totalFeedbackCount,
+      openFeedbackCount
     };
   }
   listUsersForSuperAdmin() {
@@ -3688,6 +3826,47 @@ var GalleryServerStore = class {
       settings: this.getPlatformSettings(),
       ...listing
     };
+  }
+  // ---------------------------------------------------------------------------
+  // User Feedback & Bug Reports (Authenticated Submit + Super Admin Triage)
+  // ---------------------------------------------------------------------------
+  createFeedbackSubmission(input) {
+    const now = input.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      id: `fb-${crypto2.randomUUID().slice(0, 10)}`,
+      userId: input.user.uid,
+      userEmail: input.user.email,
+      userName: input.user.fullName || input.user.email.split("@")[0] || "Creator",
+      category: input.category,
+      subject: input.subject,
+      description: input.description,
+      pagePath: sanitizeFeedbackPagePath(input.pagePath),
+      status: "new",
+      createdAt: now,
+      updatedAt: now,
+      updatedByUid: null
+    };
+    this.state.feedback.unshift(record);
+    this.persistState();
+    return { ...record };
+  }
+  listFeedbackForSuperAdmin(filters) {
+    return this.state.feedback.filter((item) => {
+      if (filters?.category && item.category !== filters.category) return false;
+      if (filters?.status && item.status !== filters.status) return false;
+      return true;
+    }).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || "")).map((item) => ({ ...item }));
+  }
+  updateFeedbackStatusBySuperAdmin(feedbackId, status, adminUid, nowIso) {
+    const item = this.state.feedback.find((entry) => entry.id === feedbackId);
+    if (!item) {
+      return { ok: false, status: 404, error: "Feedback entry not found." };
+    }
+    item.status = status;
+    item.updatedAt = nowIso || (/* @__PURE__ */ new Date()).toISOString();
+    item.updatedByUid = adminUid;
+    this.persistState();
+    return { ok: true, feedback: { ...item } };
   }
 };
 var galleryStore = new GalleryServerStore();
@@ -4704,6 +4883,23 @@ function createApiApp(options = {}) {
   const recentSyncedFilesByUser = /* @__PURE__ */ new Map();
   const lastAutoSyncAttemptByGallery = /* @__PURE__ */ new Map();
   const inFlightGallerySyncs = /* @__PURE__ */ new Map();
+  const FEEDBACK_RATE_WINDOW_MS = 15 * 60 * 1e3;
+  const FEEDBACK_RATE_MAX_SUBMISSIONS = 5;
+  const feedbackSubmissionsByUser = /* @__PURE__ */ new Map();
+  function checkAndRecordFeedbackRateLimit(uid) {
+    const nowMs = options.now ? options.now().getTime() : Date.now();
+    const cutoff = nowMs - FEEDBACK_RATE_WINDOW_MS;
+    const recent = (feedbackSubmissionsByUser.get(uid) || []).filter((ts) => ts > cutoff);
+    if (recent.length >= FEEDBACK_RATE_MAX_SUBMISSIONS) {
+      const oldest = recent[0] || nowMs;
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + FEEDBACK_RATE_WINDOW_MS - nowMs) / 1e3));
+      feedbackSubmissionsByUser.set(uid, recent);
+      return { allowed: false, retryAfterSeconds };
+    }
+    recent.push(nowMs);
+    feedbackSubmissionsByUser.set(uid, recent);
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
   async function maybeAutoSyncGallery(galleryId, opts = {}) {
     const gallery = store.findGalleryById(galleryId);
     if (!gallery) return null;
@@ -5716,6 +5912,13 @@ function createApiApp(options = {}) {
   app2.post("/api/billing/checkout", async (req, res) => {
     const user = await requireActiveUser(req, res);
     if (!user) return;
+    if (store.isPublicBetaEnabled()) {
+      res.status(403).json({
+        code: "PUBLIC_BETA_PAYMENTS_DISABLED",
+        error: "Paid plans and checkout are paused while Piclaya is in Public Beta. Enjoy free access during the beta."
+      });
+      return;
+    }
     const packageId = String(req.body?.packageId || "").trim();
     const billingPeriod = String(req.body?.billingPeriod || "").trim();
     const galleryId = typeof req.body?.galleryId === "string" ? req.body.galleryId.trim() : null;
@@ -6073,6 +6276,83 @@ function createApiApp(options = {}) {
     }
     await store.flushPersistence();
     res.json(result);
+  });
+  app2.post("/api/feedback", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const validation = validateFeedbackInput({
+      category: req.body?.category,
+      subject: req.body?.subject,
+      description: req.body?.description
+    });
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const rate = checkAndRecordFeedbackRateLimit(user.uid);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      res.status(429).json({
+        code: "FEEDBACK_RATE_LIMITED",
+        error: "You have sent several feedback notes recently. Please wait a few minutes and try again.",
+        retryAfterSeconds: rate.retryAfterSeconds
+      });
+      return;
+    }
+    const pagePath = sanitizeFeedbackPagePath(req.body?.pagePath);
+    const created = store.createFeedbackSubmission({
+      user,
+      category: validation.data.category,
+      subject: validation.data.subject,
+      description: validation.data.description,
+      pagePath,
+      nowIso: getNowIso()
+    });
+    await store.flushPersistence();
+    res.status(201).json({
+      ok: true,
+      message: "Thank you for helping us improve Piclaya!",
+      feedback: {
+        id: created.id,
+        category: created.category,
+        subject: created.subject,
+        status: created.status,
+        pagePath: created.pagePath,
+        createdAt: created.createdAt
+      }
+    });
+  });
+  app2.get("/api/super-admin/feedback", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    const rawCategory = typeof req.query.category === "string" ? req.query.category.trim() : "";
+    const rawStatus = typeof req.query.status === "string" ? req.query.status.trim() : "";
+    const category = rawCategory && rawCategory !== "all" && isFeedbackCategory(rawCategory) ? rawCategory : void 0;
+    const status = rawStatus && rawStatus !== "all" && isFeedbackStatus(rawStatus) ? rawStatus : void 0;
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      feedback: store.listFeedbackForSuperAdmin({ category, status })
+    });
+  });
+  app2.patch("/api/super-admin/feedback/:feedbackId", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    const feedbackId = String(req.params.feedbackId || "").trim();
+    const rawStatus = req.body?.status;
+    if (!isFeedbackStatus(rawStatus)) {
+      res.status(400).json({
+        error: 'Provide a valid status ("new" | "under_review" | "in_progress" | "resolved" | "closed").'
+      });
+      return;
+    }
+    const result = store.updateFeedbackStatusBySuperAdmin(feedbackId, rawStatus, admin.uid, getNowIso());
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.json({ ok: true, feedback: result.feedback });
   });
   return app2;
 }

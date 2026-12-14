@@ -4,9 +4,10 @@ import { getPublicFreeFaqAnswer, SHOW_PUBLIC_PRICING } from '../../config/public
 
 interface FAQSectionProps {
   reducedMotion: boolean;
+  showPublicPricing?: boolean;
 }
 
-const FAQ_ITEMS = [
+const BASE_FAQ_ITEMS = [
   {
     q: 'What is Piclaya?',
     a: 'Piclaya is a photo gallery platform that turns your existing Google Drive folders into clean, branded client galleries you can share by link or QR code.',
@@ -43,14 +44,37 @@ const FAQ_ITEMS = [
     q: 'Can I use Piclaya for my photobooth business?',
     a: 'Yes. Piclaya displays full uncut 2×6 photobooth strips alongside standard photos in their original proportions, with instant QR sharing so guests can scan and save their strips on the spot.',
   },
-  {
-    q: 'Is Piclaya free?',
-    a: getPublicFreeFaqAnswer(SHOW_PUBLIC_PRICING),
-  },
 ] as const;
 
-export function FAQSection({ reducedMotion }: FAQSectionProps) {
+export function FAQSection({
+  reducedMotion,
+  showPublicPricing = SHOW_PUBLIC_PRICING,
+}: FAQSectionProps) {
   const [openIndex, setOpenIndex] = useState<number | null>(0);
+
+  const faqItems = showPublicPricing
+    ? [
+        ...BASE_FAQ_ITEMS,
+        {
+          q: 'Is Piclaya free?',
+          a: getPublicFreeFaqAnswer(true),
+        },
+      ]
+    : [
+        ...BASE_FAQ_ITEMS,
+        {
+          q: 'Is Piclaya free?',
+          a: getPublicFreeFaqAnswer(false),
+        },
+        {
+          q: 'Will Piclaya remain free forever?',
+          a: "Pricing and subscription options may be introduced in the future. We'll communicate any changes in advance.",
+        },
+        {
+          q: 'How can I report a problem?',
+          a: 'You can submit feedback directly from your Piclaya dashboard using the Give Feedback option.',
+        },
+      ];
 
   return (
     <section
@@ -70,7 +94,7 @@ export function FAQSection({ reducedMotion }: FAQSectionProps) {
         </div>
 
         <div className="mt-12 sm:mt-14 divide-y divide-[#E7E5EF] border-y border-[#E7E5EF]">
-          {FAQ_ITEMS.map((item, idx) => {
+          {faqItems.map((item, idx) => {
             const isOpen = openIndex === idx;
             return (
               <div key={item.q}>

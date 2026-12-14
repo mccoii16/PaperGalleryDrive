@@ -7,6 +7,7 @@ import {
   Loader2,
   LogOut,
   MailCheck,
+  MessageSquarePlus,
   ShieldAlert,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -15,6 +16,7 @@ import {
   sendPasswordReset,
   updateCurrentUserDisplayName,
 } from '../lib/firebase';
+import { PUBLIC_BETA_DASHBOARD_MESSAGE } from '../config/publicSiteFlags';
 
 export function AccountSettingsPage() {
   const navigate = useNavigate();
@@ -23,6 +25,8 @@ export function AccountSettingsPage() {
     userProfile,
     plan,
     isSuperAdmin,
+    isPublicBetaMode,
+    openFeedbackModal,
     getAuthHeaders,
     syncUserSession,
     signOutAccount,
@@ -192,20 +196,46 @@ export function AccountSettingsPage() {
         </section>
 
         <section className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">
-              {plan?.name || 'Free'} plan
-            </h2>
-            <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2] max-w-md">
-              {plan?.description || 'Manage your gallery limits and package options in Billing.'}
-            </p>
-          </div>
-          <Link
-            to="/billing"
-            className="h-10 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13.5px] font-semibold inline-flex items-center justify-center hover:border-[#7020F8] shrink-0"
-          >
-            Billing &amp; plan
-          </Link>
+          {isPublicBetaMode && !isSuperAdmin ? (
+            <>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[20px] font-semibold tracking-[-0.02em]">Public Beta access</h2>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#F4EFFF] dark:bg-[#2C1F52] text-[#7020F8] dark:text-[#D8C4FF] text-[11px] font-semibold">
+                    Public Beta
+                  </span>
+                </div>
+                <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2] max-w-md">
+                  {PUBLIC_BETA_DASHBOARD_MESSAGE}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openFeedbackModal('feedback')}
+                className="h-10 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 hover:border-[#7020F8] hover:text-[#7020F8] shrink-0 cursor-pointer"
+              >
+                <MessageSquarePlus className="w-4 h-4" aria-hidden="true" />
+                <span>Give Feedback</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="space-y-1">
+                <h2 className="text-[20px] font-semibold tracking-[-0.02em]">
+                  {plan?.name || 'Free'} plan
+                </h2>
+                <p className="text-[14px] text-[#626270] dark:text-[#A1A1B2] max-w-md">
+                  {plan?.description || 'Manage your gallery limits and package options in Billing.'}
+                </p>
+              </div>
+              <Link
+                to="/billing"
+                className="h-10 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[13.5px] font-semibold inline-flex items-center justify-center hover:border-[#7020F8] shrink-0"
+              >
+                Billing &amp; plan
+              </Link>
+            </>
+          )}
         </section>
 
         <section className="rounded-[14px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-white dark:bg-[#17181E] p-6 space-y-4">

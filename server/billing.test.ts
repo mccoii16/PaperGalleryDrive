@@ -57,6 +57,9 @@ async function createBillingTestServer(
     `pg-billing-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
   );
   const store = new GalleryServerStore(tmpFile);
+  // Billing suite tests post-beta PayMongo checkout & Event Pass activation.
+  // Public Beta Mode checkout protection (403 PUBLIC_BETA_PAYMENTS_DISABLED) is tested in server/publicBeta.test.ts.
+  store.updatePlatformSettings({ earlyAccessEnabled: false });
   const sessions = new Map<string, MockCheckoutSessionRecord>();
   let sessionCounter = 0;
 

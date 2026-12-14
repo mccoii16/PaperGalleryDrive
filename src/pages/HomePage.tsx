@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { usePrefersReducedMotion } from '../hooks/useMotion';
@@ -14,17 +15,20 @@ import { FAQSection } from '../components/home/FAQSection';
 import { FinalCTA } from '../components/home/FinalCTA';
 import { Footer } from '../components/home/Footer';
 
-export function HomePage() {
+export function HomePage({ legalModal }: { legalModal?: 'privacy' | 'terms' }) {
   const { currentUser, publicSiteInfo } = useApp();
-  const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | null>(null);
+  const navigate = useNavigate();
+  const closeLegal = () => navigate('/', { replace: true });
   const legalCloseRef = useRef<HTMLButtonElement | null>(null);
   const reducedMotion = usePrefersReducedMotion();
 
-  useAccessibleDialog(Boolean(legalModal), () => setLegalModal(null), legalCloseRef);
+  useAccessibleDialog(Boolean(legalModal), closeLegal, legalCloseRef);
 
   useEffect(() => {
-    document.title = 'Piclaya — Turn Google Drive Folders Into Photo Galleries';
-  }, []);
+    document.title = legalModal
+      ? (legalModal === 'privacy' ? 'Privacy Policy · Piclaya' : 'Terms of Service · Piclaya')
+      : 'Piclaya — Turn Google Drive Folders Into Photo Galleries';
+  }, [legalModal]);
 
   const isSignedIn = Boolean(currentUser);
   const supportEmail = publicSiteInfo.supportEmail || '';
@@ -58,7 +62,6 @@ export function HomePage() {
       <Footer
         supportEmail={supportEmail}
         demoGalleryPath={demoGalleryPath}
-        onOpenLegal={setLegalModal}
       />
 
       {/* Accessible Legal Modal */}
@@ -68,7 +71,7 @@ export function HomePage() {
           aria-modal="true"
           aria-labelledby="legal-modal-title"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#101014]/60 backdrop-blur-xs"
-          onClick={() => setLegalModal(null)}
+          onClick={closeLegal}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -89,7 +92,7 @@ export function HomePage() {
               <button
                 ref={legalCloseRef}
                 type="button"
-                onClick={() => setLegalModal(null)}
+                onClick={closeLegal}
                 aria-label="Close legal dialog"
                 className="w-9 h-9 rounded-lg border border-[#E7E5EF] text-[#53535F] hover:text-[#111114] hover:border-[#111114]/30 inline-flex items-center justify-center cursor-pointer"
               >
@@ -145,7 +148,7 @@ export function HomePage() {
             <div className="mt-6 flex justify-end">
               <button
                 type="button"
-                onClick={() => setLegalModal(null)}
+                onClick={closeLegal}
                 className="min-h-[40px] px-5 py-2 rounded-[10px] bg-[#111114] text-white text-[13.5px] font-semibold hover:bg-[#23232A] transition-colors cursor-pointer"
               >
                 Close

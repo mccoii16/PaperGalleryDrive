@@ -1,5 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import {
+  confirmPasswordReset,
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
@@ -10,6 +11,7 @@ import {
   signInWithPopup,
   signOut,
   updateProfile,
+  verifyPasswordResetCode,
   type User,
 } from 'firebase/auth';
 import {
@@ -149,6 +151,10 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'Your browser blocked the sign-in window. Please allow pop-ups and try again.';
     case 'auth/network-request-failed':
       return 'Unable to connect right now. Please check your internet connection and try again.';
+    case 'auth/expired-action-code':
+      return 'This password reset link has expired. Please request a new one.';
+    case 'auth/invalid-action-code':
+      return 'This password reset link is invalid or has already been used.';
     case 'auth/operation-not-allowed':
       return 'This sign-in method is not enabled in Firebase Authentication yet. Please contact Piclaya support.';
     default:
@@ -188,6 +194,14 @@ export async function signInWithGoogleAccount(): Promise<User> {
 
 export async function sendPasswordReset(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function verifyResetCode(oobCode: string): Promise<string> {
+  return verifyPasswordResetCode(auth, oobCode);
+}
+
+export async function confirmNewPassword(oobCode: string, newPassword: string): Promise<void> {
+  await confirmPasswordReset(auth, oobCode, newPassword);
 }
 
 export async function resendVerificationEmail(): Promise<void> {

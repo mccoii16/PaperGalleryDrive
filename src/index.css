@@ -244,6 +244,64 @@
   transform: scale(1.025);
 }
 
+/* Auth page subtle entrance & decorative gallery hover (total sequence < 700ms) */
+@keyframes pcAuthFormIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pcAuthPanelIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pcAuthPhotoIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.pc-auth-form-in {
+  animation: pcAuthFormIn 320ms var(--pc-ease) both;
+}
+
+.pc-auth-panel-in {
+  animation: pcAuthPanelIn 360ms var(--pc-ease) 90ms both;
+}
+
+.pc-auth-photo-in {
+  animation: pcAuthPhotoIn 280ms var(--pc-ease) both;
+}
+
+.pc-auth-preview-img {
+  transform: scale(1);
+  transition: transform 240ms var(--pc-ease);
+  will-change: transform;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pc-auth-preview-tile:hover .pc-auth-preview-img {
+    transform: scale(1.04);
+  }
+}
+
 .pg-grid-switch {
   animation: pgGalleryFade 240ms var(--pc-ease) both;
 }
@@ -577,7 +635,10 @@
   .pc-heart-pop,
   .pc-card-rise,
   .pc-panel-enter,
-  .pc-menu-pop {
+  .pc-menu-pop,
+  .pc-auth-form-in,
+  .pc-auth-panel-in,
+  .pc-auth-photo-in {
     opacity: 1 !important;
     transform: none !important;
     clip-path: none !important;
@@ -588,6 +649,8 @@
   .pc-tile:hover .pc-tile-img,
   .pc-tile:focus-within .pc-tile-img,
   .pc-tile:has(:focus-visible) .pc-tile-img,
+  .pc-auth-preview-img,
+  .pc-auth-preview-tile:hover .pc-auth-preview-img,
   .group:hover .pc-cover-zoom,
   .group:focus-within .pc-cover-zoom {
     transform: none !important;

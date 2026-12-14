@@ -9,14 +9,14 @@
   "icons": [
     {
       "src": "/piclaya/favicons/favicon-128.png",
-      "sizes": "128x128",
+      "sizes": "1024x1024",
       "type": "image/png"
     },
     {
       "src": "/piclaya/favicons/icon-512.png",
-      "sizes": "512x512",
+      "sizes": "1024x1024",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     }
   ]
 }

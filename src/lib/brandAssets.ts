@@ -35,7 +35,6 @@ export const PICLAYA_ASSETS = {
     },
   },
   favicons: {
-    svg: '/piclaya/favicons/favicon.svg',
     png128: '/piclaya/favicons/favicon-128.png',
     png512: '/piclaya/favicons/icon-512.png',
     manifest: '/piclaya/favicons/site.webmanifest',

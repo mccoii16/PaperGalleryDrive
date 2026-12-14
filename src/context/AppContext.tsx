@@ -146,6 +146,7 @@ interface AppContextValue {
   syncUserSession: (fullNameOverride?: string) => Promise<UserProfile | null>;
   signInWithGoogle: () => Promise<UserProfile | null>;
   signOutAccount: () => Promise<void>;
+  refreshPublicSiteInfo: () => Promise<void>;
   refreshBootstrap: () => Promise<void>;
   refreshBilling: () => Promise<WorkspaceBillingSummary | null>;
   startBillingCheckout: (payload: StartCheckoutPayload) => Promise<StartCheckoutResult>;
@@ -321,14 +322,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Load public site info on mount (safe, zero private user data)
-  useEffect(() => {
-    fetch('/api/public/site-info')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: PublicSiteInfo | null) => {
-        if (data && data.appName) setPublicSiteInfo(data);
-      })
-      .catch(() => {});
+  const refreshPublicSiteInfo = useCallback(async () => {
+    try {
+      const res = await fetch('/api/public/site-info', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as PublicSiteInfo | null;
+      if (data && data.appName) setPublicSiteInfo(data);
+    } catch {
+      // keep existing fallback public site info
+    }
   }, []);
+
+  useEffect(() => {
+    void refreshPublicSiteInfo();
+  }, [refreshPublicSiteInfo]);
 
   const clearWorkspaceData = useCallback(() => {
     setGalleries([]);
@@ -817,6 +824,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         syncUserSession,
         signInWithGoogle,
         signOutAccount,
+        refreshPublicSiteInfo,
         refreshBootstrap,
         refreshBilling,
         startBillingCheckout,

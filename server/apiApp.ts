@@ -322,7 +322,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   });
 
   app.get('/api/public/site-info', (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=60');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(store.getPublicSiteInfo());
   });
 
@@ -1691,6 +1691,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
       platformSettings: store.getPlatformSettings(),
       driveStatus: drive.getStatus(false),
       persistence: store.getPersistenceStatus(),
+      paymentGateway: getPayMongoMeta(),
     });
   });
 
@@ -1768,6 +1769,54 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
 
   app.patch('/api/super-admin/settings', handleUpdatePlatformSettings);
   app.put('/api/super-admin/settings', handleUpdatePlatformSettings);
+
+  app.get('/api/super-admin/sample-galleries', async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    res.json({
+      ok: true,
+      ...store.listSampleGalleryCandidatesForSuperAdmin(),
+    });
+  });
+
+  app.put('/api/super-admin/sample-galleries', async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+
+    const featuredSampleGalleryId =
+      req.body?.featuredSampleGalleryId === undefined
+        ? undefined
+        : req.body.featuredSampleGalleryId === null
+          ? null
+          : typeof req.body.featuredSampleGalleryId === 'string'
+            ? req.body.featuredSampleGalleryId
+            : undefined;
+
+    const sampleGalleryIds = Array.isArray(req.body?.sampleGalleryIds)
+      ? (req.body.sampleGalleryIds as unknown[]).filter(
+          (id): id is string => typeof id === 'string',
+        )
+      : undefined;
+
+    if (featuredSampleGalleryId === undefined && sampleGalleryIds === undefined) {
+      res.status(400).json({
+        error: 'Provide featuredSampleGalleryId or sampleGalleryIds to update sample galleries.',
+      });
+      return;
+    }
+
+    const result = store.updateSampleGalleriesBySuperAdmin({
+      featuredSampleGalleryId,
+      sampleGalleryIds,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    await store.flushPersistence();
+    res.json(result);
+  });
 
   return app;
 }

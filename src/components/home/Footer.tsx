@@ -4,10 +4,15 @@ import { PiclayaLogo } from '../PiclayaLogo';
 
 interface FooterProps {
   supportEmail?: string;
+  demoGalleryPath?: string;
   onOpenLegal: (type: 'privacy' | 'terms') => void;
 }
 
-export function Footer({ supportEmail, onOpenLegal }: FooterProps) {
+export function Footer({
+  supportEmail,
+  demoGalleryPath = '/g/cebu-garden-wedding',
+  onOpenLegal,
+}: FooterProps) {
   const currentYear = new Date().getFullYear();
 
   return (
@@ -59,7 +64,7 @@ export function Footer({ supportEmail, onOpenLegal }: FooterProps) {
             <h3 className="text-[13px] font-semibold text-[#111114]">Resources</h3>
             <ul className="mt-4 space-y-2.5 text-[14px] text-[#53535F]">
               <li>
-                <Link to="/g/cebu-garden-wedding" className="hover:text-[#111114] transition-colors">
+                <Link to={demoGalleryPath} className="hover:text-[#111114] transition-colors">
                   Sample gallery
                 </Link>
               </li>

@@ -24,9 +24,11 @@ import type {
   PlanEntitlements,
   PlatformSettings,
   PublicGalleryResponse,
+  PublicSampleGallerySummary,
   PublicSiteInfo,
   SubscriptionStatus,
   SuperAdminOverview,
+  SuperAdminSampleCandidate,
   SuperAdminUserSummary,
   UserProfile,
   UserRole,
@@ -139,6 +141,8 @@ export function makeDefaultPlatformSettings(): PlatformSettings {
     maxZipMb: 250,
     supportEmail: 'hello@piclaya.app',
     publicBaseUrl: resolveDefaultPublicBaseUrl(),
+    featuredSampleGalleryId: null,
+    sampleGalleryIds: [],
   };
 }
 
@@ -1202,6 +1206,20 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
         parsed.settings?.publicBaseUrl ||
         resolveDefaultPublicBaseUrl(),
     ),
+    featuredSampleGalleryId:
+      typeof parsed.platformSettings?.featuredSampleGalleryId === 'string' &&
+      parsed.platformSettings.featuredSampleGalleryId.trim()
+        ? parsed.platformSettings.featuredSampleGalleryId.trim()
+        : null,
+    sampleGalleryIds: Array.isArray(parsed.platformSettings?.sampleGalleryIds)
+      ? Array.from(
+          new Set(
+            parsed.platformSettings.sampleGalleryIds
+              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+              .map((id) => id.trim()),
+          ),
+        )
+      : [],
   };
 
   // Merge plans against the authoritative server-owned plan catalog while keeping grandfathered early_access
@@ -1613,6 +1631,59 @@ export class GalleryServerStore {
     return { ...this.state.platformSettings };
   }
 
+  private isGalleryEligibleAsPublicSample(gallery: InternalGallery | undefined | null): boolean {
+    if (!gallery) return false;
+    return (
+      gallery.status === 'published' &&
+      gallery.accessMode === 'unlisted' &&
+      Boolean(gallery.publishedConfig) &&
+      !isGalleryExpired(gallery.expiresAt)
+    );
+  }
+
+  resolvePublicSampleGalleries(): {
+    featuredSampleGallerySlug: string;
+    sampleGalleries: PublicSampleGallerySummary[];
+  } {
+    const p = this.state.platformSettings;
+    const configuredIds = Array.isArray(p.sampleGalleryIds) ? p.sampleGalleryIds : [];
+    const seen = new Set<string>();
+    const eligibleList: InternalGallery[] = [];
+
+    const tryPush = (id: string | null | undefined) => {
+      if (!id || seen.has(id)) return;
+      const found = this.state.galleries.find((g) => g.id === id);
+      if (found && this.isGalleryEligibleAsPublicSample(found)) {
+        seen.add(found.id);
+        eligibleList.push(found);
+      }
+    };
+
+    // Place the featured gallery first if still eligible
+    tryPush(p.featuredSampleGalleryId);
+    for (const id of configuredIds) {
+      tryPush(id);
+    }
+
+    const featuredGallery =
+      (p.featuredSampleGalleryId &&
+        eligibleList.find((g) => g.id === p.featuredSampleGalleryId)) ||
+      eligibleList[0] ||
+      null;
+
+    return {
+      featuredSampleGallerySlug: featuredGallery?.slug || 'cebu-garden-wedding',
+      sampleGalleries: eligibleList.map((g) => ({
+        id: g.id,
+        slug: g.slug,
+        eventName: g.eventName,
+        eventDate: g.eventDate,
+        category: g.category,
+        photoCount: g.photoCount,
+      })),
+    };
+  }
+
   getPublicSiteInfo(): PublicSiteInfo {
     const p = this.state.platformSettings;
     const brandName =
@@ -1623,6 +1694,7 @@ export class GalleryServerStore {
       !p.supportEmail || p.supportEmail === 'hello@papergallery.app'
         ? 'hello@piclaya.app'
         : p.supportEmail;
+    const { featuredSampleGallerySlug, sampleGalleries } = this.resolvePublicSampleGalleries();
     return {
       appName: brandName,
       brandingTagline: p.brandingTagline,
@@ -1637,6 +1709,8 @@ export class GalleryServerStore {
       facebookUrl: '',
       messengerUrl: '',
       footerMessage: `${brandName} — Turn Google Drive folders into professional photo galleries.`,
+      featuredSampleGallerySlug,
+      sampleGalleries,
     };
   }
 
@@ -3766,6 +3840,158 @@ export class GalleryServerStore {
     user.updatedAt = new Date().toISOString();
     this.persistState();
     return { ok: true, user: { ...user } };
+  }
+
+  listSampleGalleryCandidatesForSuperAdmin(): {
+    candidates: SuperAdminSampleCandidate[];
+    featuredSampleGalleryId: string | null;
+    sampleGalleryIds: string[];
+    resolvedFeaturedSlug: string;
+  } {
+    const p = this.state.platformSettings;
+    const sampleSet = new Set(Array.isArray(p.sampleGalleryIds) ? p.sampleGalleryIds : []);
+    const userByUid = new Map(this.state.users.map((u) => [u.uid, u]));
+
+    const candidates: SuperAdminSampleCandidate[] = this.state.galleries
+      .map((g) => {
+        const owner = userByUid.get(g.ownerId);
+        const expired = g.status === 'expired' || isGalleryExpired(g.expiresAt);
+        const eligibleAsSample = this.isGalleryEligibleAsPublicSample(g);
+
+        // Strictly never expose cover photos for private, password-protected, draft, archived, or expired galleries
+        let coverUrl = '';
+        if (eligibleAsSample) {
+          const visibleMedia = this.state.media
+            .filter((m) => m.galleryId === g.id && !m.hidden)
+            .sort((a, b) => a.sortOrder - b.sortOrder);
+          const coverId = g.publishedConfig?.coverMediaId || g.draftConfig.coverMediaId;
+          const coverItem = visibleMedia.find((m) => m.id === coverId) || visibleMedia[0];
+          if (coverItem) {
+            coverUrl = coverItem.driveFileId
+              ? `/api/media/${encodeURIComponent(g.slug)}/${encodeURIComponent(coverItem.id)}/preview`
+              : coverItem.previewUrl || coverItem.thumbUrl || '';
+          }
+        }
+
+        return {
+          id: g.id,
+          slug: g.slug,
+          eventName: g.eventName,
+          clientName: g.clientName,
+          eventDate: g.eventDate,
+          category: g.category,
+          status: g.status,
+          accessMode: g.accessMode,
+          photoCount: g.photoCount,
+          ownerEmail: owner?.email || '',
+          ownerName: owner?.fullName || (g.isSampleDemo ? 'Built-in seed' : 'Workspace owner'),
+          isExpired: expired,
+          eligibleAsSample,
+          isSample: sampleSet.has(g.id),
+          isFeaturedSample: p.featuredSampleGalleryId === g.id,
+          coverUrl,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isFeaturedSample !== b.isFeaturedSample) return a.isFeaturedSample ? -1 : 1;
+        if (a.isSample !== b.isSample) return a.isSample ? -1 : 1;
+        if (a.eligibleAsSample !== b.eligibleAsSample) return a.eligibleAsSample ? -1 : 1;
+        return a.eventName.localeCompare(b.eventName);
+      });
+
+    const { featuredSampleGallerySlug } = this.resolvePublicSampleGalleries();
+
+    return {
+      candidates,
+      featuredSampleGalleryId: p.featuredSampleGalleryId ?? null,
+      sampleGalleryIds: Array.isArray(p.sampleGalleryIds) ? [...p.sampleGalleryIds] : [],
+      resolvedFeaturedSlug: featuredSampleGallerySlug,
+    };
+  }
+
+  updateSampleGalleriesBySuperAdmin(input: {
+    featuredSampleGalleryId?: string | null;
+    sampleGalleryIds?: string[];
+  }):
+    | {
+        ok: true;
+        settings: PlatformSettings;
+        candidates: SuperAdminSampleCandidate[];
+        featuredSampleGalleryId: string | null;
+        sampleGalleryIds: string[];
+        resolvedFeaturedSlug: string;
+      }
+    | { ok: false; status: number; error: string } {
+    const current = this.state.platformSettings;
+    let nextFeatured: string | null =
+      input.featuredSampleGalleryId === undefined
+        ? current.featuredSampleGalleryId ?? null
+        : typeof input.featuredSampleGalleryId === 'string' && input.featuredSampleGalleryId.trim()
+          ? input.featuredSampleGalleryId.trim()
+          : null;
+
+    let nextIds: string[] =
+      input.sampleGalleryIds === undefined
+        ? Array.isArray(current.sampleGalleryIds)
+          ? [...current.sampleGalleryIds]
+          : []
+        : Array.from(
+            new Set(
+              input.sampleGalleryIds
+                .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+                .map((id) => id.trim()),
+            ),
+          );
+
+    if (nextFeatured) {
+      const featuredGallery = this.state.galleries.find((g) => g.id === nextFeatured);
+      if (!featuredGallery) {
+        return { ok: false, status: 400, error: 'Selected homepage demo gallery was not found.' };
+      }
+      if (!this.isGalleryEligibleAsPublicSample(featuredGallery)) {
+        return {
+          ok: false,
+          status: 400,
+          error:
+            'Only published, active galleries with Unlisted access can be used as a public sample gallery.',
+        };
+      }
+      if (!nextIds.includes(nextFeatured)) {
+        nextIds = [nextFeatured, ...nextIds];
+      }
+    }
+
+    for (const id of nextIds) {
+      const found = this.state.galleries.find((g) => g.id === id);
+      if (!found) {
+        return { ok: false, status: 400, error: `Selected sample gallery (${id}) was not found.` };
+      }
+      if (!this.isGalleryEligibleAsPublicSample(found)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `"${found.eventName}" cannot be added as a public sample because it is not published, active, and set to Unlisted access.`,
+        };
+      }
+    }
+
+    if (nextFeatured && !nextIds.includes(nextFeatured)) {
+      nextFeatured = nextIds[0] || null;
+    }
+
+    this.state.platformSettings = {
+      ...this.state.platformSettings,
+      featuredSampleGalleryId: nextFeatured,
+      sampleGalleryIds: nextIds,
+    };
+    this.persistState();
+
+    const listing = this.listSampleGalleryCandidatesForSuperAdmin();
+    return {
+      ok: true,
+      settings: this.getPlatformSettings(),
+      ...listing,
+    };
   }
 }
 

@@ -6,9 +6,13 @@ import studioPortraitImg from '../../assets/images/studio_portrait_minimal_17962
 
 interface FinalCTAProps {
   isSignedIn: boolean;
+  demoGalleryPath?: string;
 }
 
-export function FinalCTA({ isSignedIn }: FinalCTAProps) {
+export function FinalCTA({
+  isSignedIn,
+  demoGalleryPath = '/g/cebu-garden-wedding',
+}: FinalCTAProps) {
   return (
     <section
       data-testid="final-cta-section"
@@ -71,7 +75,7 @@ export function FinalCTA({ isSignedIn }: FinalCTAProps) {
           </Link>
 
           <Link
-            to="/g/cebu-garden-wedding"
+            to={demoGalleryPath}
             className="min-h-[44px] inline-flex items-center justify-center px-4 py-2 text-[14px] font-medium text-white/80 hover:text-white underline underline-offset-4 decoration-white/30 hover:decoration-white transition-colors whitespace-nowrap"
           >
             View sample gallery

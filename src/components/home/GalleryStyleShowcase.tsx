@@ -1,22 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Heart, Maximize2, Play } from 'lucide-react';
-import weddingCoverImg from '../../assets/images/wedding_cebu_hero_1796299494343.jpg';
-import weddingFirstDanceImg from '../../assets/images/wedding_first_dance_1797233742927.jpg';
-import weddingCeremonyVowsImg from '../../assets/images/wedding_ceremony_vows_1797233742236.jpg';
-import weddingCourtyardBrideImg from '../../assets/images/homepage_hero_editorial_1796365497884.jpg';
-import weddingCakeChampagneImg from '../../assets/images/wedding_cake_champagne_1797233743974.jpg';
-import weddingAisleRecessionalImg from '../../assets/images/wedding_aisle_recessional_1797233745830.jpg';
-import weddingBouquetPortraitImg from '../../assets/images/wedding_bouquet_portrait_1797233743695.jpg';
-import weddingFloralTableImg from '../../assets/images/wedding_floral_detail_1796299494768.jpg';
-import weddingDinnerToastImg from '../../assets/images/auth_split_editorial_1796365500622.jpg';
-import weddingReceptionBanquetImg from '../../assets/images/corporate_gala_editorial_1796299497060.jpg';
-import weddingCoupleBenchImg from '../../assets/images/debut_celebration_portrait_1796299495853.jpg';
-import weddingKeepsakePrintsImg from '../../assets/images/homepage_memories_stilllife_1796365498570.jpg';
-import weddingBoothCandidImg from '../../assets/images/wedding_photobooth_candid_1797233746391.jpg';
-import weddingBoothMomentImg from '../../assets/images/photobooth_strip_moment_1796299499061.jpg';
-import weddingBoothToastImg from '../../assets/images/studio_portrait_minimal_1796299497377.jpg';
-import type { GalleryDesignConfig, PublicGalleryMediaItem } from '../../types/gallery';
+import type { GalleryDesignConfig, PublicSampleGallerySummary } from '../../types/gallery';
+import {
+  PUBLIC_DEMO_GALLERY_SLUG,
+  SHOWCASE_COVER_IMAGE,
+  SHOWCASE_EVENT_SUBTITLE,
+  SHOWCASE_EVENT_TITLE,
+  SHOWCASE_PHOTOS,
+  SHOWCASE_PUBLIC_ITEMS,
+  SHOWCASE_STUDIO_NAME,
+} from '../../data/showcaseDemoGallery';
 import { distributeMasonryColumns } from '../../utils/masonryLayout';
 import { resolveGalleryTheme } from '../../utils/galleryGridUtils';
 import { useRevealOnce } from '../../hooks/useMotion';
@@ -25,173 +19,10 @@ import { PiclayaMark } from '../PiclayaLogo';
 import { GalleryLightbox } from '../gallery/GalleryLightbox';
 import { GallerySlideshow } from '../gallery/GallerySlideshow';
 
-interface ShowcasePhotoItem {
-  id: string;
-  filename: string;
-  width: number;
-  height: number;
-  aspectRatio: number;
-  src: string;
-  alt: string;
-  objectPosition?: string;
-  isPhotostrip?: boolean;
-  stripCaption?: string;
-  stripFrames?: string[];
-}
-
-const STUDIO_NAME = 'Solana Photo Co.';
-const EVENT_TITLE = 'Isabella & Mateo';
-const EVENT_SUBTITLE = 'Garden Wedding & Reception';
-
-/**
- * 12 unique, non-repeating photographs & authentic vertical 2×6 photobooth strip
- * from one cohesive garden wedding collection. The cover banner uses a dedicated
- * 13th photograph so no image repeats inside the gallery preview.
- */
-const SHOWCASE_PHOTOS: readonly ShowcasePhotoItem[] = [
-  {
-    id: 'showcase-first-dance',
-    filename: 'Isabella-Mateo-014.jpg',
-    width: 896,
-    height: 1200,
-    aspectRatio: 896 / 1200,
-    src: weddingFirstDanceImg,
-    alt: 'Newlywed couple sharing their first dance beneath glowing garden string lights',
-    objectPosition: '50% 28%',
-  },
-  {
-    id: 'showcase-ceremony-vows',
-    filename: 'Isabella-Mateo-004.jpg',
-    width: 1264,
-    height: 848,
-    aspectRatio: 1264 / 848,
-    src: weddingCeremonyVowsImg,
-    alt: 'Bride and groom exchanging vows beneath a stone floral garden arch',
-    objectPosition: '50% 35%',
-  },
-  {
-    id: 'showcase-courtyard-couple',
-    filename: 'Isabella-Mateo-008.jpg',
-    width: 896,
-    height: 1200,
-    aspectRatio: 896 / 1200,
-    src: weddingCourtyardBrideImg,
-    alt: 'Newlyweds embracing beneath sunlit stone courtyard archways',
-    objectPosition: '50% 22%',
-  },
-  {
-    id: 'showcase-cake-champagne',
-    filename: 'Isabella-Mateo-021.jpg',
-    width: 1200,
-    height: 896,
-    aspectRatio: 1200 / 896,
-    src: weddingCakeChampagneImg,
-    alt: 'Three-tier buttercream wedding cake with fresh garden roses beside crystal coupes',
-    objectPosition: '50% 45%',
-  },
-  {
-    id: 'showcase-photostrip-018',
-    filename: 'Isabella-Mateo-STRIP-018.jpg',
-    width: 600,
-    height: 1800,
-    aspectRatio: 1 / 3,
-    src: weddingBoothCandidImg,
-    alt: 'Uncut vertical 2×6 reception photobooth strip preserved in original proportions',
-    isPhotostrip: true,
-    stripCaption: 'Isabella & Mateo',
-    stripFrames: [weddingBoothCandidImg, weddingBoothMomentImg, weddingBoothToastImg],
-  },
-  {
-    id: 'showcase-aisle-recessional',
-    filename: 'Isabella-Mateo-011.jpg',
-    width: 1264,
-    height: 848,
-    aspectRatio: 1264 / 848,
-    src: weddingAisleRecessionalImg,
-    alt: 'Newlyweds walking hand in hand down the garden aisle through tossed flower petals',
-    objectPosition: '50% 35%',
-  },
-  {
-    id: 'showcase-bouquet-detail',
-    filename: 'Isabella-Mateo-003.jpg',
-    width: 896,
-    height: 1200,
-    aspectRatio: 896 / 1200,
-    src: weddingBouquetPortraitImg,
-    alt: 'Close portrait of bride holding organic blush garden rose and ranunculus bouquet',
-    objectPosition: '50% 38%',
-  },
-  {
-    id: 'showcase-floral-tablescape',
-    filename: 'Isabella-Mateo-017.jpg',
-    width: 1200,
-    height: 896,
-    aspectRatio: 1200 / 896,
-    src: weddingCoupleBenchImg,
-    alt: 'Botanical garden reception tablescape dressed with blush roses and taper candles',
-    objectPosition: '50% 48%',
-  },
-  {
-    id: 'showcase-courtyard-bride',
-    filename: 'Isabella-Mateo-012.jpg',
-    width: 896,
-    height: 1200,
-    aspectRatio: 896 / 1200,
-    src: weddingFloralTableImg,
-    alt: 'Bridal portrait under sunlit stone archways with blush garden rose bouquet',
-    objectPosition: '50% 24%',
-  },
-  {
-    id: 'showcase-dinner-toast',
-    filename: 'Isabella-Mateo-025.jpg',
-    width: 896,
-    height: 1200,
-    aspectRatio: 896 / 1200,
-    src: weddingDinnerToastImg,
-    alt: 'Black-and-white documentary reception dinner toast by candlelight',
-    objectPosition: '50% 42%',
-  },
-  {
-    id: 'showcase-keepsake-prints',
-    filename: 'Isabella-Mateo-034.jpg',
-    width: 1200,
-    height: 896,
-    aspectRatio: 1200 / 896,
-    src: weddingKeepsakePrintsImg,
-    alt: 'Printed wedding keepsake photographs and linen album arranged on a stone table',
-    objectPosition: '50% 50%',
-  },
-  {
-    id: 'showcase-reception-banquet',
-    filename: 'Isabella-Mateo-029.jpg',
-    width: 1376,
-    height: 768,
-    aspectRatio: 1376 / 768,
-    src: weddingReceptionBanquetImg,
-    alt: 'Candlelit evening reception banquet dinner filled with family and friends',
-    objectPosition: '50% 42%',
-  },
-];
-
-const SHOWCASE_PUBLIC_ITEMS: PublicGalleryMediaItem[] = SHOWCASE_PHOTOS.map((item, idx) => ({
-  id: item.id,
-  filename: item.filename,
-  mimeType: 'image/jpeg',
-  sizeBytes: 0,
-  width: item.width,
-  height: item.height,
-  takenAt: '2026-11-18T16:00:00.000Z',
-  collectionId: 'highlights',
-  sortOrder: idx,
-  isPhotostrip: Boolean(item.isPhotostrip),
-  stripCaption: item.stripCaption,
-  stripFrames: item.stripFrames,
-  thumbUrl: item.src,
-  previewUrl: item.src,
-  fallbackThumbUrl: item.src,
-  fallbackPreviewUrl: item.src,
-  downloadUrl: item.src,
-}));
+const STUDIO_NAME = SHOWCASE_STUDIO_NAME;
+const EVENT_TITLE = SHOWCASE_EVENT_TITLE;
+const EVENT_SUBTITLE = SHOWCASE_EVENT_SUBTITLE;
+const weddingCoverImg = SHOWCASE_COVER_IMAGE;
 
 const SHOWCASE_THEME = resolveGalleryTheme({
   themePreset: 'modern_white',
@@ -208,9 +39,15 @@ function getResponsiveColumnCount(viewportWidth: number): number {
 
 interface GalleryStyleShowcaseProps {
   reducedMotion: boolean;
+  demoGalleryPath?: string;
+  sampleGalleries?: PublicSampleGallerySummary[];
 }
 
-export function GalleryStyleShowcase({ reducedMotion }: GalleryStyleShowcaseProps) {
+export function GalleryStyleShowcase({
+  reducedMotion,
+  demoGalleryPath = `/g/${PUBLIC_DEMO_GALLERY_SLUG}`,
+  sampleGalleries = [],
+}: GalleryStyleShowcaseProps) {
   const sectionRef = useRef<HTMLElement | null>(null);
   const revealed = useRevealOnce(sectionRef, reducedMotion);
 
@@ -549,15 +386,35 @@ export function GalleryStyleShowcase({ reducedMotion }: GalleryStyleShowcaseProp
         </div>
 
         {/* Centered Primary Call to Action */}
-        <div className="relative z-30 mt-7 sm:mt-9 flex justify-center">
+        <div className="relative z-30 mt-7 sm:mt-9 flex flex-col items-center gap-3.5">
           <Link
-            to="/g/cebu-garden-wedding"
+            to={demoGalleryPath}
             data-testid="showcase-explore-live-cta"
             className="min-h-[50px] px-7 py-3 rounded-[12px] bg-[#7020F8] hover:bg-[#5B14DB] text-white text-[15px] font-semibold inline-flex items-center gap-2 shadow-[0_10px_28px_rgba(112,32,248,0.28)] transition-colors duration-150 whitespace-nowrap"
           >
             <span>Explore live gallery</span>
             <ArrowRight className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
           </Link>
+
+          {sampleGalleries.length > 1 && (
+            <div
+              data-testid="showcase-additional-samples"
+              className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[13px] text-[#64646E]"
+            >
+              <span>More samples:</span>
+              {sampleGalleries
+                .filter((s) => `/g/${encodeURIComponent(s.slug)}` !== demoGalleryPath)
+                .map((sample) => (
+                  <Link
+                    key={sample.id}
+                    to={`/g/${encodeURIComponent(sample.slug)}`}
+                    className="font-medium text-[#111114] hover:text-[#7020F8] underline underline-offset-4 decoration-[#DCDCE4] hover:decoration-[#7020F8] transition-colors"
+                  >
+                    {sample.eventName}
+                  </Link>
+                ))}
+            </div>
+          )}
         </div>
       </div>
 

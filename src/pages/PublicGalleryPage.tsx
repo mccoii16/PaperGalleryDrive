@@ -4,6 +4,10 @@ import { ArrowLeft, Clock, Lock, ShieldAlert, X } from 'lucide-react';
 import { GalleryRenderer } from '../components/GalleryRenderer';
 import { BrandLoadingIndicator, PiclayaLogo, PiclayaMark } from '../components/PiclayaLogo';
 import { useApp } from '../context/AppContext';
+import {
+  buildBuiltinShowcaseGalleryResponse,
+  PUBLIC_DEMO_GALLERY_SLUG,
+} from '../data/showcaseDemoGallery';
 import type { PublicGalleryMediaItem, PublicGalleryResponse } from '../types/gallery';
 import { formatEventDate } from '../utils/galleryUtils';
 
@@ -95,28 +99,41 @@ export function PublicGalleryPage() {
           return;
         }
 
+        const resolvedBody =
+          body.status === 'unavailable' && gallerySlug === PUBLIC_DEMO_GALLERY_SLUG
+            ? buildBuiltinShowcaseGalleryResponse()
+            : body;
+
         setData((prev) => {
           if (
             silentPoll &&
             prev?.status === 'ready' &&
-            body.status === 'ready' &&
+            resolvedBody.status === 'ready' &&
             prev.media &&
-            body.media
+            resolvedBody.media
           ) {
-            const added = body.media.length - prev.media.length;
+            const added = resolvedBody.media.length - prev.media.length;
             if (added > 0) {
               showToast(`${added} new photograph${added === 1 ? '' : 's'} synced`);
             }
           }
-          return body;
+          return resolvedBody;
         });
 
-        if (body.status === 'ready' && body.gallery) {
-          document.title = `${body.gallery.eventName} · ${body.gallery.config.businessName || 'Piclaya'}`;
+        if (resolvedBody.status === 'ready' && resolvedBody.gallery) {
+          document.title = `${resolvedBody.gallery.eventName} · ${resolvedBody.gallery.config.businessName || 'Piclaya'}`;
         }
       } catch {
         if (!silentPoll) {
-          setData({ status: 'unavailable', message: 'Unable to load this gallery right now.' });
+          if (gallerySlug === PUBLIC_DEMO_GALLERY_SLUG) {
+            const fallbackDemo = buildBuiltinShowcaseGalleryResponse();
+            setData(fallbackDemo);
+            if (fallbackDemo.gallery) {
+              document.title = `${fallbackDemo.gallery.eventName} · ${fallbackDemo.gallery.config.businessName || 'Piclaya'}`;
+            }
+          } else {
+            setData({ status: 'unavailable', message: 'Unable to load this gallery right now.' });
+          }
         }
       } finally {
         if (!silentPoll) {
@@ -296,6 +313,11 @@ export function PublicGalleryPage() {
     note: string;
     isPrintInquiry: boolean;
   }) => {
+    if (data?.gallery?.id === 'builtin-demo-cebu-wedding') {
+      showToast('Demo preview: favorites are saved on this device.');
+      return;
+    }
+
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (currentUser) {
       Object.assign(headers, await getAuthHeaders());

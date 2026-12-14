@@ -567,6 +567,86 @@ test('Multi-tenant SaaS: roles, tenant isolation, Drive ownership verification, 
       (updatePlatform.json?.settings as { earlyAccessBannerText: string }).earlyAccessBannerText,
       'Welcome Early Access Photographers.',
     );
+
+    // 14. Super Admin Sample Gallery Controls (RBAC + strict public eligibility)
+    const anonSamples = await apiJson(baseUrl, '/api/super-admin/sample-galleries');
+    assert.equal(anonSamples.res.status, 401);
+
+    const userSamples = await apiJson(baseUrl, '/api/super-admin/sample-galleries', {
+      token: 'tok-user-a',
+    });
+    assert.equal(userSamples.res.status, 403);
+
+    const userPutSamples = await apiJson(baseUrl, '/api/super-admin/sample-galleries', {
+      method: 'PUT',
+      token: 'tok-user-a',
+      body: { featuredSampleGalleryId: 'gal-chloe-debut' },
+    });
+    assert.equal(userPutSamples.res.status, 403);
+
+    const saSamples = await apiJson(baseUrl, '/api/super-admin/sample-galleries', {
+      token: 'tok-super-admin',
+    });
+    assert.equal(saSamples.res.status, 200);
+    const candidates = (saSamples.json?.candidates || []) as Array<{
+      id: string;
+      slug: string;
+      eligibleAsSample: boolean;
+      coverUrl: string;
+    }>;
+    assert.ok(candidates.length > 0);
+    const chloeCandidate = candidates.find((c) => c.id === 'gal-chloe-debut');
+    const ayalaCandidate = candidates.find((c) => c.id === 'gal-ayala-gala');
+    const draftCandidate = candidates.find((c) => c.slug === 'camille-ken-studio');
+    assert.equal(chloeCandidate?.eligibleAsSample, true);
+    assert.ok((chloeCandidate?.coverUrl || '').length > 0, 'Eligible gallery should include safe coverUrl');
+    assert.equal(ayalaCandidate?.eligibleAsSample, false); // password
+    assert.equal(ayalaCandidate?.coverUrl, '', 'Password-protected gallery must never expose coverUrl');
+    assert.equal(draftCandidate?.eligibleAsSample, false); // draft
+    assert.equal(draftCandidate?.coverUrl, '', 'Draft gallery must never expose coverUrl');
+
+    // Reject password-protected or draft galleries as public samples
+    const rejectPasswordSample = await apiJson(baseUrl, '/api/super-admin/sample-galleries', {
+      method: 'PUT',
+      token: 'tok-super-admin',
+      body: { featuredSampleGalleryId: 'gal-ayala-gala' },
+    });
+    assert.equal(rejectPasswordSample.res.status, 400);
+
+    // Select published unlisted galleries as homepage demo + curated samples
+    const selectSamples = await apiJson(baseUrl, '/api/super-admin/sample-galleries', {
+      method: 'PUT',
+      token: 'tok-super-admin',
+      body: {
+        featuredSampleGalleryId: 'gal-chloe-debut',
+        sampleGalleryIds: ['gal-chloe-debut', 'gal-maya-photobooth'],
+      },
+    });
+    assert.equal(selectSamples.res.status, 200);
+    assert.equal(selectSamples.json?.resolvedFeaturedSlug, 'chloe-18th-debut');
+
+    // Public site-info reflects chosen demo slug & safe sample summaries immediately
+    const updatedSiteInfo = await apiJson(baseUrl, '/api/public/site-info');
+    assert.equal(updatedSiteInfo.res.status, 200);
+    assert.equal(updatedSiteInfo.json?.featuredSampleGallerySlug, 'chloe-18th-debut');
+    const pubSamples = (updatedSiteInfo.json?.sampleGalleries || []) as Array<{
+      slug: string;
+      ownerEmail?: string;
+    }>;
+    assert.deepEqual(
+      pubSamples.map((s) => s.slug),
+      ['chloe-18th-debut', 'maya-paolo-photobooth'],
+    );
+    assert.equal(pubSamples[0]?.ownerEmail, undefined);
+
+    // Resetting restores the built-in demo slug cleanly
+    const resetSamples = await apiJson(baseUrl, '/api/super-admin/sample-galleries', {
+      method: 'PUT',
+      token: 'tok-super-admin',
+      body: { featuredSampleGalleryId: null, sampleGalleryIds: [] },
+    });
+    assert.equal(resetSamples.res.status, 200);
+    assert.equal(resetSamples.json?.resolvedFeaturedSlug, 'cebu-garden-wedding');
   } finally {
     await harness.close();
   }

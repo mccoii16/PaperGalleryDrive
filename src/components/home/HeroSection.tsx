@@ -6,9 +6,14 @@ import { HeroMotionPreview, type HeroDemoMode } from './HeroMotionPreview';
 interface HeroSectionProps {
   isSignedIn: boolean;
   reducedMotion: boolean;
+  demoGalleryPath?: string;
 }
 
-export function HeroSection({ isSignedIn, reducedMotion }: HeroSectionProps) {
+export function HeroSection({
+  isSignedIn,
+  reducedMotion,
+  demoGalleryPath = '/g/cebu-garden-wedding',
+}: HeroSectionProps) {
   const [demoMode, setDemoMode] = useState<HeroDemoMode>('motion');
 
   const animClass = reducedMotion ? '' : 'pc-fade-up';
@@ -55,7 +60,8 @@ export function HeroSection({ isSignedIn, reducedMotion }: HeroSectionProps) {
             </Link>
 
             <Link
-              to="/g/cebu-garden-wedding"
+              to={demoGalleryPath}
+              data-testid="hero-view-demo-cta"
               className="min-h-[46px] inline-flex items-center justify-center gap-2.5 px-6 py-2.5 rounded-[12px] bg-white border border-[#E7E5EF] text-[#111114] text-[15px] font-semibold hover:border-[#111114]/30 hover:bg-[#FAF9FF] transition-all duration-150 whitespace-nowrap"
             >
               <svg

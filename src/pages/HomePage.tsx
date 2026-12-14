@@ -28,23 +28,38 @@ export function HomePage() {
 
   const isSignedIn = Boolean(currentUser);
   const supportEmail = publicSiteInfo.supportEmail || '';
+  const featuredSlug = publicSiteInfo.featuredSampleGallerySlug || 'cebu-garden-wedding';
+  const demoGalleryPath = `/g/${encodeURIComponent(featuredSlug)}`;
+  const sampleGalleries = publicSiteInfo.sampleGalleries || [];
 
   return (
     <div id="top" className="min-h-screen bg-[#FAF9FF] text-[#111114] overflow-x-clip">
       <Navbar />
 
       <main>
-        <HeroSection isSignedIn={isSignedIn} reducedMotion={reducedMotion} />
+        <HeroSection
+          isSignedIn={isSignedIn}
+          reducedMotion={reducedMotion}
+          demoGalleryPath={demoGalleryPath}
+        />
         <HowItWorks reducedMotion={reducedMotion} />
-        <GalleryStyleShowcase reducedMotion={reducedMotion} />
+        <GalleryStyleShowcase
+          reducedMotion={reducedMotion}
+          demoGalleryPath={demoGalleryPath}
+          sampleGalleries={sampleGalleries}
+        />
         <FeatureShowcase />
         <UseCases />
         <PricingSection reducedMotion={reducedMotion} isSignedIn={isSignedIn} />
         <FAQSection reducedMotion={reducedMotion} />
-        <FinalCTA isSignedIn={isSignedIn} />
+        <FinalCTA isSignedIn={isSignedIn} demoGalleryPath={demoGalleryPath} />
       </main>
 
-      <Footer supportEmail={supportEmail} onOpenLegal={setLegalModal} />
+      <Footer
+        supportEmail={supportEmail}
+        demoGalleryPath={demoGalleryPath}
+        onOpenLegal={setLegalModal}
+      />
 
       {/* Accessible Legal Modal */}
       {legalModal && (

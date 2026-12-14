@@ -78,6 +78,8 @@ export interface PlatformSettings {
   maxZipMb: number;
   supportEmail: string;
   publicBaseUrl: string;
+  featuredSampleGalleryId: string | null;
+  sampleGalleryIds: string[];
 }
 
 export interface DriveFolderAuthorization {
@@ -140,6 +142,15 @@ export interface PendingEmailAssignment {
   claimedByUid?: string;
 }
 
+export interface PublicSampleGallerySummary {
+  id: string;
+  slug: string;
+  eventName: string;
+  eventDate: string;
+  category: EventCategory | '';
+  photoCount: number;
+}
+
 export interface PublicSiteInfo {
   appName: string;
   brandingTagline: string;
@@ -154,6 +165,8 @@ export interface PublicSiteInfo {
   facebookUrl: string;
   messengerUrl: string;
   footerMessage: string;
+  featuredSampleGallerySlug?: string;
+  sampleGalleries?: PublicSampleGallerySummary[];
 }
 
 export interface GalleryDesignConfig {
@@ -531,4 +544,29 @@ export interface SuperAdminUserSummary {
   photoCount: number;
   totalVisits: number;
   totalDownloads: number;
+}
+
+export interface SuperAdminPaymentGatewayStatus {
+  configured: boolean;
+  mode: PayMongoMode;
+  paymentMethods: string[];
+}
+
+export interface SuperAdminSampleCandidate {
+  id: string;
+  slug: string;
+  eventName: string;
+  clientName: string;
+  eventDate: string;
+  category: EventCategory | '';
+  status: GalleryStatus;
+  accessMode: AccessMode;
+  photoCount: number;
+  ownerEmail: string;
+  ownerName: string;
+  isExpired: boolean;
+  eligibleAsSample: boolean;
+  isSample: boolean;
+  isFeaturedSample: boolean;
+  coverUrl: string;
 }

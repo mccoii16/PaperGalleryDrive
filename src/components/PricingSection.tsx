@@ -14,6 +14,7 @@ import {
   getPackageDisplayPrice,
 } from '../data/pricingPackages';
 import { useRevealOnce } from '../hooks/useMotion';
+import { SHOW_PUBLIC_PRICING } from '../config/publicSiteFlags';
 
 interface PricingSectionProps {
   reducedMotion: boolean;
@@ -80,6 +81,45 @@ export function PricingSection({ reducedMotion, isSignedIn }: PricingSectionProp
 
   const eventPassDisplay = getPackageDisplayPrice(EVENT_PASS_PACKAGE, billingPeriod, referenceDate);
   const startDestination = isSignedIn ? '/dashboard' : '/register';
+
+  if (!SHOW_PUBLIC_PRICING) {
+    return (
+      <section
+        id="pricing"
+        ref={sectionRef}
+        data-testid="early-access-section"
+        aria-labelledby="early-access-heading"
+        className="scroll-mt-24 bg-white text-[#111114] py-20 sm:py-28 px-5 sm:px-8 border-t border-[#E7E5EF]"
+      >
+        <div className="max-w-[920px] mx-auto">
+          <div
+            style={cardRevealStyle(0)}
+            className="rounded-2xl bg-[#FAF9FF] border border-[#E7E5EF] px-6 py-12 sm:px-12 sm:py-16 text-center transition-[opacity,transform] duration-300 ease-out"
+          >
+            <h2
+              id="early-access-heading"
+              className="text-[clamp(2.125rem,4vw,3.5rem)] font-bold leading-[1.06] tracking-[-0.045em] text-[#111114]"
+            >
+              Free early access.
+            </h2>
+            <p className="mt-4 text-[16px] sm:text-[18px] leading-[1.6] text-[#53535F] max-w-[540px] mx-auto">
+              Create a gallery from Google Drive. No payment or credit card required.
+            </p>
+            <div className="mt-8 flex justify-center">
+              <Link
+                to={startDestination}
+                data-testid="cta-early-access"
+                className="min-h-[48px] inline-flex items-center justify-center gap-2 px-7 py-3 rounded-[12px] bg-[#7020F8] text-white text-[15px] font-semibold shadow-[0_8px_24px_rgba(112,32,248,0.24)] hover:bg-[#5814D4] transition-colors duration-150 whitespace-nowrap"
+              >
+                <span>Create a free gallery</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section

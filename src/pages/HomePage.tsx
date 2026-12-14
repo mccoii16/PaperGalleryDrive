@@ -14,6 +14,7 @@ import { PricingSection } from '../components/PricingSection';
 import { FAQSection } from '../components/home/FAQSection';
 import { FinalCTA } from '../components/home/FinalCTA';
 import { Footer } from '../components/home/Footer';
+import { getPublicTermsAccessCopy, SHOW_PUBLIC_PRICING } from '../config/publicSiteFlags';
 
 export function HomePage({ legalModal }: { legalModal?: 'privacy' | 'terms' }) {
   const { currentUser, publicSiteInfo } = useApp();
@@ -137,10 +138,7 @@ export function HomePage({ legalModal }: { legalModal?: 'privacy' | 'terms' }) {
                     archive, password-protect, or disconnect any gallery from your dashboard at any
                     time.
                   </p>
-                  <p>
-                    Available features are free during early access. When paid plans are used,
-                    prepaid periods apply with manual renewal and no automatic recurring charges.
-                  </p>
+                  <p>{getPublicTermsAccessCopy(SHOW_PUBLIC_PRICING)}</p>
                 </>
               )}
             </div>

@@ -17,7 +17,7 @@ import {
 import { isSafeInternalPath } from '../utils/galleryUtils';
 import {
   AUTH_PASSWORD_MIN_LENGTH,
-  formatFreePlanSubtitle,
+  formatPublicSignupSubtitle,
   hasValidationErrors,
   validateConfirmPassword,
   validateEmail,
@@ -193,7 +193,7 @@ export function RegisterPage() {
   const registrationClosed = !publicSiteInfo.registrationOpen;
 
   return (
-    <AuthLayout title="Create your account" description={formatFreePlanSubtitle()}>
+    <AuthLayout title="Create your account" description={formatPublicSignupSubtitle()}>
       {registrationClosed && (
         <AuthAlert tone="error" className="mb-5">
           New account registration is currently paused by the platform administrator.

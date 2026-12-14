@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { getPublicFreeFaqAnswer, SHOW_PUBLIC_PRICING } from '../../config/publicSiteFlags';
 
 interface FAQSectionProps {
   reducedMotion: boolean;
@@ -44,7 +45,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'Is Piclaya free?',
-    a: 'All available features are free during early access, with no payment required today. When paid plans launch, you can continue on the Free plan or choose a prepaid Freelancer or Event Pass option.',
+    a: getPublicFreeFaqAnswer(SHOW_PUBLIC_PRICING),
   },
 ] as const;
 

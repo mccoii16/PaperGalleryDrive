@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { PiclayaLogo } from '../PiclayaLogo';
+import { getPublicPricingNavLabel, SHOW_PUBLIC_PRICING } from '../../config/publicSiteFlags';
 
 interface FooterProps {
   supportEmail?: string;
@@ -51,7 +52,7 @@ export function Footer({
               </li>
               <li>
                 <a href="#pricing" className="hover:text-[#111114] transition-colors">
-                  Pricing
+                  {getPublicPricingNavLabel(SHOW_PUBLIC_PRICING)}
                 </a>
               </li>
             </ul>

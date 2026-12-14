@@ -18,7 +18,6 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
-  initializeFirestore,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
@@ -31,24 +30,9 @@ const authDomain = typeof window !== 'undefined' && window.location.origin === '
   : firebaseConfig.authDomain;
 const app = initializeApp({ ...firebaseConfig, authDomain });
 
-function createFirestoreDb() {
-  try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: {
-          timeoutSeconds: 20,
-        },
-      },
-      firebaseConfig.firestoreDatabaseId,
-    );
-  } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  }
-}
-
-export const db = createFirestoreDb();
+// Uses Firestore's default streaming transport with built-in experimentalAutoDetectLongPolling
+// (avoids forced 20s xmlhttp long-polling stalls that trigger 10s offline timeouts).
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -107,25 +91,51 @@ export function handleFirestoreError(
 
 export let firebaseConnectivityState: 'checking' | 'connected' | 'offline' = 'checking';
 
+let inFlightConnectivityCheck: Promise<'connected' | 'offline'> | null = null;
+
 export async function testFirestoreConnection(): Promise<'connected' | 'offline'> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    firebaseConnectivityState = 'connected';
-    return 'connected';
-  } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      firebaseConnectivityState = 'offline';
-      return 'offline';
-    }
-    // Permission denied on /test/connection confirms Firestore endpoint is reachable
-    firebaseConnectivityState = 'connected';
-    return 'connected';
+  if (inFlightConnectivityCheck) {
+    return inFlightConnectivityCheck;
   }
+
+  inFlightConnectivityCheck = (async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      firebaseConnectivityState = 'offline';
+      return 'offline' as const;
+    }
+
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      firebaseConnectivityState = 'connected';
+      return 'connected' as const;
+    } catch (error) {
+      if (error instanceof Error && error.message.toLowerCase().includes('the client is offline')) {
+        console.error('Please check your Firebase configuration.');
+        firebaseConnectivityState = 'offline';
+        return 'offline' as const;
+      }
+      // Permission denied on /test/connection confirms Firestore endpoint is reachable
+      firebaseConnectivityState = 'connected';
+      return 'connected' as const;
+    }
+  })().finally(() => {
+    inFlightConnectivityCheck = null;
+  });
+
+  return inFlightConnectivityCheck;
 }
 
-// Run startup connectivity check
-void testFirestoreConnection();
+// Run startup connectivity check once initial page resources settle so it does not compete with module loading
+if (typeof window !== 'undefined') {
+  const runCheck = () => {
+    void testFirestoreConnection();
+  };
+  if (document.readyState === 'complete') {
+    window.setTimeout(runCheck, 0);
+  } else {
+    window.addEventListener('load', runCheck, { once: true });
+  }
+}
 
 export function formatFirebaseAuthError(error: unknown): string {
   const code =

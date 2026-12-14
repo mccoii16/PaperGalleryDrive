@@ -1,4 +1,5 @@
 import { SERVER_PLAN_CATALOG } from '../../shared/planCatalog';
+import { SHOW_PUBLIC_PRICING } from '../config/publicSiteFlags';
 
 export const AUTH_PASSWORD_MIN_LENGTH = 8;
 
@@ -13,6 +14,17 @@ export function formatFreePlanSubtitle(): string {
   const limit = getFreePlanGalleryAllowance();
   const noun = limit === 1 ? 'active gallery' : 'active galleries';
   return `Start free with ${limit} ${noun}. No credit card needed.`;
+}
+
+export function formatPublicSignupSubtitle(
+  showPublicPricing: boolean = SHOW_PUBLIC_PRICING,
+): string {
+  if (showPublicPricing) {
+    return formatFreePlanSubtitle();
+  }
+  const limit = getFreePlanGalleryAllowance();
+  const noun = limit === 1 ? 'active gallery' : 'active galleries';
+  return `Free during early access with up to ${limit} ${noun}. No payment or credit card required.`;
 }
 
 export function validateName(value: string): string | null {

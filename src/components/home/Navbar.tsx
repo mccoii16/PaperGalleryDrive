@@ -12,12 +12,13 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PiclayaLogo } from '../PiclayaLogo';
+import { getPublicPricingNavLabel, SHOW_PUBLIC_PRICING } from '../../config/publicSiteFlags';
 
 const NAV_LINKS = [
   { label: 'How it works', href: '#how-it-works' },
   { label: 'Gallery preview', href: '#gallery-styles' },
   { label: 'Features', href: '#features' },
-  { label: 'Pricing', href: '#pricing' },
+  { label: getPublicPricingNavLabel(SHOW_PUBLIC_PRICING), href: '#pricing' },
   { label: 'FAQ', href: '#faq' },
 ] as const;
 

@@ -27,7 +27,12 @@ import {
   verifyGallerySessionToken,
   verifyMediaAccessToken,
 } from './security.js';
-import { verifyFirebaseIdToken, type VerifiedFirebaseToken } from './firebaseAuth.js';
+import {
+  deleteFirebaseAuthUser,
+  verifyFirebaseIdToken,
+  type FirebaseAuthDeleteResult,
+  type VerifiedFirebaseToken,
+} from './firebaseAuth.js';
 import {
   createEnvPayMongoAdapter,
   parsePayMongoWebhookEvent,
@@ -67,6 +72,7 @@ export interface CreateApiAppOptions {
   drive?: ApiDriveAdapter;
   paymongo?: PayMongoAdapter;
   verifyIdToken?: (token: string) => Promise<VerifiedFirebaseToken | null>;
+  deleteFirebaseUser?: (uid: string) => Promise<FirebaseAuthDeleteResult>;
   autoSyncCooldownMs?: number;
   now?: () => Date;
 }
@@ -111,6 +117,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   const drive: ApiDriveAdapter = options.drive || (driveProvider as unknown as ApiDriveAdapter);
   const paymongo: PayMongoAdapter = options.paymongo || createEnvPayMongoAdapter();
   const verifyIdTokenFn = options.verifyIdToken || verifyFirebaseIdToken;
+  const deleteFirebaseUserFn = options.deleteFirebaseUser || deleteFirebaseAuthUser;
   const getNowIso = () => (options.now ? options.now() : new Date()).toISOString();
   const getNowEpochSeconds = () => Math.floor((options.now ? options.now().getTime() : Date.now()) / 1000);
   const autoSyncCooldownMs =
@@ -1761,6 +1768,30 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
     await store.flushPersistence();
     res.json({ ok: true, user: result.user });
+  });
+
+  app.delete('/api/super-admin/users/:uid', async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+
+    const targetUid = String(req.params.uid || '').trim();
+    const result = store.deleteUserBySuperAdmin(admin.uid, targetUid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    await store.flushPersistence();
+    const firebaseAuth = await deleteFirebaseUserFn(result.deletedUser.uid);
+
+    res.json({
+      ok: true,
+      deletedUser: result.deletedUser,
+      deletedGalleryCount: result.deletedGalleryCount,
+      firebaseAuthDeleted: firebaseAuth.deleted,
+      firebaseAuthConfigured: firebaseAuth.configured,
+      ...(firebaseAuth.error ? { firebaseAuthWarning: firebaseAuth.error } : {}),
+    });
   });
 
   app.get('/api/super-admin/plans', async (req, res) => {

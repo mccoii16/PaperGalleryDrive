@@ -115,12 +115,17 @@ async function createPublicBetaTestServer(initialNowIso = '2026-06-01T10:00:00.0
     },
   };
 
+  const firebaseAuthDeletedUids: string[] = [];
   const app = createApiApp({
     store,
     drive: mockDrive,
     paymongo: mockPayMongo,
     now: () => new Date(currentNow.getTime()),
     verifyIdToken: async (token: string) => tokens[token] || null,
+    deleteFirebaseUser: async (uid: string) => {
+      firebaseAuthDeletedUids.push(uid);
+      return { configured: true, attempted: true, deleted: true };
+    },
   });
 
   const server = await new Promise<import('http').Server>((resolve) => {
@@ -220,6 +225,7 @@ async function createPublicBetaTestServer(initialNowIso = '2026-06-01T10:00:00.0
   return {
     baseUrl,
     store,
+    firebaseAuthDeletedUids,
     advanceMinutes: (minutes: number) => {
       currentNow = new Date(currentNow.getTime() + minutes * 60 * 1000);
     },
@@ -525,6 +531,124 @@ test('Authenticated feedback submission, path sanitization, rate limiting, and S
     };
     assert.equal(overviewRes.overview.totalFeedbackCount, 6);
     assert.equal(overviewRes.overview.openFeedbackCount, 5);
+  } finally {
+    await h.close();
+  }
+});
+
+test('Super Admin can permanently delete a regular user and cascade-clean their galleries, samples, and feedback while protecting Super Admin accounts', async () => {
+  const h = await createPublicBetaTestServer();
+  try {
+    // Bootstrap Super Admin and regular user
+    await fetch(`${h.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-super', 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    await fetch(`${h.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-user', 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+
+    // Regular user creates a published gallery + submits feedback; Super Admin also has a gallery
+    const userGalRes = await h.createGallery('tok-user', 'elena-delete-me', 'published');
+    assert.equal(userGalRes.status, 201);
+    const userGalId = (userGalRes.body.gallery as { id: string }).id;
+
+    const adminGalRes = await h.createGallery('tok-super', 'admin-keep-me', 'published');
+    assert.equal(adminGalRes.status, 201);
+
+    // Feature the user's gallery as a homepage sample so we verify sample scrubbing on delete
+    const sampleRes = await fetch(`${h.baseUrl}/api/super-admin/sample-galleries`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer tok-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        featuredSampleGalleryId: userGalId,
+        sampleGalleryIds: [userGalId],
+      }),
+    });
+    assert.equal(sampleRes.status, 200);
+
+    const fbRes = await fetch(`${h.baseUrl}/api/feedback`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-user', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        category: 'feedback',
+        subject: 'Sample feedback before deletion',
+        description: 'This feedback belongs to the user who will be deleted.',
+      }),
+    });
+    assert.equal(fbRes.status, 201);
+
+    // 1. Regular user cannot delete any account (403)
+    const userDeleteDenied = await fetch(`${h.baseUrl}/api/super-admin/users/uid-super-beta`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-user' },
+    });
+    assert.equal(userDeleteDenied.status, 403);
+
+    // 2. Super Admin cannot delete themselves (400)
+    const selfDeleteBlocked = await fetch(`${h.baseUrl}/api/super-admin/users/uid-super-beta`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-super' },
+    });
+    assert.equal(selfDeleteBlocked.status, 400);
+
+    // 3. Deleting missing user returns 404
+    const missingDelete = await fetch(`${h.baseUrl}/api/super-admin/users/uid-nonexistent`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-super' },
+    });
+    assert.equal(missingDelete.status, 404);
+
+    // 4. Super Admin permanently deletes the regular user
+    const deleteRes = await fetch(`${h.baseUrl}/api/super-admin/users/uid-user-beta`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-super' },
+    });
+    assert.equal(deleteRes.status, 200);
+    const deleteBody = (await deleteRes.json()) as {
+      ok: boolean;
+      deletedUser: { uid: string; email: string };
+      deletedGalleryCount: number;
+      firebaseAuthDeleted: boolean;
+    };
+    assert.equal(deleteBody.ok, true);
+    assert.equal(deleteBody.deletedUser.uid, 'uid-user-beta');
+    assert.equal(deleteBody.deletedGalleryCount, 1);
+    assert.equal(deleteBody.firebaseAuthDeleted, true);
+    assert.deepEqual(h.firebaseAuthDeletedUids, ['uid-user-beta']);
+
+    // 5. User, their gallery, their feedback, and sample reference are removed; Super Admin gallery remains intact
+    const usersAfter = (await (
+      await fetch(`${h.baseUrl}/api/super-admin/users`, {
+        headers: { Authorization: 'Bearer tok-super' },
+      })
+    ).json()) as { users: Array<{ profile: { uid: string } }> };
+    assert.equal(usersAfter.users.some((u) => u.profile.uid === 'uid-user-beta'), false);
+
+    const feedbackAfter = (await (
+      await fetch(`${h.baseUrl}/api/super-admin/feedback`, {
+        headers: { Authorization: 'Bearer tok-super' },
+      })
+    ).json()) as { feedback: Array<{ userId: string }> };
+    assert.equal(feedbackAfter.feedback.some((f) => f.userId === 'uid-user-beta'), false);
+
+    const deletedGalPublic = await fetch(`${h.baseUrl}/api/public/galleries/elena-delete-me`);
+    const deletedGalBody = (await deletedGalPublic.json()) as { status?: string };
+    assert.ok(deletedGalPublic.status === 404 || deletedGalBody.status === 'unavailable');
+
+    const adminGalPublic = await fetch(`${h.baseUrl}/api/public/galleries/admin-keep-me`);
+    assert.equal(adminGalPublic.status, 200);
+
+    const samplesAfter = (await (
+      await fetch(`${h.baseUrl}/api/super-admin/sample-galleries`, {
+        headers: { Authorization: 'Bearer tok-super' },
+      })
+    ).json()) as { featuredSampleGalleryId: string | null; sampleGalleryIds: string[] };
+    assert.equal(samplesAfter.featuredSampleGalleryId, null);
+    assert.deepEqual(samplesAfter.sampleGalleryIds, []);
   } finally {
     await h.close();
   }

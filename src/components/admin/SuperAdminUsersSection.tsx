@@ -8,6 +8,7 @@ import {
   MoreHorizontal,
   Search,
   Shield,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ interface SuperAdminUsersSectionProps {
     uid: string,
     patch: { status?: 'active' | 'suspended'; planId?: string },
   ) => Promise<boolean>;
+  onDeleteUser: (uid: string) => Promise<boolean>;
 }
 
 type SortKey = 'newest' | 'name' | 'galleries' | 'visits';
@@ -44,6 +46,7 @@ export function SuperAdminUsersSection({
   currentUserUid,
   busyUserId,
   onUpdateUser,
+  onDeleteUser,
 }: SuperAdminUsersSectionProps) {
   const [search, setSearch] = useState('');
   const [planFilter, setPlanFilter] = useState<string>('all');
@@ -53,6 +56,8 @@ export function SuperAdminUsersSection({
   const [drawerUserUid, setDrawerUserUid] = useState<string | null>(null);
   const [drawerPlanId, setDrawerPlanId] = useState<string>('');
   const [confirmSuspendUser, setConfirmSuspendUser] = useState<SuperAdminUserSummary | null>(null);
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<SuperAdminUserSummary | null>(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
   const planNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -74,12 +79,17 @@ export function SuperAdminUsersSection({
   }, [drawerUser]);
 
   useEffect(() => {
-    if (!openMenuUid && !drawerUserUid && !confirmSuspendUser) return;
+    if (!openMenuUid && !drawerUserUid && !confirmSuspendUser && !confirmDeleteUser) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenMenuUid(null);
-        if (confirmSuspendUser) {
-          setConfirmSuspendUser(null);
+        if (confirmDeleteUser) {
+          if (!busyUserId) {
+            setConfirmDeleteUser(null);
+            setDeleteConfirmText('');
+          }
+        } else if (confirmSuspendUser) {
+          if (!busyUserId) setConfirmSuspendUser(null);
         } else {
           setDrawerUserUid(null);
         }
@@ -96,7 +106,7 @@ export function SuperAdminUsersSection({
       window.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handleMouseDown);
     };
-  }, [openMenuUid, drawerUserUid, confirmSuspendUser]);
+  }, [openMenuUid, drawerUserUid, confirmSuspendUser, confirmDeleteUser, busyUserId]);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -135,6 +145,26 @@ export function SuperAdminUsersSection({
     const ok = await onUpdateUser(p.uid, { status: nextStatus });
     if (ok) {
       setConfirmSuspendUser(null);
+    }
+  };
+
+  const openDeleteDialog = (user: SuperAdminUserSummary) => {
+    setOpenMenuUid(null);
+    setDeleteConfirmText('');
+    setConfirmDeleteUser(user);
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!confirmDeleteUser) return;
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') return;
+    const targetUid = confirmDeleteUser.profile.uid;
+    const ok = await onDeleteUser(targetUid);
+    if (ok) {
+      setConfirmDeleteUser(null);
+      setDeleteConfirmText('');
+      if (drawerUserUid === targetUid) {
+        setDrawerUserUid(null);
+      }
     }
   };
 
@@ -409,6 +439,17 @@ export function SuperAdminUsersSection({
                                         </>
                                       )}
                                     </button>
+                                    {p.role !== 'super_admin' && (
+                                      <button
+                                        role="menuitem"
+                                        type="button"
+                                        onClick={() => openDeleteDialog(u)}
+                                        className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13px] font-medium text-[#DC2626] dark:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#3A161A]/60 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                        <span>Delete account</span>
+                                      </button>
+                                    )}
                                   </>
                                 )}
                               </div>
@@ -478,17 +519,29 @@ export function SuperAdminUsersSection({
                       View details
                     </button>
                     {!isSelf && (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmSuspendUser(u)}
-                        className={`h-10 px-3.5 rounded-[10px] border text-[13px] font-semibold cursor-pointer ${
-                          p.status === 'active'
-                            ? 'border-[#FECACA] dark:border-[#7F1D1D] text-[#DC2626] dark:text-[#F87171]'
-                            : 'border-[#BBF7D0] dark:border-[#14532D] text-[#16A34A] dark:text-[#4ADE80]'
-                        }`}
-                      >
-                        {p.status === 'active' ? 'Suspend' : 'Reactivate'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmSuspendUser(u)}
+                          className={`h-10 px-3.5 rounded-[10px] border text-[13px] font-semibold cursor-pointer ${
+                            p.status === 'active'
+                              ? 'border-[#FECACA] dark:border-[#7F1D1D] text-[#DC2626] dark:text-[#F87171]'
+                              : 'border-[#BBF7D0] dark:border-[#14532D] text-[#16A34A] dark:text-[#4ADE80]'
+                          }`}
+                        >
+                          {p.status === 'active' ? 'Suspend' : 'Reactivate'}
+                        </button>
+                        {p.role !== 'super_admin' && (
+                          <button
+                            type="button"
+                            onClick={() => openDeleteDialog(u)}
+                            aria-label={`Delete ${p.fullName || p.email}`}
+                            className="h-10 w-10 rounded-[10px] border border-[#FECACA] dark:border-[#7F1D1D] text-[#DC2626] dark:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#3A161A]/60 inline-flex items-center justify-center cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </article>
@@ -644,7 +697,7 @@ export function SuperAdminUsersSection({
             </div>
 
             {drawerUser.profile.uid !== currentUserUid && (
-              <div className="p-6 border-t border-[#EFEFF5] dark:border-[#262730]">
+              <div className="p-6 border-t border-[#EFEFF5] dark:border-[#262730] space-y-2.5">
                 <button
                   type="button"
                   disabled={busyUserId === drawerUser.profile.uid}
@@ -667,6 +720,17 @@ export function SuperAdminUsersSection({
                     </>
                   )}
                 </button>
+                {drawerUser.profile.role !== 'super_admin' && (
+                  <button
+                    type="button"
+                    disabled={busyUserId === drawerUser.profile.uid}
+                    onClick={() => openDeleteDialog(drawerUser)}
+                    className="w-full h-11 rounded-[10px] bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-[#3A161A]/50 dark:hover:bg-[#3A161A] border border-[#FECACA] dark:border-[#7F1D1D] text-[#B91C1C] dark:text-[#FCA5A5] text-[14px] font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-45"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    <span>Delete account</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -725,6 +789,93 @@ export function SuperAdminUsersSection({
                 <span>
                   {confirmSuspendUser.profile.status === 'active' ? 'Suspend' : 'Reactivate'}
                 </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent Delete User Confirmation Modal */}
+      {confirmDeleteUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-confirm-title"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[#111114]/50 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busyUserId) {
+              setConfirmDeleteUser(null);
+              setDeleteConfirmText('');
+            }
+          }}
+        >
+          <div className="pc-menu-pop w-full max-w-[440px] rounded-[16px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35] shadow-[0_24px_60px_rgba(17,17,20,0.24)] p-6 space-y-5">
+            <div className="space-y-2">
+              <div className="w-10 h-10 rounded-full bg-[#FEF2F2] dark:bg-[#3A161A] border border-[#FECACA] dark:border-[#7F1D1D] flex items-center justify-center">
+                <Trash2 className="w-4 h-4 text-[#DC2626] dark:text-[#F87171]" aria-hidden="true" />
+              </div>
+              <h3
+                id="delete-confirm-title"
+                className="text-[19px] font-semibold tracking-[-0.02em] text-[#111114] dark:text-[#F4F4F8]"
+              >
+                Delete this account permanently?
+              </h3>
+              <p className="text-[14px] text-[#60606F] dark:text-[#A1A1B2] leading-relaxed">
+                This will permanently remove{' '}
+                <span className="font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                  {confirmDeleteUser.profile.fullName || confirmDeleteUser.profile.email}
+                </span>{' '}
+                ({confirmDeleteUser.profile.email}), along with{' '}
+                <span className="font-semibold text-[#111114] dark:text-[#F4F4F8]">
+                  {confirmDeleteUser.galleryCount}{' '}
+                  {confirmDeleteUser.galleryCount === 1 ? 'gallery' : 'galleries'}
+                </span>
+                , settings, analytics, and feedback submissions from Piclaya. Their original Google
+                Drive files will not be affected.
+              </p>
+            </div>
+
+            <label className="block space-y-1.5">
+              <span className="text-[13px] font-medium text-[#60606F] dark:text-[#A1A1B2]">
+                Type <span className="font-semibold text-[#111114] dark:text-[#F4F4F8]">DELETE</span> to confirm
+              </span>
+              <input
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="DELETE"
+                autoComplete="off"
+                autoFocus
+                disabled={busyUserId === confirmDeleteUser.profile.uid}
+                className="w-full h-11 px-3.5 rounded-[10px] text-[14px] bg-white dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] text-[#111114] dark:text-[#F4F4F8] placeholder:text-[#858591] focus:border-[#DC2626]"
+              />
+            </label>
+
+            <div className="flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={busyUserId === confirmDeleteUser.profile.uid}
+                onClick={() => {
+                  setConfirmDeleteUser(null);
+                  setDeleteConfirmText('');
+                }}
+                className="h-11 px-4 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] text-[14px] font-medium text-[#111114] dark:text-[#F4F4F8] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  busyUserId === confirmDeleteUser.profile.uid ||
+                  deleteConfirmText.trim().toUpperCase() !== 'DELETE'
+                }
+                onClick={() => void handleConfirmDeleteUser()}
+                className="h-11 px-5 rounded-[10px] bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-45 text-white text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {busyUserId === confirmDeleteUser.profile.uid && (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                )}
+                <span>Delete permanently</span>
               </button>
             </div>
           </div>

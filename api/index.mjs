@@ -3725,6 +3725,88 @@ var GalleryServerStore = class {
     this.persistState();
     return { ok: true, user: { ...user } };
   }
+  deleteUserBySuperAdmin(actorUid, targetUid) {
+    const cleanTargetUid = String(targetUid || "").trim();
+    if (!cleanTargetUid) {
+      return { ok: false, status: 400, error: "Missing user account ID." };
+    }
+    const user = this.getUserByUid(cleanTargetUid);
+    if (!user) {
+      return { ok: false, status: 404, error: "User account not found." };
+    }
+    if (cleanTargetUid === actorUid) {
+      return {
+        ok: false,
+        status: 400,
+        error: "You cannot delete your own Super Administrator account."
+      };
+    }
+    if (user.role === "super_admin" || isAdminEmail(user.email)) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Super Administrator accounts cannot be deleted from the console."
+      };
+    }
+    const normalizedUserEmail = normalizeEmail(user.email);
+    const deletedGalleryIds = new Set(
+      this.state.galleries.filter((g) => g.ownerId === cleanTargetUid).map((g) => g.id)
+    );
+    this.state.users = this.state.users.filter((u) => u.uid !== cleanTargetUid);
+    delete this.state.workspaceSettingsByUser[cleanTargetUid];
+    this.state.driveAuthorizations = this.state.driveAuthorizations.filter(
+      (a) => a.ownerId !== cleanTargetUid
+    );
+    this.state.galleries = this.state.galleries.filter((g) => !deletedGalleryIds.has(g.id));
+    this.state.collections = this.state.collections.filter(
+      (c) => !deletedGalleryIds.has(c.galleryId)
+    );
+    this.state.media = this.state.media.filter((m) => !deletedGalleryIds.has(m.galleryId));
+    this.state.favorites = this.state.favorites.filter(
+      (f) => !deletedGalleryIds.has(f.galleryId)
+    );
+    for (const gid of deletedGalleryIds) {
+      delete this.state.analyticsByGallery[gid];
+    }
+    this.state.billingOrders = this.state.billingOrders.filter(
+      (o) => o.ownerId !== cleanTargetUid
+    );
+    this.state.billingPayments = this.state.billingPayments.filter(
+      (p) => p.ownerId !== cleanTargetUid
+    );
+    this.state.eventPasses = this.state.eventPasses.filter(
+      (ep) => ep.ownerId !== cleanTargetUid && !deletedGalleryIds.has(ep.galleryId)
+    );
+    this.state.feedback = this.state.feedback.filter((f) => f.userId !== cleanTargetUid);
+    this.state.memberships = this.state.memberships.filter(
+      (m) => m.userId !== cleanTargetUid && !deletedGalleryIds.has(m.galleryId)
+    );
+    this.state.invitations = this.state.invitations.filter(
+      (inv) => !deletedGalleryIds.has(inv.galleryId)
+    );
+    this.state.pendingEmailAssignments = this.state.pendingEmailAssignments.filter(
+      (a) => !deletedGalleryIds.has(a.galleryId) && a.claimedByUid !== cleanTargetUid && (!normalizedUserEmail || a.normalizedEmail !== normalizedUserEmail)
+    );
+    if (deletedGalleryIds.size > 0) {
+      const currentSamples = Array.isArray(this.state.platformSettings.sampleGalleryIds) ? this.state.platformSettings.sampleGalleryIds : [];
+      this.state.platformSettings.sampleGalleryIds = currentSamples.filter(
+        (id) => !deletedGalleryIds.has(id)
+      );
+      if (this.state.platformSettings.featuredSampleGalleryId && deletedGalleryIds.has(this.state.platformSettings.featuredSampleGalleryId)) {
+        this.state.platformSettings.featuredSampleGalleryId = this.state.platformSettings.sampleGalleryIds[0] || null;
+      }
+    }
+    this.persistState();
+    return {
+      ok: true,
+      deletedUser: {
+        uid: user.uid,
+        email: user.email,
+        fullName: user.fullName
+      },
+      deletedGalleryCount: deletedGalleryIds.size
+    };
+  }
   listSampleGalleryCandidatesForSuperAdmin() {
     const p = this.state.platformSettings;
     const sampleSet = new Set(Array.isArray(p.sampleGalleryIds) ? p.sampleGalleryIds : []);
@@ -4475,6 +4557,90 @@ async function verifyFirebaseIdToken(token) {
     return null;
   }
 }
+function resolveFirebaseAdminCredentials() {
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (parsed.client_email && parsed.private_key) {
+        return {
+          clientEmail: parsed.client_email.trim(),
+          privateKey: parsed.private_key.replace(/\\n/g, "\n"),
+          projectId: parsed.project_id?.trim()
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || "").trim();
+  const privateKey = (process.env.FIREBASE_PRIVATE_KEY || "").replace(/\\n/g, "\n").trim();
+  if (clientEmail && privateKey) {
+    return { clientEmail, privateKey };
+  }
+  return null;
+}
+async function deleteFirebaseAuthUser(uid) {
+  const cleanUid = (uid || "").trim();
+  if (!cleanUid) {
+    return { configured: false, attempted: false, deleted: false, error: "Missing user UID." };
+  }
+  const creds = resolveFirebaseAdminCredentials();
+  if (!creds) {
+    return { configured: false, attempted: false, deleted: false };
+  }
+  try {
+    const { google } = await import("googleapis");
+    const auth = new google.auth.JWT({
+      email: creds.clientEmail,
+      key: creds.privateKey,
+      scopes: ["https://www.googleapis.com/auth/identitytoolkit"]
+    });
+    const tokenResponse = await auth.getAccessToken();
+    const accessToken = typeof tokenResponse === "string" ? tokenResponse : tokenResponse?.token || "";
+    if (!accessToken) {
+      return {
+        configured: true,
+        attempted: true,
+        deleted: false,
+        error: "Unable to obtain Google Identity Toolkit access token."
+      };
+    }
+    const projectId = creds.projectId || resolveFirebaseProjectId();
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:delete`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({ localId: cleanUid })
+      }
+    );
+    if (res.ok) {
+      return { configured: true, attempted: true, deleted: true };
+    }
+    const errJson = await res.json().catch(() => ({}));
+    const message = errJson?.error?.message || `HTTP ${res.status}`;
+    if (message.includes("USER_NOT_FOUND")) {
+      return { configured: true, attempted: true, deleted: true };
+    }
+    return {
+      configured: true,
+      attempted: true,
+      deleted: false,
+      error: `Firebase Auth deletion failed (${message}).`
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      attempted: true,
+      deleted: false,
+      error: err instanceof Error ? err.message : "Firebase Auth deletion failed."
+    };
+  }
+}
 
 // server/paymongo.ts
 import crypto5 from "node:crypto";
@@ -4857,6 +5023,7 @@ function createApiApp(options = {}) {
   const drive = options.drive || driveProvider;
   const paymongo = options.paymongo || createEnvPayMongoAdapter();
   const verifyIdTokenFn = options.verifyIdToken || verifyFirebaseIdToken;
+  const deleteFirebaseUserFn = options.deleteFirebaseUser || deleteFirebaseAuthUser;
   const getNowIso = () => (options.now ? options.now() : /* @__PURE__ */ new Date()).toISOString();
   const getNowEpochSeconds = () => Math.floor((options.now ? options.now().getTime() : Date.now()) / 1e3);
   const autoSyncCooldownMs = typeof options.autoSyncCooldownMs === "number" && options.autoSyncCooldownMs >= 0 ? options.autoSyncCooldownMs : 3e4;
@@ -6207,6 +6374,26 @@ function createApiApp(options = {}) {
     }
     await store.flushPersistence();
     res.json({ ok: true, user: result.user });
+  });
+  app2.delete("/api/super-admin/users/:uid", async (req, res) => {
+    const admin = await requireSuperAdmin(req, res);
+    if (!admin) return;
+    const targetUid = String(req.params.uid || "").trim();
+    const result = store.deleteUserBySuperAdmin(admin.uid, targetUid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    const firebaseAuth = await deleteFirebaseUserFn(result.deletedUser.uid);
+    res.json({
+      ok: true,
+      deletedUser: result.deletedUser,
+      deletedGalleryCount: result.deletedGalleryCount,
+      firebaseAuthDeleted: firebaseAuth.deleted,
+      firebaseAuthConfigured: firebaseAuth.configured,
+      ...firebaseAuth.error ? { firebaseAuthWarning: firebaseAuth.error } : {}
+    });
   });
   app2.get("/api/super-admin/plans", async (req, res) => {
     const admin = await requireSuperAdmin(req, res);

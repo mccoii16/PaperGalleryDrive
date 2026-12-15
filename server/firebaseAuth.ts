@@ -184,3 +184,123 @@ export async function verifyFirebaseIdToken(token: string | null | undefined): P
     return null;
   }
 }
+
+export interface FirebaseAuthDeleteResult {
+  configured: boolean;
+  attempted: boolean;
+  deleted: boolean;
+  error?: string;
+}
+
+interface ParsedServiceAccountCredentials {
+  clientEmail: string;
+  privateKey: string;
+  projectId?: string;
+}
+
+function resolveFirebaseAdminCredentials(): ParsedServiceAccountCredentials | null {
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as {
+        client_email?: string;
+        private_key?: string;
+        project_id?: string;
+      };
+      if (parsed.client_email && parsed.private_key) {
+        return {
+          clientEmail: parsed.client_email.trim(),
+          privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+          projectId: parsed.project_id?.trim(),
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKey = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+  if (clientEmail && privateKey) {
+    return { clientEmail, privateKey };
+  }
+
+  return null;
+}
+
+/**
+ * Deletes a user from Firebase Authentication via the Identity Toolkit Admin REST API
+ * when FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY)
+ * is configured on the server. Never fabricates success if credentials are absent.
+ */
+export async function deleteFirebaseAuthUser(uid: string): Promise<FirebaseAuthDeleteResult> {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) {
+    return { configured: false, attempted: false, deleted: false, error: 'Missing user UID.' };
+  }
+
+  const creds = resolveFirebaseAdminCredentials();
+  if (!creds) {
+    return { configured: false, attempted: false, deleted: false };
+  }
+
+  try {
+    const { google } = await import('googleapis');
+    const auth = new google.auth.JWT({
+      email: creds.clientEmail,
+      key: creds.privateKey,
+      scopes: ['https://www.googleapis.com/auth/identitytoolkit'],
+    });
+    const tokenResponse = await auth.getAccessToken();
+    const accessToken =
+      typeof tokenResponse === 'string' ? tokenResponse : tokenResponse?.token || '';
+    if (!accessToken) {
+      return {
+        configured: true,
+        attempted: true,
+        deleted: false,
+        error: 'Unable to obtain Google Identity Toolkit access token.',
+      };
+    }
+
+    const projectId = creds.projectId || resolveFirebaseProjectId();
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:delete`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ localId: cleanUid }),
+      },
+    );
+
+    if (res.ok) {
+      return { configured: true, attempted: true, deleted: true };
+    }
+
+    const errJson = (await res.json().catch(() => ({}))) as {
+      error?: { message?: string };
+    };
+    const message = errJson?.error?.message || `HTTP ${res.status}`;
+    if (message.includes('USER_NOT_FOUND')) {
+      return { configured: true, attempted: true, deleted: true };
+    }
+
+    return {
+      configured: true,
+      attempted: true,
+      deleted: false,
+      error: `Firebase Auth deletion failed (${message}).`,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      attempted: true,
+      deleted: false,
+      error: err instanceof Error ? err.message : 'Firebase Auth deletion failed.',
+    };
+  }
+}
+

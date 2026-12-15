@@ -3,10 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { HeroMotionPreview, type HeroDemoMode } from './HeroMotionPreview';
 
-import {
-  DEFAULT_PUBLIC_BETA_BANNER_TEXT,
-  resolvePublicBetaMode,
-} from '../../config/publicSiteFlags';
+import { resolvePublicBetaMode } from '../../config/publicSiteFlags';
 
 interface HeroSectionProps {
   isSignedIn: boolean;
@@ -21,7 +18,6 @@ export function HeroSection({
   reducedMotion,
   demoGalleryPath = '/g/cebu-garden-wedding',
   publicBetaEnabled = resolvePublicBetaMode(),
-  betaBannerText = DEFAULT_PUBLIC_BETA_BANNER_TEXT,
 }: HeroSectionProps) {
   const [demoMode, setDemoMode] = useState<HeroDemoMode>('motion');
 
@@ -35,21 +31,6 @@ export function HeroSection({
       className="pc-hero-wash relative pt-[96px] sm:pt-[108px] lg:pt-[112px] pb-16 sm:pb-24 px-5 sm:px-8"
     >
       <div className="max-w-[1220px] mx-auto">
-        {publicBetaEnabled && (
-          <div
-            role="status"
-            data-testid="public-beta-banner"
-            className="max-w-[920px] mx-auto mb-6 sm:mb-7 rounded-xl bg-[#F4EFFF]/90 border border-[#7020F8]/18 px-4 py-2.5 text-center sm:text-left sm:flex sm:items-center sm:justify-center sm:gap-2.5"
-          >
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#7020F8] text-white text-[11px] font-semibold tracking-[0.01em] shrink-0 mb-1 sm:mb-0">
-              Public Beta
-            </span>
-            <p className="text-[13px] sm:text-[13.5px] leading-[1.45] text-[#2F2B3D] font-medium">
-              {betaBannerText}
-            </p>
-          </div>
-        )}
-
         {/* Centered Hero Copy Block */}
         <div className="max-w-[1060px] mx-auto text-center">
           <h1

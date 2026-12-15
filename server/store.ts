@@ -3898,6 +3898,116 @@ export class GalleryServerStore {
     return { ok: true, user: { ...user } };
   }
 
+  deleteUserBySuperAdmin(
+    actorUid: string,
+    targetUid: string,
+  ):
+    | {
+        ok: true;
+        deletedUser: { uid: string; email: string; fullName: string };
+        deletedGalleryCount: number;
+      }
+    | { ok: false; status: number; error: string } {
+    const cleanTargetUid = String(targetUid || '').trim();
+    if (!cleanTargetUid) {
+      return { ok: false, status: 400, error: 'Missing user account ID.' };
+    }
+    const user = this.getUserByUid(cleanTargetUid);
+    if (!user) {
+      return { ok: false, status: 404, error: 'User account not found.' };
+    }
+
+    if (cleanTargetUid === actorUid) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'You cannot delete your own Super Administrator account.',
+      };
+    }
+
+    if (user.role === 'super_admin' || isAdminEmail(user.email)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Super Administrator accounts cannot be deleted from the console.',
+      };
+    }
+
+    const normalizedUserEmail = normalizeEmail(user.email);
+    const deletedGalleryIds = new Set(
+      this.state.galleries
+        .filter((g) => g.ownerId === cleanTargetUid)
+        .map((g) => g.id),
+    );
+
+    this.state.users = this.state.users.filter((u) => u.uid !== cleanTargetUid);
+    delete this.state.workspaceSettingsByUser[cleanTargetUid];
+    this.state.driveAuthorizations = this.state.driveAuthorizations.filter(
+      (a) => a.ownerId !== cleanTargetUid,
+    );
+    this.state.galleries = this.state.galleries.filter((g) => !deletedGalleryIds.has(g.id));
+    this.state.collections = this.state.collections.filter(
+      (c) => !deletedGalleryIds.has(c.galleryId),
+    );
+    this.state.media = this.state.media.filter((m) => !deletedGalleryIds.has(m.galleryId));
+    this.state.favorites = this.state.favorites.filter(
+      (f) => !deletedGalleryIds.has(f.galleryId),
+    );
+    for (const gid of deletedGalleryIds) {
+      delete this.state.analyticsByGallery[gid];
+    }
+    this.state.billingOrders = this.state.billingOrders.filter(
+      (o) => o.ownerId !== cleanTargetUid,
+    );
+    this.state.billingPayments = this.state.billingPayments.filter(
+      (p) => p.ownerId !== cleanTargetUid,
+    );
+    this.state.eventPasses = this.state.eventPasses.filter(
+      (ep) => ep.ownerId !== cleanTargetUid && !deletedGalleryIds.has(ep.galleryId),
+    );
+    this.state.feedback = this.state.feedback.filter((f) => f.userId !== cleanTargetUid);
+    this.state.memberships = this.state.memberships.filter(
+      (m) => m.userId !== cleanTargetUid && !deletedGalleryIds.has(m.galleryId),
+    );
+    this.state.invitations = this.state.invitations.filter(
+      (inv) => !deletedGalleryIds.has(inv.galleryId),
+    );
+    this.state.pendingEmailAssignments = this.state.pendingEmailAssignments.filter(
+      (a) =>
+        !deletedGalleryIds.has(a.galleryId) &&
+        a.claimedByUid !== cleanTargetUid &&
+        (!normalizedUserEmail || a.normalizedEmail !== normalizedUserEmail),
+    );
+
+    // Scrub deleted galleries from homepage sample selections so links stay valid
+    if (deletedGalleryIds.size > 0) {
+      const currentSamples = Array.isArray(this.state.platformSettings.sampleGalleryIds)
+        ? this.state.platformSettings.sampleGalleryIds
+        : [];
+      this.state.platformSettings.sampleGalleryIds = currentSamples.filter(
+        (id) => !deletedGalleryIds.has(id),
+      );
+      if (
+        this.state.platformSettings.featuredSampleGalleryId &&
+        deletedGalleryIds.has(this.state.platformSettings.featuredSampleGalleryId)
+      ) {
+        this.state.platformSettings.featuredSampleGalleryId =
+          this.state.platformSettings.sampleGalleryIds[0] || null;
+      }
+    }
+
+    this.persistState();
+    return {
+      ok: true,
+      deletedUser: {
+        uid: user.uid,
+        email: user.email,
+        fullName: user.fullName,
+      },
+      deletedGalleryCount: deletedGalleryIds.size,
+    };
+  }
+
   listSampleGalleryCandidatesForSuperAdmin(): {
     candidates: SuperAdminSampleCandidate[];
     featuredSampleGalleryId: string | null;

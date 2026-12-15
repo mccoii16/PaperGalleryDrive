@@ -180,6 +180,44 @@ export function SuperAdminPage() {
     }
   };
 
+  const handleDeleteUser = async (uid: string): Promise<boolean> => {
+    setBusyUserId(uid);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/super-admin/users/${encodeURIComponent(uid)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        pushToast(data.error || 'Unable to delete account.', 'error');
+        return false;
+      }
+      const deletedLabel =
+        data.deletedUser?.fullName || data.deletedUser?.email || 'User account';
+      if (data.firebaseAuthDeleted) {
+        pushToast(`Deleted ${deletedLabel} and removed their Firebase login.`, 'success');
+      } else if (data.firebaseAuthWarning) {
+        pushToast(
+          `Deleted ${deletedLabel}'s Piclaya data. Firebase Auth note: ${data.firebaseAuthWarning}`,
+          'info',
+        );
+      } else {
+        pushToast(
+          `Deleted ${deletedLabel}'s Piclaya account and galleries. Delete their login in Firebase Console if needed.`,
+          'success',
+        );
+      }
+      await Promise.all([loadAll(), refreshPublicSiteInfo()]);
+      return true;
+    } catch {
+      pushToast('Network error deleting account.', 'error');
+      return false;
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
   const handlePlanChange = (
     planId: string,
     updater: (plan: PlanDefinition) => PlanDefinition,
@@ -473,6 +511,7 @@ export function SuperAdminPage() {
                   currentUserUid={currentUser.uid}
                   busyUserId={busyUserId}
                   onUpdateUser={handleUpdateUser}
+                  onDeleteUser={handleDeleteUser}
                 />
               )}
 

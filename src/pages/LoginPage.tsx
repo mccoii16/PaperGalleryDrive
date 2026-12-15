@@ -53,10 +53,15 @@ export function LoginPage() {
   };
 
   useEffect(() => {
-    if (authReady && currentUser && userProfile) {
+    if (!authReady || !currentUser) return;
+    if (!currentUser.emailVerified) {
+      navigate(`/verify-email${nextQuery}`, { replace: true });
+      return;
+    }
+    if (userProfile) {
       redirectAfterAuth();
     }
-  }, [authReady, currentUser, userProfile]);
+  }, [authReady, currentUser, userProfile, navigate, nextQuery]);
 
   const handleEmailChange = (value: string) => {
     if (error) setError(null);
@@ -92,7 +97,11 @@ export function LoginPage() {
 
     setSubmitting(true);
     try {
-      await signInWithEmailPassword(email.trim(), password);
+      const signedInUser = await signInWithEmailPassword(email.trim(), password);
+      if (!signedInUser.emailVerified) {
+        navigate(`/verify-email${nextQuery}`, { replace: true });
+        return;
+      }
       const profile = await syncUserSession();
       if (!profile) {
         setError('Unable to verify your account session. Please try again.');

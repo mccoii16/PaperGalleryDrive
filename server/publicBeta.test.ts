@@ -40,6 +40,24 @@ async function createPublicBetaTestServer(initialNowIso = '2026-06-01T10:00:00.0
       iat: nowSec - 60,
       exp: nowSec + 3600,
     },
+    'tok-unverified': {
+      uid: 'uid-unverified-1',
+      email: 'pending@studio.ph',
+      emailVerified: false,
+      fullName: 'Pending Photographer',
+      signInProvider: 'password',
+      iat: nowSec - 60,
+      exp: nowSec + 3600,
+    },
+    'tok-now-verified': {
+      uid: 'uid-unverified-1',
+      email: 'pending@studio.ph',
+      emailVerified: true,
+      fullName: 'Pending Photographer',
+      signInProvider: 'password',
+      iat: nowSec - 30,
+      exp: nowSec + 3600,
+    },
   };
 
   const mockDrive: ApiDriveAdapter = {
@@ -649,6 +667,88 @@ test('Super Admin can permanently delete a regular user and cascade-clean their 
     ).json()) as { featuredSampleGalleryId: string | null; sampleGalleryIds: string[] };
     assert.equal(samplesAfter.featuredSampleGalleryId, null);
     assert.deepEqual(samplesAfter.sampleGalleryIds, []);
+  } finally {
+    await h.close();
+  }
+});
+
+test('Unverified email users cannot auto-create a Piclaya account or access workspace APIs until email is verified', async () => {
+  const h = await createPublicBetaTestServer();
+  try {
+    // Bootstrap Super Admin to inspect user list
+    const adminSession = await fetch(`${h.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-super', 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(adminSession.status, 200);
+
+    // 1. Unverified token calling POST /api/auth/session is rejected (403 EMAIL_NOT_VERIFIED)
+    const unverifiedSession = await fetch(`${h.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-unverified', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fullName: 'Pending Photographer' }),
+    });
+    assert.equal(unverifiedSession.status, 403);
+    const unverifiedSessionBody = (await unverifiedSession.json()) as { code?: string; error?: string };
+    assert.equal(unverifiedSessionBody.code, 'EMAIL_NOT_VERIFIED');
+
+    // 2. Unverified token calling protected workspace & feedback APIs is rejected (403 EMAIL_NOT_VERIFIED)
+    const bootstrapBlocked = await fetch(`${h.baseUrl}/api/workspace/bootstrap`, {
+      headers: { Authorization: 'Bearer tok-unverified' },
+    });
+    assert.equal(bootstrapBlocked.status, 403);
+    assert.equal(((await bootstrapBlocked.json()) as { code?: string }).code, 'EMAIL_NOT_VERIFIED');
+
+    const galleryBlocked = await h.createGallery('tok-unverified', 'blocked-unverified-gal', 'draft');
+    assert.equal(galleryBlocked.status, 403);
+    assert.equal((galleryBlocked.body as { code?: string }).code, 'EMAIL_NOT_VERIFIED');
+
+    const feedbackBlocked = await fetch(`${h.baseUrl}/api/feedback`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-unverified', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        category: 'feedback',
+        subject: 'Should be blocked',
+        description: 'Unverified user should not be allowed to submit feedback.',
+      }),
+    });
+    assert.equal(feedbackBlocked.status, 403);
+    assert.equal(((await feedbackBlocked.json()) as { code?: string }).code, 'EMAIL_NOT_VERIFIED');
+
+    // 3. Verify NO user record was automatically created in the store
+    const usersBeforeVerify = (await (
+      await fetch(`${h.baseUrl}/api/super-admin/users`, {
+        headers: { Authorization: 'Bearer tok-super' },
+      })
+    ).json()) as { users: Array<{ profile: { uid: string } }> };
+    assert.equal(
+      usersBeforeVerify.users.some((u) => u.profile.uid === 'uid-unverified-1'),
+      false,
+    );
+
+    // 4. Once the user verifies their email (emailVerified: true), session creation & workspace access succeed
+    const verifiedSession = await fetch(`${h.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-now-verified', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fullName: 'Pending Photographer' }),
+    });
+    assert.equal(verifiedSession.status, 200);
+    const verifiedSessionBody = (await verifiedSession.json()) as {
+      ok: boolean;
+      isNewUser: boolean;
+      profile: { uid: string; emailVerified: boolean; fullName: string };
+    };
+    assert.equal(verifiedSessionBody.ok, true);
+    assert.equal(verifiedSessionBody.isNewUser, true);
+    assert.equal(verifiedSessionBody.profile.uid, 'uid-unverified-1');
+    assert.equal(verifiedSessionBody.profile.emailVerified, true);
+    assert.equal(verifiedSessionBody.profile.fullName, 'Pending Photographer');
+
+    const bootstrapAllowed = await fetch(`${h.baseUrl}/api/workspace/bootstrap`, {
+      headers: { Authorization: 'Bearer tok-now-verified' },
+    });
+    assert.equal(bootstrapAllowed.status, 200);
   } finally {
     await h.close();
   }

@@ -2471,7 +2471,16 @@ export class GalleryServerStore {
     fullNameOverride?: string,
   ):
     | { ok: true; profile: UserProfile; isNewUser: boolean }
-    | { ok: false; status: number; error: string } {
+    | { ok: false; status: number; code?: string; error: string } {
+    if (!claims.emailVerified) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Please verify your email address before using Piclaya.',
+      };
+    }
+
     const now = new Date().toISOString();
     const normalized = normalizeEmail(claims.email);
     const existing = this.getUserByUid(claims.uid);

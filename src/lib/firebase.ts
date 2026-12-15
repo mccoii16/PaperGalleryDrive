@@ -1,5 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import {
+  applyActionCode,
   confirmPasswordReset,
   createUserWithEmailAndPassword,
   getAuth,
@@ -166,9 +167,9 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'Unable to connect right now. Please check your internet connection and try again.';
     case 'auth/expired-action-code':
-      return 'This password reset link has expired. Please request a new one.';
+      return 'This link has expired. Please request a new one.';
     case 'auth/invalid-action-code':
-      return 'This password reset link is invalid or has already been used.';
+      return 'This link is invalid or has already been used.';
     case 'auth/operation-not-allowed':
       return 'This sign-in method is not enabled in Firebase Authentication yet. Please contact Piclaya support.';
     default:
@@ -223,6 +224,10 @@ export async function resendVerificationEmail(): Promise<void> {
     throw new Error('Please sign in first to resend your verification email.');
   }
   await sendEmailVerification(auth.currentUser);
+}
+
+export async function applyEmailVerificationCode(oobCode: string): Promise<void> {
+  await applyActionCode(auth, oobCode);
 }
 
 export async function reloadCurrentUser(): Promise<User | null> {

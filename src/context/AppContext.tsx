@@ -513,6 +513,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const syncUserSession = useCallback(
     async (fullNameOverride?: string): Promise<UserProfile | null> => {
+      if (auth.currentUser && !auth.currentUser.emailVerified) {
+        setUserProfile(null);
+        clearWorkspaceData();
+        return null;
+      }
+
       const headers = await getAuthHeaders(true);
       if (!headers.Authorization) {
         setUserProfile(null);
@@ -530,16 +536,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         plan?: PlanDefinition;
         entitlements?: PlanEntitlements;
         billing?: WorkspaceBillingSummary;
+        code?: string;
         error?: string;
       };
 
       if (!res.ok || !data.profile) {
-        if (data.error) pushToast(data.error, 'error');
+        if (data.code !== 'EMAIL_NOT_VERIFIED' && data.error) {
+          pushToast(data.error, 'error');
+        }
         setUserProfile(null);
         clearWorkspaceData();
         return null;
       }
 
+      if (auth.currentUser) {
+        setCurrentUser(auth.currentUser);
+      }
       setUserProfile(data.profile);
       if (data.plan) setPlan(data.plan);
       if (data.entitlements) setEntitlements(data.entitlements);
@@ -558,7 +570,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setCurrentUser(user);
-      if (!user) {
+      if (!user || !user.emailVerified) {
         setUserProfile(null);
         clearWorkspaceData();
         setAuthReady(true);
@@ -579,6 +591,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const signInWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
     const user = await signInWithGoogleAccount();
     setCurrentUser(user);
+    if (!user.emailVerified) {
+      return null;
+    }
     return syncUserSession(user.displayName || undefined);
   }, [syncUserSession]);
 

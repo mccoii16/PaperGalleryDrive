@@ -64,7 +64,15 @@ export function RegisterPage() {
   }, []);
 
   useEffect(() => {
-    if (authReady && currentUser && userProfile) {
+    if (!authReady || !currentUser) return;
+    if (!currentUser.emailVerified) {
+      const params = new URLSearchParams();
+      if (safeNext) params.set('next', safeNext);
+      const query = params.toString() ? `?${params.toString()}` : '';
+      navigate(`/verify-email${query}`, { replace: true });
+      return;
+    }
+    if (userProfile) {
       navigate(safeNext || '/dashboard', { replace: true });
     }
   }, [authReady, currentUser, userProfile, navigate, safeNext]);
@@ -151,7 +159,13 @@ export function RegisterPage() {
 
     setSubmitting(true);
     try {
-      await registerWithEmailPassword(cleanedName, cleanedEmail, password);
+      const createdUser = await registerWithEmailPassword(cleanedName, cleanedEmail, password);
+      if (!createdUser.emailVerified) {
+        const params = new URLSearchParams({ sent: '1' });
+        if (safeNext) params.set('next', safeNext);
+        navigate(`/verify-email?${params.toString()}`, { replace: true });
+        return;
+      }
       const profile = await syncUserSession(cleanedName);
       if (!profile) {
         setError('Unable to initialize your workspace. Please try signing in.');

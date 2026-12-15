@@ -2646,6 +2646,14 @@ var GalleryServerStore = class {
     return this.state.users.find((u) => u.normalizedEmail === normalized);
   }
   syncAuthenticatedUser(claims, fullNameOverride) {
+    if (!claims.emailVerified) {
+      return {
+        ok: false,
+        status: 403,
+        code: "EMAIL_NOT_VERIFIED",
+        error: "Please verify your email address before using Piclaya."
+      };
+    }
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const normalized = normalizeEmail(claims.email);
     const existing = this.getUserByUid(claims.uid);
@@ -5139,6 +5147,7 @@ function createApiApp(options = {}) {
     if (!token) return { claims: null, user: null };
     const claims = await verifyIdTokenFn(token);
     if (!claims) return { claims: null, user: null };
+    if (!claims.emailVerified) return { claims, user: null };
     let user = store.getUserByUid(claims.uid) || null;
     if (!user) {
       const synced = store.syncAuthenticatedUser(claims);
@@ -5160,11 +5169,21 @@ function createApiApp(options = {}) {
       res.status(401).json({ error: "Invalid or expired authentication session. Please sign in again." });
       return null;
     }
+    if (!claims.emailVerified) {
+      res.status(403).json({
+        code: "EMAIL_NOT_VERIFIED",
+        error: "Please verify your email address before using Piclaya."
+      });
+      return null;
+    }
     let user = store.getUserByUid(claims.uid);
     if (!user) {
       const synced = store.syncAuthenticatedUser(claims);
       if (!synced.ok) {
-        res.status(synced.status).json({ error: synced.error });
+        res.status(synced.status).json({
+          ...synced.code ? { code: synced.code } : {},
+          error: synced.error
+        });
         return null;
       }
       user = synced.profile;
@@ -5226,10 +5245,20 @@ function createApiApp(options = {}) {
       res.status(401).json({ error: "Invalid or expired Firebase authentication token." });
       return;
     }
+    if (!claims.emailVerified) {
+      res.status(403).json({
+        code: "EMAIL_NOT_VERIFIED",
+        error: "Please verify your email address before using Piclaya."
+      });
+      return;
+    }
     const fullName = typeof req.body?.fullName === "string" ? req.body.fullName : void 0;
     const synced = store.syncAuthenticatedUser(claims, fullName);
     if (!synced.ok) {
-      res.status(synced.status).json({ error: synced.error });
+      res.status(synced.status).json({
+        ...synced.code ? { code: synced.code } : {},
+        error: synced.error
+      });
       return;
     }
     await store.flushPersistence();

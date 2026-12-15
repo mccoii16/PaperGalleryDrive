@@ -74,10 +74,15 @@ export function SuperAdminPage() {
   }, []);
 
   useEffect(() => {
-    if (authReady && !currentUser) {
+    if (!authReady) return;
+    if (!currentUser) {
       navigate('/login?next=%2Fsuper-admin', { replace: true });
+      return;
     }
-  }, [authReady, currentUser, navigate]);
+    if (!currentUser.emailVerified && !userProfile?.emailVerified) {
+      navigate('/verify-email?next=%2Fsuper-admin', { replace: true });
+    }
+  }, [authReady, currentUser, userProfile, navigate]);
 
   const loadAll = useCallback(async () => {
     if (!currentUser || !isSuperAdmin) return;
@@ -380,7 +385,7 @@ export function SuperAdminPage() {
     navigate('/', { replace: true });
   };
 
-  if (!authReady || (currentUser && !userProfile)) {
+  if (!authReady || (currentUser && currentUser.emailVerified && !userProfile)) {
     return (
       <BrandLoadingIndicator
         label="Loading Super Admin console…"
@@ -390,7 +395,7 @@ export function SuperAdminPage() {
     );
   }
 
-  if (!currentUser) {
+  if (!currentUser || (!currentUser.emailVerified && !userProfile?.emailVerified)) {
     return null;
   }
 

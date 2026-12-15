@@ -159,6 +159,11 @@ export function AdminLayout() {
     return <Navigate to={`/login?next=${encodeURIComponent(nextPath)}`} replace />;
   }
 
+  if (!currentUser.emailVerified && !userProfile?.emailVerified) {
+    const nextPath = `${location.pathname}${location.search}`;
+    return <Navigate to={`/verify-email?next=${encodeURIComponent(nextPath)}`} replace />;
+  }
+
   if (userProfile && userProfile.status === 'suspended') {
     return (
       <div className="min-h-screen bg-white dark:bg-[#111216] text-[#111114] dark:text-[#F4F4F8] flex items-center justify-center p-6">

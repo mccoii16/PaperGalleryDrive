@@ -263,6 +263,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     if (!token) return { claims: null, user: null };
     const claims = await verifyIdTokenFn(token);
     if (!claims) return { claims: null, user: null };
+    if (!claims.emailVerified) return { claims, user: null };
     let user = store.getUserByUid(claims.uid) || null;
     if (!user) {
       const synced = store.syncAuthenticatedUser(claims);
@@ -288,11 +289,21 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
       res.status(401).json({ error: 'Invalid or expired authentication session. Please sign in again.' });
       return null;
     }
+    if (!claims.emailVerified) {
+      res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Please verify your email address before using Piclaya.',
+      });
+      return null;
+    }
     let user = store.getUserByUid(claims.uid);
     if (!user) {
       const synced = store.syncAuthenticatedUser(claims);
       if (!synced.ok) {
-        res.status(synced.status).json({ error: synced.error });
+        res.status(synced.status).json({
+          ...(synced.code ? { code: synced.code } : {}),
+          error: synced.error,
+        });
         return null;
       }
       user = synced.profile;
@@ -376,12 +387,22 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
       res.status(401).json({ error: 'Invalid or expired Firebase authentication token.' });
       return;
     }
+    if (!claims.emailVerified) {
+      res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Please verify your email address before using Piclaya.',
+      });
+      return;
+    }
 
     // Strictly ignore any role/planId/status sent from the client
     const fullName = typeof req.body?.fullName === 'string' ? req.body.fullName : undefined;
     const synced = store.syncAuthenticatedUser(claims, fullName);
     if (!synced.ok) {
-      res.status(synced.status).json({ error: synced.error });
+      res.status(synced.status).json({
+        ...(synced.code ? { code: synced.code } : {}),
+        error: synced.error,
+      });
       return;
     }
     await store.flushPersistence();

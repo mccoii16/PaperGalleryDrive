@@ -83,6 +83,15 @@ test('expiration helpers and URL sanitization behave accurately', () => {
 
   assert.equal(buildPublicGalleryUrl('https://gallery.paperdreamscebu.com/', 'cebu-wedding'), 'https://gallery.paperdreamscebu.com/g/cebu-wedding');
   assert.equal(
+    buildPublicGalleryUrl('https://paper-gallery-drive.vercel.app', 'anthony-wedding', 'https://paper-gallery-drive.vercel.app'),
+    'https://piclaya.com/g/anthony-wedding',
+  );
+  assert.equal(
+    buildPublicGalleryUrl('', 'anthony-wedding', 'https://paper-gallery-drive.vercel.app'),
+    'https://piclaya.com/g/anthony-wedding',
+  );
+  assert.equal(buildPublicGalleryUrl('', 'anthony-wedding'), 'https://piclaya.com/g/anthony-wedding');
+  assert.equal(
     normalizePublicBaseUrl('https://www.google.com/url?sa=E&q=https%3A%2F%2Fais-pre-3nqhzudnspxl3uc4ihcuhr-153258142864.asia-southeast1.run.app'),
     'https://ais-pre-3nqhzudnspxl3uc4ihcuhr-153258142864.asia-southeast1.run.app',
   );

@@ -40,7 +40,9 @@ import type {
 import {
   addDaysIso,
   createDefaultDesignConfig,
+  DEFAULT_PUBLIC_GALLERY_BASE_URL,
   isGalleryExpired,
+  isLegacyPublicGalleryHost,
   normalizePublicBaseUrl,
 } from '../src/utils/galleryUtils.js';
 import {
@@ -130,13 +132,38 @@ export interface ServerStoreState {
   pendingEmailAssignments: PendingEmailAssignment[];
 }
 
+function isDefaultableVercelHost(rawUrl: string): boolean {
+  const normalized = normalizePublicBaseUrl(rawUrl || '');
+  if (!normalized) return false;
+  try {
+    return new URL(normalized).hostname.toLowerCase().endsWith('.vercel.app');
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeStoredPublicBaseUrl(rawUrl: string | undefined | null, fallback: string): string {
+  const normalized = normalizePublicBaseUrl(rawUrl || '');
+  if (!normalized || isLegacyPublicGalleryHost(normalized)) {
+    return fallback;
+  }
+  return normalized;
+}
+
 function resolveDefaultPublicBaseUrl(): string {
-  return normalizePublicBaseUrl(
-    process.env.PUBLIC_BASE_URL ||
-      (process.env.VERCEL_PROJECT_PRODUCTION_URL
-        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-        : ''),
+  const envPublic = normalizePublicBaseUrl(process.env.PUBLIC_BASE_URL || '');
+  if (envPublic && !isLegacyPublicGalleryHost(envPublic)) {
+    return envPublic;
+  }
+  const vercelProd = normalizePublicBaseUrl(
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : '',
   );
+  if (vercelProd && !isLegacyPublicGalleryHost(vercelProd) && !isDefaultableVercelHost(vercelProd)) {
+    return vercelProd;
+  }
+  return DEFAULT_PUBLIC_GALLERY_BASE_URL;
 }
 
 const DEFAULT_PUBLIC_BETA_BANNER_TEXT =
@@ -1222,14 +1249,14 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
       ? DEFAULT_PUBLIC_BETA_BANNER_TEXT
       : rawBannerText;
 
+  const defaultBaseUrl = resolveDefaultPublicBaseUrl();
   const platformSettings: PlatformSettings = {
     ...fallback.platformSettings,
     ...(parsed.platformSettings || {}),
     earlyAccessBannerText: hydratedBannerText,
-    publicBaseUrl: normalizePublicBaseUrl(
-      parsed.platformSettings?.publicBaseUrl ||
-        parsed.settings?.publicBaseUrl ||
-        resolveDefaultPublicBaseUrl(),
+    publicBaseUrl: sanitizeStoredPublicBaseUrl(
+      parsed.platformSettings?.publicBaseUrl || parsed.settings?.publicBaseUrl,
+      defaultBaseUrl,
     ),
     featuredSampleGalleryId:
       typeof parsed.platformSettings?.featuredSampleGalleryId === 'string' &&
@@ -1350,9 +1377,14 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
     publicBaseUrl: platformSettings.publicBaseUrl,
   };
 
-  const workspaceSettingsByUser: Record<string, AppSettings> = {
-    ...(parsed.workspaceSettingsByUser || {}),
-  };
+  const workspaceSettingsByUser: Record<string, AppSettings> = {};
+  for (const [uid, ws] of Object.entries(parsed.workspaceSettingsByUser || {})) {
+    if (!ws) continue;
+    workspaceSettingsByUser[uid] = {
+      ...ws,
+      publicBaseUrl: sanitizeStoredPublicBaseUrl(ws.publicBaseUrl, platformSettings.publicBaseUrl),
+    };
+  }
   if (!workspaceSettingsByUser[legacyOwnerId]) {
     workspaceSettingsByUser[legacyOwnerId] = structuredClone(mergedLegacySettings);
   }
@@ -1660,7 +1692,10 @@ export class GalleryServerStore {
       cleanPatch.supportEmail = patch.supportEmail.trim().slice(0, 160);
     }
     if (typeof patch.publicBaseUrl === 'string') {
-      cleanPatch.publicBaseUrl = normalizePublicBaseUrl(patch.publicBaseUrl);
+      cleanPatch.publicBaseUrl = sanitizeStoredPublicBaseUrl(
+        patch.publicBaseUrl,
+        resolveDefaultPublicBaseUrl(),
+      );
     }
 
     this.state.platformSettings = {
@@ -2622,7 +2657,13 @@ export class GalleryServerStore {
     if (existing) {
       return {
         ...existing,
-        publicBaseUrl: existing.publicBaseUrl || this.state.platformSettings.publicBaseUrl,
+        publicBaseUrl: sanitizeStoredPublicBaseUrl(
+          existing.publicBaseUrl,
+          sanitizeStoredPublicBaseUrl(
+            this.state.platformSettings.publicBaseUrl,
+            DEFAULT_PUBLIC_GALLERY_BASE_URL,
+          ),
+        ),
         maxZipFiles: this.state.platformSettings.maxZipFiles,
         maxZipMb: this.state.platformSettings.maxZipMb,
       };
@@ -2694,7 +2735,9 @@ export class GalleryServerStore {
       sanitized.hidePlatformAttribution = canRemove ? patch.hidePlatformAttribution : false;
     }
     if (typeof patch.publicBaseUrl === 'string') {
-      sanitized.publicBaseUrl = normalizePublicBaseUrl(patch.publicBaseUrl);
+      const normalized = normalizePublicBaseUrl(patch.publicBaseUrl);
+      sanitized.publicBaseUrl =
+        !normalized || isLegacyPublicGalleryHost(normalized) ? '' : normalized;
     }
 
     const updated: AppSettings = {

@@ -367,3 +367,51 @@ test('GalleryServerStore preserves blank optional metadata, enforces password pu
   }
 });
 
+test('GalleryServerStore defaults gallery links to https://piclaya.com and migrates legacy paper-gallery-drive.vercel.app URLs on load', () => {
+  const tmpFile = path.join(os.tmpdir(), `pg-store-domain-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
+  const prevVercelProd = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  const prevPublicBase = process.env.PUBLIC_BASE_URL;
+
+  try {
+    delete process.env.PUBLIC_BASE_URL;
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = 'paper-gallery-drive.vercel.app';
+
+    // 1. Fresh store never defaults to paper-gallery-drive.vercel.app
+    const freshStore = new GalleryServerStore(tmpFile);
+    assert.equal(freshStore.getPlatformSettings().publicBaseUrl, 'https://piclaya.com');
+    const synced = freshStore.syncAuthenticatedUser({
+      uid: 'uid-domain-check',
+      email: 'creator@example.com',
+      emailVerified: true,
+      fullName: 'Creator Studio',
+      signInProvider: 'password',
+      iat: Math.floor(Date.now() / 1000) - 60,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    assert.equal(synced.ok, true);
+    assert.equal(freshStore.getWorkspaceSettings('uid-domain-check').publicBaseUrl, 'https://piclaya.com');
+
+    // 2. Simulate legacy persisted JSON containing paper-gallery-drive.vercel.app
+    const raw = JSON.parse(fs.readFileSync(tmpFile, 'utf-8')) as Record<string, any>;
+    raw.platformSettings.publicBaseUrl = 'https://paper-gallery-drive.vercel.app';
+    raw.settings.publicBaseUrl = 'https://paper-gallery-drive.vercel.app';
+    raw.workspaceSettingsByUser['uid-domain-check'].publicBaseUrl = 'https://paper-gallery-drive.vercel.app';
+    fs.writeFileSync(tmpFile, JSON.stringify(raw), 'utf-8');
+
+    const reloadedStore = new GalleryServerStore(tmpFile);
+    assert.equal(reloadedStore.getPlatformSettings().publicBaseUrl, 'https://piclaya.com');
+    assert.equal(reloadedStore.getWorkspaceSettings('uid-domain-check').publicBaseUrl, 'https://piclaya.com');
+    assert.equal(reloadedStore.getPublicSiteInfo().websiteUrl, 'https://piclaya.com');
+  } finally {
+    if (prevVercelProd === undefined) delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    else process.env.VERCEL_PROJECT_PRODUCTION_URL = prevVercelProd;
+    if (prevPublicBase === undefined) delete process.env.PUBLIC_BASE_URL;
+    else process.env.PUBLIC_BASE_URL = prevPublicBase;
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // Ignore cleanup
+    }
+  }
+});
+

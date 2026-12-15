@@ -659,7 +659,7 @@ export function SettingsPage() {
                     type="url"
                     value={form.publicBaseUrl}
                     onChange={(e) => setForm({ ...form, publicBaseUrl: e.target.value })}
-                    placeholder="https://galleries.yourstudio.com"
+                    placeholder="https://piclaya.com"
                     className="w-full h-12 px-4 rounded-[10px] text-[15px] bg-white dark:bg-[#17181E] border border-[#E5E5EC] dark:border-[#2A2B35]"
                   />
                   <span className="block text-[12.5px] text-[#626270] dark:text-[#A1A1B2]">

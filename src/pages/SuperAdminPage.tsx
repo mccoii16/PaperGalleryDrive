@@ -13,6 +13,7 @@ import { SuperAdminUsersSection } from '../components/admin/SuperAdminUsersSecti
 import { SuperAdminPlansSection } from '../components/admin/SuperAdminPlansSection';
 import { SuperAdminSettingsSection } from '../components/admin/SuperAdminSettingsSection';
 import { SuperAdminFeedbackSection } from '../components/admin/SuperAdminFeedbackSection';
+import { buildPublicGalleryUrl } from '../utils/galleryUtils';
 import type {
   DriveProviderStatus,
   FeedbackStatus,
@@ -366,8 +367,11 @@ export function SuperAdminPage() {
 
   const handleCopySampleLink = useCallback(
     (slug: string, label?: string) => {
-      const base = (platformSettings?.publicBaseUrl || window.location.origin).replace(/\/+$/, '');
-      const url = `${base}/g/${encodeURIComponent(slug)}`;
+      const url = buildPublicGalleryUrl(
+        platformSettings?.publicBaseUrl || '',
+        slug,
+        typeof window !== 'undefined' ? window.location.origin : '',
+      );
       void navigator.clipboard
         .writeText(url)
         .then(() => {

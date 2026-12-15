@@ -225,7 +225,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   facebookUrl: '',
   messengerUrl: '',
   footerMessage: 'Photographs delivered with Piclaya.',
-  publicBaseUrl: '',
+  publicBaseUrl: 'https://piclaya.com',
   defaultExpirationDays: 90,
   defaultAllowIndividualDownload: true,
   defaultAllowBulkDownload: true,

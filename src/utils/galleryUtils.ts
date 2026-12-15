@@ -247,26 +247,64 @@ export function normalizePublicBaseUrl(rawUrl: string): string {
   }
 }
 
+export const DEFAULT_PUBLIC_GALLERY_BASE_URL = 'https://piclaya.com';
+
 /**
- * Builds the canonical public gallery URL using the configured production Public Base URL when present.
+ * Returns true if the URL points to the legacy Paper Gallery Drive Vercel hostname
+ * that should be replaced with the canonical Piclaya domain (https://piclaya.com).
+ */
+export function isLegacyPublicGalleryHost(rawUrl: string): boolean {
+  const normalized = normalizePublicBaseUrl(rawUrl || '');
+  if (!normalized) return false;
+  try {
+    const hostname = new URL(normalized).hostname.toLowerCase();
+    return (
+      hostname === 'paper-gallery-drive.vercel.app' ||
+      hostname.endsWith('.paper-gallery-drive.vercel.app') ||
+      (hostname.endsWith('.vercel.app') &&
+        (hostname.includes('paper-gallery') || hostname.includes('paper-drive')))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function resolvePublicGalleryBaseUrl(publicBaseUrl: string, fallbackOrigin?: string): string {
+  const normalizedPrimary = normalizePublicBaseUrl(publicBaseUrl);
+  if (normalizedPrimary) {
+    return isLegacyPublicGalleryHost(normalizedPrimary)
+      ? DEFAULT_PUBLIC_GALLERY_BASE_URL
+      : normalizedPrimary;
+  }
+
+  const normalizedFallback = normalizePublicBaseUrl(fallbackOrigin || '');
+  if (normalizedFallback && !isLegacyPublicGalleryHost(normalizedFallback)) {
+    try {
+      const hostname = new URL(normalizedFallback).hostname.toLowerCase();
+      if (!hostname.endsWith('.vercel.app')) {
+        return normalizedFallback;
+      }
+    } catch {
+      // fall through to default
+    }
+  }
+
+  return DEFAULT_PUBLIC_GALLERY_BASE_URL;
+}
+
+/**
+ * Builds the canonical public gallery URL using the configured production Public Base URL when present,
+ * defaulting to https://piclaya.com and replacing legacy paper-gallery-drive.vercel.app links.
  */
 export function buildPublicGalleryUrl(publicBaseUrl: string, slug: string, fallbackOrigin?: string): string {
   const cleanSlug = encodeURIComponent(slug.trim());
-  const normalizedPrimary = normalizePublicBaseUrl(publicBaseUrl);
-  const rawBase = normalizedPrimary || normalizePublicBaseUrl(fallbackOrigin || '');
-  if (!rawBase) {
-    return `/g/${cleanSlug}`;
-  }
+  const rawBase = resolvePublicGalleryBaseUrl(publicBaseUrl, fallbackOrigin);
   return `${rawBase}/g/${cleanSlug}`;
 }
 
 export function buildInviteUrl(publicBaseUrl: string, token: string, fallbackOrigin?: string): string {
   const cleanToken = encodeURIComponent(token.trim());
-  const normalizedPrimary = normalizePublicBaseUrl(publicBaseUrl);
-  const rawBase = normalizedPrimary || normalizePublicBaseUrl(fallbackOrigin || '');
-  if (!rawBase) {
-    return `/invite/${cleanToken}`;
-  }
+  const rawBase = resolvePublicGalleryBaseUrl(publicBaseUrl, fallbackOrigin);
   return `${rawBase}/invite/${cleanToken}`;
 }
 

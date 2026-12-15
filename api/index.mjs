@@ -106,6 +106,17 @@ function normalizePublicBaseUrl(rawUrl) {
     return "";
   }
 }
+var DEFAULT_PUBLIC_GALLERY_BASE_URL = "https://piclaya.com";
+function isLegacyPublicGalleryHost(rawUrl) {
+  const normalized = normalizePublicBaseUrl(rawUrl || "");
+  if (!normalized) return false;
+  try {
+    const hostname = new URL(normalized).hostname.toLowerCase();
+    return hostname === "paper-gallery-drive.vercel.app" || hostname.endsWith(".paper-gallery-drive.vercel.app") || hostname.endsWith(".vercel.app") && (hostname.includes("paper-gallery") || hostname.includes("paper-drive"));
+  } catch {
+    return false;
+  }
+}
 function createDefaultDesignConfig(settings, coverMediaId = "") {
   const isDark = settings.defaultTheme === "dark";
   return {
@@ -689,10 +700,34 @@ function isAdminEmail(email) {
   const envAdmins = (process.env.ADMIN_EMAILS || "").split(",").map((entry) => normalizeEmail(entry)).filter(Boolean);
   return envAdmins.includes(normalized);
 }
+function isDefaultableVercelHost(rawUrl) {
+  const normalized = normalizePublicBaseUrl(rawUrl || "");
+  if (!normalized) return false;
+  try {
+    return new URL(normalized).hostname.toLowerCase().endsWith(".vercel.app");
+  } catch {
+    return false;
+  }
+}
+function sanitizeStoredPublicBaseUrl(rawUrl, fallback) {
+  const normalized = normalizePublicBaseUrl(rawUrl || "");
+  if (!normalized || isLegacyPublicGalleryHost(normalized)) {
+    return fallback;
+  }
+  return normalized;
+}
 function resolveDefaultPublicBaseUrl() {
-  return normalizePublicBaseUrl(
-    process.env.PUBLIC_BASE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "")
+  const envPublic = normalizePublicBaseUrl(process.env.PUBLIC_BASE_URL || "");
+  if (envPublic && !isLegacyPublicGalleryHost(envPublic)) {
+    return envPublic;
+  }
+  const vercelProd = normalizePublicBaseUrl(
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : ""
   );
+  if (vercelProd && !isLegacyPublicGalleryHost(vercelProd) && !isDefaultableVercelHost(vercelProd)) {
+    return vercelProd;
+  }
+  return DEFAULT_PUBLIC_GALLERY_BASE_URL;
 }
 var DEFAULT_PUBLIC_BETA_BANNER_TEXT = "Piclaya is in Public Beta! Enjoy free access while we improve the platform. Your feedback helps us make Piclaya better.";
 function makeDefaultPlatformSettings() {
@@ -1718,12 +1753,14 @@ function hydrateLoadedState(parsed, fallback) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const rawBannerText = typeof parsed.platformSettings?.earlyAccessBannerText === "string" ? parsed.platformSettings.earlyAccessBannerText.trim() : "";
   const hydratedBannerText = !rawBannerText || rawBannerText === "All available features are free during early access. No payment is required today." ? DEFAULT_PUBLIC_BETA_BANNER_TEXT : rawBannerText;
+  const defaultBaseUrl = resolveDefaultPublicBaseUrl();
   const platformSettings = {
     ...fallback.platformSettings,
     ...parsed.platformSettings || {},
     earlyAccessBannerText: hydratedBannerText,
-    publicBaseUrl: normalizePublicBaseUrl(
-      parsed.platformSettings?.publicBaseUrl || parsed.settings?.publicBaseUrl || resolveDefaultPublicBaseUrl()
+    publicBaseUrl: sanitizeStoredPublicBaseUrl(
+      parsed.platformSettings?.publicBaseUrl || parsed.settings?.publicBaseUrl,
+      defaultBaseUrl
     ),
     featuredSampleGalleryId: typeof parsed.platformSettings?.featuredSampleGalleryId === "string" && parsed.platformSettings.featuredSampleGalleryId.trim() ? parsed.platformSettings.featuredSampleGalleryId.trim() : null,
     sampleGalleryIds: Array.isArray(parsed.platformSettings?.sampleGalleryIds) ? Array.from(
@@ -1820,9 +1857,14 @@ function hydrateLoadedState(parsed, fallback) {
     ...parsed.settings || {},
     publicBaseUrl: platformSettings.publicBaseUrl
   };
-  const workspaceSettingsByUser = {
-    ...parsed.workspaceSettingsByUser || {}
-  };
+  const workspaceSettingsByUser = {};
+  for (const [uid, ws] of Object.entries(parsed.workspaceSettingsByUser || {})) {
+    if (!ws) continue;
+    workspaceSettingsByUser[uid] = {
+      ...ws,
+      publicBaseUrl: sanitizeStoredPublicBaseUrl(ws.publicBaseUrl, platformSettings.publicBaseUrl)
+    };
+  }
   if (!workspaceSettingsByUser[legacyOwnerId]) {
     workspaceSettingsByUser[legacyOwnerId] = structuredClone(mergedLegacySettings);
   }
@@ -2085,7 +2127,10 @@ var GalleryServerStore = class {
       cleanPatch.supportEmail = patch.supportEmail.trim().slice(0, 160);
     }
     if (typeof patch.publicBaseUrl === "string") {
-      cleanPatch.publicBaseUrl = normalizePublicBaseUrl(patch.publicBaseUrl);
+      cleanPatch.publicBaseUrl = sanitizeStoredPublicBaseUrl(
+        patch.publicBaseUrl,
+        resolveDefaultPublicBaseUrl()
+      );
     }
     this.state.platformSettings = {
       ...this.state.platformSettings,
@@ -2764,7 +2809,13 @@ var GalleryServerStore = class {
     if (existing) {
       return {
         ...existing,
-        publicBaseUrl: existing.publicBaseUrl || this.state.platformSettings.publicBaseUrl,
+        publicBaseUrl: sanitizeStoredPublicBaseUrl(
+          existing.publicBaseUrl,
+          sanitizeStoredPublicBaseUrl(
+            this.state.platformSettings.publicBaseUrl,
+            DEFAULT_PUBLIC_GALLERY_BASE_URL
+          )
+        ),
         maxZipFiles: this.state.platformSettings.maxZipFiles,
         maxZipMb: this.state.platformSettings.maxZipMb
       };
@@ -2824,7 +2875,8 @@ var GalleryServerStore = class {
       sanitized.hidePlatformAttribution = canRemove ? patch.hidePlatformAttribution : false;
     }
     if (typeof patch.publicBaseUrl === "string") {
-      sanitized.publicBaseUrl = normalizePublicBaseUrl(patch.publicBaseUrl);
+      const normalized = normalizePublicBaseUrl(patch.publicBaseUrl);
+      sanitized.publicBaseUrl = !normalized || isLegacyPublicGalleryHost(normalized) ? "" : normalized;
     }
     const updated = {
       ...current,

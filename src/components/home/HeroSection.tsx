@@ -28,14 +28,14 @@ export function HeroSection({
   return (
     <section
       data-testid="homepage-hero"
-      className="pc-hero-wash relative pt-[96px] sm:pt-[108px] lg:pt-[112px] pb-16 sm:pb-24 px-5 sm:px-8"
+      className="pc-hero-wash relative pt-[92px] sm:pt-[100px] lg:pt-[104px] pb-16 sm:pb-24 px-5 sm:px-8"
     >
       <div className="max-w-[1220px] mx-auto">
         {/* Centered Hero Copy Block */}
         <div className="max-w-[1060px] mx-auto text-center">
           <h1
             style={delay(0)}
-            className={`${animClass} text-[clamp(2.2rem,4.55vw,4.35rem)] font-bold leading-[1.06] tracking-[-0.048em] text-[#111114]`}
+            className={`${animClass} text-[clamp(2rem,4vw,3.65rem)] font-bold leading-[1.06] tracking-[-0.048em] text-[#111114]`}
           >
             <span className="sm:whitespace-nowrap">Turn your Google Drive folder</span>
             <span className="block">
@@ -45,15 +45,29 @@ export function HeroSection({
 
           <p
             style={delay(70)}
-            className={`${animClass} mt-4 sm:mt-5 text-[16px] sm:text-[18px] leading-[1.55] text-[#53535F] max-w-[560px] mx-auto font-normal`}
+            className={`${animClass} mt-3 sm:mt-3.5 text-[15.5px] sm:text-[17px] leading-[1.52] text-[#53535F] max-w-[560px] mx-auto font-normal`}
           >
             Paste a folder link, customize your gallery, and share your photos with a link or QR
             code. No need to upload them again.
           </p>
+        </div>
 
-          {/* Primary & Secondary CTAs */}
+        {/* Hero Motion Demonstration & Interactive Before/After Comparison */}
+        <div
+          style={delay(130)}
+          className={`${animClass} mt-5 sm:mt-6 max-w-[880px] xl:max-w-[940px] mx-auto`}
+        >
+          <HeroMotionPreview
+            mode={demoMode}
+            onModeChange={setDemoMode}
+            reducedMotion={reducedMotion}
+          />
+        </div>
+
+        {/* Primary & Secondary CTAs + Public Beta Notice */}
+        <div className="max-w-[1060px] mx-auto text-center">
           <div
-            style={delay(130)}
+            style={delay(190)}
             className={`${animClass} mt-6 sm:mt-7 flex flex-wrap items-center justify-center gap-3.5`}
           >
             <Link
@@ -92,22 +106,13 @@ export function HeroSection({
           </div>
 
           <p
-            style={delay(180)}
+            style={delay(230)}
             className={`${animClass} mt-3.5 text-[13px] font-normal text-[#747480]`}
           >
             {publicBetaEnabled
               ? 'Free during Public Beta. No payment or credit card required.'
               : 'Start free with 3 active galleries. No credit card required.'}
           </p>
-        </div>
-
-        {/* Hero Motion Demonstration & Interactive Before/After Comparison */}
-        <div style={delay(220)} className={`${animClass} mt-8 sm:mt-10`}>
-          <HeroMotionPreview
-            mode={demoMode}
-            onModeChange={setDemoMode}
-            reducedMotion={reducedMotion}
-          />
         </div>
       </div>
     </section>

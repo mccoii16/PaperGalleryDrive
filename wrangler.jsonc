@@ -5,7 +5,12 @@
     "iconv-lite": "./.wrangler/iconv.cjs"
   },
   "build": {
-    "command": "bun run esbuild node_modules/iconv-lite/lib/index.js --platform=node --bundle --format=cjs --outfile=.wrangler/iconv.cjs"
+    "command": "bun run esbuild node_modules/iconv-lite/lib/index.js --platform=node --bundle --format=cjs --outfile=.wrangler/iconv.cjs",
+    "watch_dir": [
+      "server",
+      "worker.mjs",
+      "studio.mjs"
+    ]
   },
   "compatibility_date": "2026-06-01",
   "compatibility_flags": [
@@ -20,7 +25,8 @@
     "run_worker_first": [
       "/api/*",
       "/__/auth/*"
-    ]
+    ],
+    "binding": "ASSETS"
   },
   "vars": {
     "START_EMPTY": "true",
@@ -29,6 +35,23 @@
     "PAYMONGO_MODE": "test"
   },
   "define": {
-    "process.env.PICLAYA_READ_ONLY": "\"true\""
-  }
+    "process.env.PICLAYA_SQLITE": "\"true\"",
+    "process.env.PICLAYA_READ_ONLY": "\"false\""
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "STUDIO",
+        "class_name": "PiclayaStudio"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PiclayaStudio"
+      ]
+    }
+  ]
 }

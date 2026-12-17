@@ -1493,7 +1493,58 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
   };
 }
 
+export interface StudioStorage {
+  load(): ServerStoreState | null;
+  save(state: ServerStoreState): void;
+  getLogo(id: string): Buffer | null;
+  saveLogo(id: string, bytes: Buffer): void;
+  removeLogo(id: string): void;
+}
+
 export class GalleryServerStore {
+  private studio?: StudioStorage;
+
+  // Called under the Durable Object initialization gate. No writes to Redis,
+  // even on missing data, malformed responses, or retries after interruption.
+  async openStudio(storage: StudioStorage) {
+    const existing = storage.load();
+    if (existing) {
+      const state = hydrateLoadedState(existing, this.createSeedState());
+      if (!state) throw new Error('Invalid Cloudflare snapshot');
+      this.state = state;
+    } else {
+      const url = process.env.KV_REST_API_URL?.trim().replace(/\/+$/, '');
+      const token = process.env.KV_REST_API_READ_ONLY_TOKEN?.trim();
+      if (!url || !token) throw new Error('Missing read-only import credentials');
+      const read = async (key: string) => {
+        const res = await fetch(url + '/get/' + encodeURIComponent(key), {
+          headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', redirect: 'manual'
+        });
+        if (!res.ok) throw new Error('Snapshot read failed');
+        const {result} = await res.json() as {result?: string};
+        if (!result || typeof result !== 'string') throw new Error('Missing snapshot record');
+        return result;
+      };
+      const raw = JSON.parse(await read(REDIS_STATE_KEY));
+      const state = hydrateLoadedState(raw, this.createSeedState());
+      if (!state || !Array.isArray(raw.users) || !raw.users.length ||
+          state.users.length !== raw.users.length || state.galleries.length !== raw.galleries.length ||
+          state.media.length !== raw.media.length) throw new Error('Incomplete source snapshot');
+      const origin = resolveDefaultPublicBaseUrl();
+      state.settings.publicBaseUrl = state.platformSettings.publicBaseUrl = origin;
+      for (const ws of Object.values(state.workspaceSettingsByUser)) ws.publicBaseUrl = origin;
+      for (const asset of state.brandAssets) {
+        const bytes = Buffer.from(await read(REDIS_BRAND_ASSET_PREFIX + asset.id), 'base64');
+        if (!bytes.length) throw new Error('Empty logo');
+        storage.saveLogo(asset.id, bytes);
+      }
+      // The state manifest is the commit marker, written last.
+      storage.save(state);
+      this.state = state;
+    }
+    this.studio = storage;
+  }
+
   private state: ServerStoreState;
   private readonly dataFilePath: string;
   private remoteHydratedAt = 0;
@@ -1555,11 +1606,12 @@ export class GalleryServerStore {
   }
 
   getPersistenceStatus(): {
-    mode: 'redis' | 'local_file' | 'ephemeral_tmp';
+    mode: 'redis' | 'local_file' | 'ephemeral_tmp' | 'sqlite';
     persistent: boolean;
     provider: string;
     lastError: string | null;
   } {
+    if (this.studio) return {mode: 'sqlite', persistent: true, provider: 'Cloudflare Durable Object', lastError: null};
     const kv = getRemoteKvConfig();
     if (kv) {
       return {
@@ -1586,6 +1638,7 @@ export class GalleryServerStore {
   }
 
   async ensureHydrated(force: boolean = false): Promise<void> {
+    if (this.studio) return;
     const kv = getRemoteKvConfig();
     if (!kv) return;
 
@@ -1659,7 +1712,7 @@ export class GalleryServerStore {
   }
 
   private queueRemoteOperation(fn: (kv: RemoteKvConfig) => Promise<void>) {
-    if (readOnlyPreview) return;
+    if (this.studio || readOnlyPreview) return;
     const kv = getRemoteKvConfig();
     if (!kv) return;
     const prev = this.pendingRemoteWrite || Promise.resolve();
@@ -1701,6 +1754,7 @@ export class GalleryServerStore {
   }
 
   async readBrandAssetBuffer(asset: BrandAssetRecord): Promise<Buffer | null> {
+    if (this.studio) return this.studio.getLogo(asset.id);
     const filePath = this.resolveBrandAssetFilePath(asset);
     if (filePath && fs.existsSync(filePath)) {
       try {
@@ -1743,6 +1797,7 @@ export class GalleryServerStore {
   }
 
   private persistState() {
+    if (this.studio) return this.studio.save(this.state);
     if (readOnlyPreview) return;
     try {
       const tmpPath = `${this.dataFilePath}.tmp`;
@@ -3014,8 +3069,11 @@ export class GalleryServerStore {
     }
 
     try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, input.buffer);
+      if (this.studio) this.studio.saveLogo(record.id, input.buffer);
+      else {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, input.buffer);
+      }
     } catch {
       return { ok: false, status: 500, error: 'Failed to persist brand logo to storage.' };
     }
@@ -3102,6 +3160,7 @@ export class GalleryServerStore {
     this.state.brandAssets = this.state.brandAssets.filter((a) => a.id !== assetId);
     this.queueRemoteOperation((kv) => this.deleteRemoteBrandAsset(kv, assetId));
     this.persistState();
+    this.studio?.removeLogo(assetId);
     return { ok: true, deletedFile: true, inUseCount: 0 };
   }
 

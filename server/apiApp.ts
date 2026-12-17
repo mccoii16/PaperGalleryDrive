@@ -66,6 +66,7 @@ export interface ApiDriveAdapter {
 
 export interface CreateApiAppOptions {
   store?: GalleryServerStore;
+  readDemo?: (filename: string) => Promise<Buffer | null>;
   drive?: ApiDriveAdapter;
   paymongo?: PayMongoAdapter;
   verifyIdToken?: (token: string) => Promise<VerifiedFirebaseToken | null>;
@@ -111,6 +112,12 @@ function resolveRequestOrigin(req: express.Request, fallbackBaseUrl: string): st
 
 export function createApiApp(options: CreateApiAppOptions = {}): express.Express {
   const store = options.store || galleryStore;
+  async function demoImage(relativePath: string) {
+    const file = resolveContainedAssetPath(DEMO_ASSETS_DIR, relativePath);
+    if (!file) return null;
+    if (options.readDemo) return options.readDemo(path.basename(file));
+    return fs.existsSync(file) ? fs.readFileSync(file) : null;
+  }
   const drive: ApiDriveAdapter = options.drive || (driveProvider as unknown as ApiDriveAdapter);
   const paymongo: PayMongoAdapter = options.paymongo || createEnvPayMongoAdapter();
   const verifyIdTokenFn = options.verifyIdToken || verifyFirebaseIdToken;
@@ -619,13 +626,13 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
 
     const { item } = found;
     if (!item.driveFileId) {
-      const assetPath = resolveContainedAssetPath(DEMO_ASSETS_DIR, item.previewUrl);
-      if (!assetPath || !fs.existsSync(assetPath)) {
+      const photo = await demoImage(item.previewUrl);
+      if (!photo) {
         res.status(404).json({ error: 'Cover asset not found.' });
         return;
       }
       res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.sendFile(assetPath);
+      res.type('jpeg').send(photo);
       return;
     }
 
@@ -844,9 +851,9 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
 
     for (const item of resolvedItems) {
       if (!item.driveFileId) {
-        const assetPath = resolveContainedAssetPath(DEMO_ASSETS_DIR, item.previewUrl);
-        if (assetPath && fs.existsSync(assetPath)) {
-          archive.file(assetPath, { name: uniqueName(item.filename) });
+        const photo = await demoImage(item.previewUrl);
+        if (photo) {
+          archive.append(photo, { name: uniqueName(item.filename) });
         }
       } else {
         try {
@@ -919,8 +926,8 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
           : 'private, max-age=1800';
 
     if (!item.driveFileId) {
-      const assetPath = resolveContainedAssetPath(DEMO_ASSETS_DIR, item.previewUrl);
-      if (!assetPath || !fs.existsSync(assetPath)) {
+      const photo = await demoImage(item.previewUrl);
+      if (!photo) {
         res.status(404).json({ error: 'Local photograph asset missing.' });
         return;
       }
@@ -933,7 +940,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
         );
       }
       res.setHeader('Cache-Control', cacheHeader);
-      res.sendFile(assetPath);
+      res.type('jpeg').send(photo);
       return;
     }
 

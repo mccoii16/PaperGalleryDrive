@@ -245,8 +245,8 @@ export async function deleteFirebaseAuthUser(uid: string): Promise<FirebaseAuthD
   }
 
   try {
-    // The read-only Worker omits the large Admin SDK and cannot delete accounts.
-    const { google } = process.env.PICLAYA_READ_ONLY === 'true'
+    // The Worker shares Firebase Auth with Vercel, so it omits the large Admin SDK and cannot delete accounts.
+    const { google } = process.env.PICLAYA_READ_ONLY === 'true' || process.env.PICLAYA_SQLITE === 'true'
       ? { google: null } : await import('googleapis');
     if (!google) return { configured: false, attempted: false, deleted: false };
     const auth = new google.auth.JWT({

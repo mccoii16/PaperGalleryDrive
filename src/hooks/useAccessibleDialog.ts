@@ -23,7 +23,7 @@ export function useAccessibleDialog(
     triggerRef.current = active instanceof HTMLElement ? active : null;
 
     const focusTimer = window.requestAnimationFrame(() => {
-      initialFocusRef?.current?.focus();
+      initialFocusRef?.current?.focus({ preventScroll: true });
     });
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -40,7 +40,7 @@ export function useAccessibleDialog(
       const prev = triggerRef.current;
       if (prev && prev.isConnected) {
         window.requestAnimationFrame(() => {
-          prev.focus();
+          prev.focus({ preventScroll: true });
         });
       }
       triggerRef.current = null;

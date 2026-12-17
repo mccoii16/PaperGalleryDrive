@@ -1,5 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Camera } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Camera, RotateCw } from 'lucide-react';
 
 interface SafeImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   src: string;
@@ -7,6 +7,18 @@ interface SafeImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   alt: string;
   fallbackLabel?: string;
   containerClassName?: string;
+  /** Allow guests to retry an individual failed image without reloading the gallery (default: true). */
+  allowRetry?: boolean;
+}
+
+const MAX_MANUAL_RETRIES = 3;
+
+function appendRetryParam(url: string, attempt: number): string {
+  if (attempt <= 0) return url;
+  // Only append cache-busting query param to same-origin API routes; never mutate signed/external URLs
+  if (!url.startsWith('/api/')) return url;
+  const separator = url.includes('?') ? '&' : '?';
+  return `${url}${separator}_r=${attempt}`;
 }
 
 export function SafeImage({
@@ -18,6 +30,7 @@ export function SafeImage({
   containerClassName = '',
   style,
   decoding = 'async',
+  allowRetry = true,
   onLoad,
   onError,
   ...rest
@@ -25,12 +38,16 @@ export function SafeImage({
   const [activeSrc, setActiveSrc] = useState(src);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const autoRetriedOnlineRef = useRef(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setActiveSrc(src);
     setFailed(false);
     setLoaded(false);
+    setRetryCount(0);
+    autoRetriedOnlineRef.current = false;
   }, [src]);
 
   useLayoutEffect(() => {
@@ -38,25 +55,69 @@ export function SafeImage({
     if (img && img.complete && img.naturalWidth > 0) {
       setLoaded(true);
     }
-  }, [activeSrc]);
+  }, [activeSrc, retryCount]);
+
+  const handleManualRetry = useCallback(
+    (e?: React.MouseEvent) => {
+      e?.stopPropagation();
+      if (!src || retryCount >= MAX_MANUAL_RETRIES) return;
+      const nextAttempt = retryCount + 1;
+      setRetryCount(nextAttempt);
+      setFailed(false);
+      setLoaded(false);
+      setActiveSrc(appendRetryParam(src, nextAttempt));
+    },
+    [src, retryCount],
+  );
+
+  // Automatically recover failed images ONCE when a mobile browser regains connectivity
+  useEffect(() => {
+    if (!failed || !src || autoRetriedOnlineRef.current) return;
+    const handleOnline = () => {
+      if (autoRetriedOnlineRef.current) return;
+      autoRetriedOnlineRef.current = true;
+      setFailed(false);
+      setLoaded(false);
+      setRetryCount((prev) => {
+        const next = prev + 1;
+        setActiveSrc(appendRetryParam(src, next));
+        return next;
+      });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [failed, src]);
 
   if (!activeSrc || failed) {
+    const canRetry = allowRetry && Boolean(src) && retryCount < MAX_MANUAL_RETRIES;
     return (
       <div
-        className={`flex flex-col items-center justify-center bg-[#F2F2F6] dark:bg-[#1D1D24] text-[#64646E] p-4 text-center ${containerClassName} ${className}`}
+        className={`flex flex-col items-center justify-center bg-[#F2F2F6] dark:bg-[#1D1D24] text-[#64646E] p-3 text-center ${containerClassName} ${className}`}
         role="img"
         aria-label={alt}
       >
-        <Camera className="w-5 h-5 mb-2 opacity-60" strokeWidth={1.5} aria-hidden="true" />
-        <span className="text-xs font-medium text-[#64646E] dark:text-[#A1A1AE] line-clamp-2 max-w-[180px]">
-          {fallbackLabel || alt}
+        <Camera className="w-5 h-5 mb-1.5 opacity-60 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+        <span className="text-[11px] font-medium text-[#64646E] dark:text-[#A1A1AE] line-clamp-2 max-w-[160px]">
+          {fallbackLabel || 'Image unavailable'}
         </span>
+        {canRetry && (
+          <button
+            type="button"
+            onClick={handleManualRetry}
+            data-testid="safe-image-retry"
+            className="mt-2 min-h-[32px] px-2.5 py-1 rounded-md border border-current/20 bg-white/80 dark:bg-white/10 text-[11px] font-medium text-[#18181B] dark:text-[#F4F4F8] inline-flex items-center gap-1 hover:opacity-85 transition-opacity cursor-pointer"
+          >
+            <RotateCw className="w-3 h-3" strokeWidth={1.8} aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        )}
       </div>
     );
   }
 
   return (
     <img
+      key={`${activeSrc}-${retryCount}`}
       ref={imgRef}
       src={activeSrc}
       alt={alt}
@@ -67,8 +128,8 @@ export function SafeImage({
         onLoad?.(e);
       }}
       onError={(e) => {
-        if (fallbackSrc && activeSrc !== fallbackSrc) {
-          setActiveSrc(fallbackSrc);
+        if (fallbackSrc && activeSrc !== fallbackSrc && !activeSrc.startsWith(fallbackSrc)) {
+          setActiveSrc(appendRetryParam(fallbackSrc, retryCount));
           setLoaded(false);
           return;
         }

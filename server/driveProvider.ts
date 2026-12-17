@@ -130,6 +130,121 @@ class DriveHttpError extends Error {
 }
 
 /**
+ * Lightweight FIFO async concurrency limiter to prevent cold-cache thumbnail
+ * bursts from exhausting upstream Google Drive rate limits.
+ */
+export class AsyncConcurrencyLimiter {
+  private activeCount = 0;
+  private readonly queue: Array<() => void> = [];
+  private readonly maxConcurrent: number;
+
+  constructor(maxConcurrent: number) {
+    this.maxConcurrent = Math.max(1, Math.floor(maxConcurrent));
+  }
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.activeCount >= this.maxConcurrent) {
+      await new Promise<void>((resolve) => {
+        this.queue.push(resolve);
+      });
+    }
+    this.activeCount += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeCount -= 1;
+      const next = this.queue.shift();
+      if (next) next();
+    }
+  }
+
+  getActiveCount(): number {
+    return this.activeCount;
+  }
+
+  getQueuedCount(): number {
+    return this.queue.length;
+  }
+}
+
+export interface ByteCacheEntry<T> {
+  value: T;
+  bytes: number;
+  expiresAt: number;
+}
+
+/**
+ * Byte-bounded and entry-bounded LRU cache with TTL expiry.
+ * Prevents thumbnail buffers from consuming unbounded server RAM.
+ */
+export class ByteBoundedLruCache<T> {
+  private readonly map = new Map<string, ByteCacheEntry<T>>();
+  private totalBytes = 0;
+  private readonly maxBytes: number;
+  private readonly maxEntries: number;
+
+  constructor(maxBytes: number, maxEntries: number) {
+    this.maxBytes = Math.max(1024, maxBytes);
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  get(key: string, nowMs: number = Date.now()): T | null {
+    const entry = this.map.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt < nowMs) {
+      this.delete(key);
+      return null;
+    }
+    // Promote to MRU
+    this.map.delete(key);
+    this.map.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: T, bytes: number, ttlMs: number, nowMs: number = Date.now()): boolean {
+    if (bytes <= 0 || bytes > this.maxBytes) return false;
+    if (this.map.has(key)) {
+      this.delete(key);
+    }
+    while (
+      this.map.size >= this.maxEntries ||
+      this.totalBytes + bytes > this.maxBytes
+    ) {
+      const oldestKey = this.map.keys().next().value;
+      if (!oldestKey) break;
+      this.delete(oldestKey);
+    }
+    this.map.set(key, {
+      value,
+      bytes,
+      expiresAt: nowMs + ttlMs,
+    });
+    this.totalBytes += bytes;
+    return true;
+  }
+
+  delete(key: string): void {
+    const existing = this.map.get(key);
+    if (!existing) return;
+    this.totalBytes = Math.max(0, this.totalBytes - existing.bytes);
+    this.map.delete(key);
+  }
+
+  getTotalBytes(): number {
+    return this.totalBytes;
+  }
+
+  getSize(): number {
+    return this.map.size;
+  }
+}
+
+const THUMB_CACHE_MAX_BYTES = 64 * 1024 * 1024; // 64 MB cap across all cached thumbnails
+const THUMB_CACHE_MAX_ENTRIES = 400;
+const THUMB_CACHE_TTL_MS = 30 * 60 * 1000;
+const THUMB_FAILURE_COOLDOWN_MS = 8_000;
+
+/**
  * Lightweight, zero-cold-start Google Drive API v3 provider backed by a dedicated
  * read-only Service Account using native Node crypto + fetch (no heavy googleapis SDK).
  * Never exposes service account private keys or access tokens to the client.
@@ -143,8 +258,13 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
   private folderPrimedAt = new Map<string, number>();
   private inFlightFolderPrime = new Map<string, Promise<void>>();
 
-  private thumbnailBufferCache = new Map<string, { buffer: Buffer; contentType: string; expiresAt: number }>();
+  private thumbnailBufferCache = new ByteBoundedLruCache<{ buffer: Buffer; contentType: string }>(
+    THUMB_CACHE_MAX_BYTES,
+    THUMB_CACHE_MAX_ENTRIES,
+  );
   private inFlightThumbs = new Map<string, Promise<{ buffer: Buffer; contentType: string }>>();
+  private failedThumbCooldown = new Map<string, number>();
+  private thumbLimiter = new AsyncConcurrencyLimiter(6);
 
   private cacheThumbnailLink(fileId: string, url: string) {
     if (!fileId || !url) return;
@@ -170,25 +290,29 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
 
   private cacheThumbnailBuffer(key: string, buffer: Buffer, contentType: string) {
     if (buffer.length > 2 * 1024 * 1024) return;
-    if (this.thumbnailBufferCache.size >= 400) {
-      const oldestKey = this.thumbnailBufferCache.keys().next().value;
-      if (oldestKey) this.thumbnailBufferCache.delete(oldestKey);
-    }
-    this.thumbnailBufferCache.set(key, {
-      buffer,
-      contentType,
-      expiresAt: Date.now() + 30 * 60 * 1000,
-    });
+    this.thumbnailBufferCache.set(key, { buffer, contentType }, buffer.length, THUMB_CACHE_TTL_MS);
   }
 
   private getCachedThumbnailBuffer(key: string): { buffer: Buffer; contentType: string } | null {
-    const entry = this.thumbnailBufferCache.get(key);
-    if (!entry) return null;
-    if (entry.expiresAt < Date.now()) {
-      this.thumbnailBufferCache.delete(key);
-      return null;
+    return this.thumbnailBufferCache.get(key);
+  }
+
+  private recordFailedThumb(key: string) {
+    if (this.failedThumbCooldown.size > 500) {
+      const oldestKey = this.failedThumbCooldown.keys().next().value;
+      if (oldestKey) this.failedThumbCooldown.delete(oldestKey);
     }
-    return { buffer: entry.buffer, contentType: entry.contentType };
+    this.failedThumbCooldown.set(key, Date.now() + THUMB_FAILURE_COOLDOWN_MS);
+  }
+
+  private isThumbInFailureCooldown(key: string): boolean {
+    const until = this.failedThumbCooldown.get(key);
+    if (!until) return false;
+    if (until < Date.now()) {
+      this.failedThumbCooldown.delete(key);
+      return false;
+    }
+    return true;
   }
 
   private getCredentials(): { email: string; privateKey: string } | null {
@@ -506,14 +630,24 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
       return cached;
     }
 
+    if (this.isThumbInFailureCooldown(cacheKey)) {
+      throw new DriveHttpError(502, 'Thumbnail temporarily unavailable; retrying shortly.');
+    }
+
     const existingFlight = this.inFlightThumbs.get(cacheKey);
     if (existingFlight) {
       return existingFlight;
     }
 
-    const task = this.loadThumbnailBufferUncached(fileId, safeDim, cacheKey).finally(() => {
-      this.inFlightThumbs.delete(cacheKey);
-    });
+    const task = this.thumbLimiter
+      .run(() => this.loadThumbnailBufferUncached(fileId, safeDim, cacheKey))
+      .catch((err) => {
+        this.recordFailedThumb(cacheKey);
+        throw err;
+      })
+      .finally(() => {
+        this.inFlightThumbs.delete(cacheKey);
+      });
     this.inFlightThumbs.set(cacheKey, task);
     return task;
   }
@@ -523,9 +657,7 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
     safeDim: number,
     cacheKey: string,
   ): Promise<{ buffer: Buffer; contentType: string }> {
-    let thumbUrl = this.getCachedThumbnailLink(fileId);
-
-    if (!thumbUrl) {
+    const fetchFreshThumbnailLink = async (): Promise<string | null> => {
       const meta = await this.driveGetJson<DriveApiFileMetadata>(
         `/files/${encodeURIComponent(fileId)}`,
         {
@@ -534,10 +666,11 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
         },
       );
       if (meta.thumbnailLink) {
-        thumbUrl = meta.thumbnailLink;
-        this.cacheThumbnailLink(fileId, thumbUrl);
+        this.cacheThumbnailLink(fileId, meta.thumbnailLink);
+        return meta.thumbnailLink;
       }
-    }
+      return null;
+    };
 
     const tryFetch = async (url: string, withAuth: boolean): Promise<{ buffer: Buffer; contentType: string } | null> => {
       try {
@@ -559,29 +692,52 @@ export class GoogleDriveServiceAccountProvider implements IDriveProvider {
       }
     };
 
-    if (thumbUrl) {
-      const resizedUrl = resizeGoogleThumbnailUrl(thumbUrl, safeDim);
+    const tryThumbnailUrl = async (url: string): Promise<{ buffer: Buffer; contentType: string } | null> => {
+      const resizedUrl = resizeGoogleThumbnailUrl(url, safeDim);
       // Try pre-signed thumbnail URL directly first (avoids extra OAuth overhead)
       const attempt1 = await tryFetch(resizedUrl, false);
-      if (attempt1) {
-        this.cacheThumbnailBuffer(cacheKey, attempt1.buffer, attempt1.contentType);
-        return attempt1;
-      }
+      if (attempt1) return attempt1;
       const attempt2 = await tryFetch(resizedUrl, true);
-      if (attempt2) {
-        this.cacheThumbnailBuffer(cacheKey, attempt2.buffer, attempt2.contentType);
-        return attempt2;
+      if (attempt2) return attempt2;
+      if (resizedUrl !== url) {
+        const attempt3 = await tryFetch(url, false);
+        if (attempt3) return attempt3;
       }
-      if (resizedUrl !== thumbUrl) {
-        const attempt3 = await tryFetch(thumbUrl, false);
-        if (attempt3) {
-          this.cacheThumbnailBuffer(cacheKey, attempt3.buffer, attempt3.contentType);
-          return attempt3;
+      return null;
+    };
+
+    const cachedLink = this.getCachedThumbnailLink(fileId);
+    let thumbUrl = cachedLink;
+    let refreshedLink = false;
+
+    if (!thumbUrl) {
+      thumbUrl = await fetchFreshThumbnailLink();
+      refreshedLink = true;
+    }
+
+    if (thumbUrl) {
+      const result = await tryThumbnailUrl(thumbUrl);
+      if (result) {
+        this.cacheThumbnailBuffer(cacheKey, result.buffer, result.contentType);
+        return result;
+      }
+
+      // Cached Google thumbnailLink may have expired early: refresh metadata ONCE before
+      // falling back to downloading the full original file.
+      if (!refreshedLink) {
+        this.thumbnailLinkCache.delete(fileId);
+        const freshUrl = await fetchFreshThumbnailLink().catch(() => null);
+        if (freshUrl && freshUrl !== thumbUrl) {
+          const freshResult = await tryThumbnailUrl(freshUrl);
+          if (freshResult) {
+            this.cacheThumbnailBuffer(cacheKey, freshResult.buffer, freshResult.contentType);
+            return freshResult;
+          }
         }
       }
     }
 
-    // Fallback to streaming original media into a buffer if Drive hasn't generated a thumbnail yet
+    // Fallback to streaming original media into a buffer only if Drive has no working thumbnail
     const original = await this.streamOriginalFile(fileId);
     const chunks: Buffer[] = [];
     for await (const chunk of original.stream) {

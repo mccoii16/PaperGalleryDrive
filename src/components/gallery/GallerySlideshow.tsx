@@ -10,7 +10,15 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import type { PublicGalleryMediaItem } from '../../types/gallery';
+import type {
+  PublicGalleryMediaItem,
+  SlideshowTransitionStyle,
+} from '../../types/gallery';
+import type { ResolvedGalleryTheme } from '../../utils/galleryGridUtils';
+import {
+  SLIDESHOW_TRANSITION_OPTIONS,
+  type ResolvedSlideshowConfig,
+} from '../../utils/viewerMotion';
 import {
   clampDisplayDurationSec,
   computeProgressRatio,
@@ -35,6 +43,8 @@ interface GallerySlideshowProps {
   eventName: string;
   businessName: string;
   reducedMotion: boolean;
+  studioSlideshow?: ResolvedSlideshowConfig;
+  theme?: ResolvedGalleryTheme;
   onClose: (lastItemId: string) => void;
 }
 
@@ -42,6 +52,7 @@ interface SlideLayer {
   key: string;
   item: PublicGalleryMediaItem;
   src: string;
+  direction?: 1 | -1;
 }
 
 interface FullscreenDocument extends Document {
@@ -141,21 +152,68 @@ async function resolveReadyImageForItem(item: PublicGalleryMediaItem): Promise<s
   throw new Error(`Unable to load slideshow media: ${item.filename}`);
 }
 
+const EASE_OUT_QUART = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
 export function GallerySlideshow({
   items,
   initialIndex = 0,
   eventName,
   businessName,
   reducedMotion,
+  studioSlideshow,
+  theme,
   onClose,
 }: GallerySlideshowProps) {
   const total = items.length;
   const clampedInitialIndex = total > 0 ? Math.max(0, Math.min(total - 1, initialIndex)) : 0;
+  const isStudioMode = studioSlideshow?.mode === 'studio';
+  const motionSuppressed = reducedMotion || Boolean(studioSlideshow?.motionSuppressed);
 
-  const [prefs, setPrefs] = useState<SlideshowPreferences>(() => loadSlideshowPreferences());
+  const [prefs, setPrefs] = useState<SlideshowPreferences>(() => {
+    const stored = loadSlideshowPreferences();
+    if (studioSlideshow?.mode === 'studio') {
+      return {
+        ...stored,
+        displayDurationSec: studioSlideshow.durationSec,
+        loop: studioSlideshow.loop,
+      };
+    }
+    return stored;
+  });
   const [customSecondsInput, setCustomSecondsInput] = useState<string>(() =>
-    String(loadSlideshowPreferences().displayDurationSec),
+    String(
+      studioSlideshow?.mode === 'studio'
+        ? studioSlideshow.durationSec
+        : loadSlideshowPreferences().displayDurationSec,
+    ),
   );
+  const [transitionStyle, setTransitionStyle] = useState<SlideshowTransitionStyle>(() =>
+    studioSlideshow?.mode === 'studio' ? studioSlideshow.transition : 'crossfade',
+  );
+  const [autoHideEnabled, setAutoHideEnabled] = useState<boolean>(() =>
+    studioSlideshow?.mode === 'studio' ? studioSlideshow.autoHideControls : true,
+  );
+  const autoHideDelayMs = studioSlideshow?.autoHideDelayMs ?? AUTO_HIDE_DELAY_MS;
+
+  // Keep studio slideshow settings live-synced when adjusted inside the Editor
+  useEffect(() => {
+    if (studioSlideshow?.mode !== 'studio') return;
+    setPrefs((prev) => ({
+      ...prev,
+      displayDurationSec: studioSlideshow.durationSec,
+      loop: studioSlideshow.loop,
+    }));
+    setCustomSecondsInput(String(studioSlideshow.durationSec));
+    setTransitionStyle(studioSlideshow.transition);
+    setAutoHideEnabled(studioSlideshow.autoHideControls);
+    remainingMsRef.current = studioSlideshow.durationSec * 1000;
+  }, [
+    studioSlideshow?.mode,
+    studioSlideshow?.durationSec,
+    studioSlideshow?.loop,
+    studioSlideshow?.transition,
+    studioSlideshow?.autoHideControls,
+  ]);
 
   // Playback sequence order (array of indices into `items`)
   const [order, setOrder] = useState<number[]>(() =>
@@ -171,6 +229,10 @@ export function GallerySlideshow({
   const currentItem = items[currentPhotoIndex] ?? items[0] ?? null;
 
   const [isPlaying, setIsPlaying] = useState<boolean>(total > 1);
+  const [isTabHidden, setIsTabHidden] = useState<boolean>(false);
+  const [initialSlideReady, setInitialSlideReady] = useState<boolean>(() =>
+    Boolean(!currentItem || currentItem.isPhotostrip),
+  );
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [controlsVisible, setControlsVisible] = useState<boolean>(true);
   const [controlsFocused, setControlsFocused] = useState<boolean>(false);
@@ -179,13 +241,14 @@ export function GallerySlideshow({
   );
   const [allFailed, setAllFailed] = useState<boolean>(false);
 
-  // Double-buffered crossfade layers (zero flash / zero blank frame between slides)
+  // Double-buffered transition layers (zero flash / zero blank frame between slides)
   const [activeLayer, setActiveLayer] = useState<SlideLayer | null>(() =>
     currentItem
       ? {
           key: `${currentItem.id}-init`,
           item: currentItem,
           src: currentItem.previewUrl || currentItem.fallbackPreviewUrl || currentItem.thumbUrl,
+          direction: 1,
         }
       : null,
   );
@@ -210,6 +273,12 @@ export function GallerySlideshow({
   const prefsRef = useRef<SlideshowPreferences>(prefs);
   prefsRef.current = prefs;
 
+  const transitionStyleRef = useRef<SlideshowTransitionStyle>(transitionStyle);
+  transitionStyleRef.current = transitionStyle;
+
+  const autoHideEnabledRef = useRef<boolean>(autoHideEnabled);
+  autoHideEnabledRef.current = autoHideEnabled;
+
   const isPlayingRef = useRef<boolean>(isPlaying);
   isPlayingRef.current = isPlaying;
 
@@ -224,20 +293,49 @@ export function GallerySlideshow({
   const remainingMsRef = useRef<number>(prefs.displayDurationSec * 1000);
   const wasPlayingBeforeHiddenRef = useRef<boolean>(false);
   const lastFullscreenExitAtRef = useRef<number>(0);
+  const keyboardFocusActiveRef = useRef<boolean>(false);
 
   // Touch swipe & tap detection refs
   const touchStartRef = useRef<{ x: number; y: number; time: number; onControl: boolean } | null>(
     null,
   );
 
-  // Persist user preferences locally without touching gallery configuration
-  const updatePrefs = useCallback((updater: (prev: SlideshowPreferences) => SlideshowPreferences) => {
-    setPrefs((prev) => {
-      const next = updater(prev);
-      saveSlideshowPreferences(next);
-      return next;
-    });
-  }, []);
+  // Decode initial slide before starting playback countdown so timing begins only after image readiness
+  useEffect(() => {
+    if (!currentItem || initialSlideReady) return;
+    let active = true;
+    void resolveReadyImageForItem(currentItem)
+      .then((resolvedUrl) => {
+        if (!active) return;
+        setActiveLayer((prev) =>
+          prev && prev.item.id === currentItem.id && prev.src !== resolvedUrl
+            ? { ...prev, src: resolvedUrl }
+            : prev,
+        );
+        setInitialSlideReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setInitialSlideReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentItem, initialSlideReady]);
+
+  // Persist visitor overrides in legacy mode without mutating gallery configuration
+  const updatePrefs = useCallback(
+    (updater: (prev: SlideshowPreferences) => SlideshowPreferences) => {
+      setPrefs((prev) => {
+        const next = updater(prev);
+        if (!isStudioMode) {
+          saveSlideshowPreferences(next);
+        }
+        return next;
+      });
+    },
+    [isStudioMode],
+  );
 
   // Preserve exact page scroll position & lock document scroll cleanly while Theater Mode is open
   useEffect(() => {
@@ -262,6 +360,11 @@ export function GallerySlideshow({
       if (autoHideTimerRef.current !== null) {
         window.clearTimeout(autoHideTimerRef.current);
       }
+      // Release preloaded Image references cleanly on exit
+      preloadCacheRef.current.forEach((img) => {
+        img.src = '';
+      });
+      preloadCacheRef.current.clear();
       if (getFullscreenElement()) {
         const doc = document as FullscreenDocument;
         try {
@@ -308,7 +411,7 @@ export function GallerySlideshow({
     }
   }, []);
 
-  // Auto-hide controls after 2.5s of inactivity during active playback
+  // Auto-hide controls after inactivity during active playback (when enabled)
   const resetAutoHideTimer = useCallback(() => {
     if (autoHideTimerRef.current !== null) {
       window.clearTimeout(autoHideTimerRef.current);
@@ -316,17 +419,26 @@ export function GallerySlideshow({
     }
     setControlsVisible(true);
 
-    if (isPlayingRef.current && !settingsOpenRef.current && !controlsFocused) {
+    if (
+      autoHideEnabledRef.current &&
+      isPlayingRef.current &&
+      !settingsOpenRef.current &&
+      !controlsFocused
+    ) {
       autoHideTimerRef.current = window.setTimeout(() => {
-        if (isPlayingRef.current && !settingsOpenRef.current) {
+        if (
+          autoHideEnabledRef.current &&
+          isPlayingRef.current &&
+          !settingsOpenRef.current
+        ) {
           setControlsVisible(false);
         }
-      }, AUTO_HIDE_DELAY_MS);
+      }, autoHideDelayMs);
     }
-  }, [controlsFocused]);
+  }, [autoHideDelayMs, controlsFocused]);
 
   useEffect(() => {
-    if (!isPlaying || settingsOpen || controlsFocused) {
+    if (!autoHideEnabled || !isPlaying || settingsOpen || controlsFocused) {
       if (autoHideTimerRef.current !== null) {
         window.clearTimeout(autoHideTimerRef.current);
         autoHideTimerRef.current = null;
@@ -341,7 +453,7 @@ export function GallerySlideshow({
         autoHideTimerRef.current = null;
       }
     };
-  }, [isPlaying, settingsOpen, controlsFocused, resetAutoHideTimer]);
+  }, [autoHideEnabled, isPlaying, settingsOpen, controlsFocused, resetAutoHideTimer]);
 
   // Bounded LRU preloader strictly using preview URLs (never downloads/analytics)
   useEffect(() => {
@@ -404,7 +516,16 @@ export function GallerySlideshow({
         setAllFailed(false);
 
         const prevLayer = activeLayerRef.current;
-        const fadeMs = reducedMotion ? 0 : prefsRef.current.fadeDurationMs;
+        const activeStyle = transitionStyleRef.current;
+        const fadeMs = motionSuppressed
+          ? 0
+          : isStudioMode
+            ? activeStyle === 'cinematic'
+              ? 1100
+              : activeStyle === 'smooth-slide'
+                ? 520
+                : studioSlideshow?.transitionDurationMs ?? 680
+            : prefsRef.current.fadeDurationMs;
 
         if (fadeCleanupTimerRef.current !== null) {
           window.clearTimeout(fadeCleanupTimerRef.current);
@@ -415,6 +536,7 @@ export function GallerySlideshow({
           key: `${targetItem.id}-${myId}`,
           item: targetItem,
           src: resolvedUrl,
+          direction,
         };
 
         setOrder(nextOrder);
@@ -430,8 +552,8 @@ export function GallerySlideshow({
           return;
         }
 
-        // Mount incoming at opacity 0 over outgoing at opacity 1, then animate on next frame
-        setOutgoingLayer(prevLayer);
+        // Mount incoming at initial state over outgoing, then animate on next frame
+        setOutgoingLayer({ ...prevLayer, direction });
         setActiveLayer(nextLayer);
         setIncomingReady(false);
         setIsCrossfading(true);
@@ -466,7 +588,14 @@ export function GallerySlideshow({
         void commitTransitionToPosition(stepped.nextPos, nextOrder, direction, skipAttempts + 1);
       }
     },
-    [items, reducedMotion, syncProgressBarDom, total],
+    [
+      isStudioMode,
+      items,
+      motionSuppressed,
+      studioSlideshow?.transitionDurationMs,
+      syncProgressBarDom,
+      total,
+    ],
   );
 
   // Advance forward or backward by one slide
@@ -510,8 +639,9 @@ export function GallerySlideshow({
   );
 
   // Single rAF playback clock with exact remaining-time preservation on pause/resume
+  // Strictly starts only once the initial image is decoded & ready
   useEffect(() => {
-    if (!isPlaying || isCrossfading || allFailed || total <= 1) return;
+    if (!isPlaying || !initialSlideReady || isCrossfading || allFailed || total <= 1) return;
 
     let rafId: number | null = null;
     let lastTs = performance.now();
@@ -542,19 +672,23 @@ export function GallerySlideshow({
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [isPlaying, isCrossfading, allFailed, total, stepSlide, syncProgressBarDom]);
+  }, [isPlaying, initialSlideReady, isCrossfading, allFailed, total, stepSlide, syncProgressBarDom]);
 
   // Pause automatically when tab is hidden; resume ONLY if it was playing beforehand
   useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
+        setIsTabHidden(true);
         wasPlayingBeforeHiddenRef.current = isPlayingRef.current;
         if (isPlayingRef.current) {
           setIsPlaying(false);
         }
-      } else if (wasPlayingBeforeHiddenRef.current) {
-        wasPlayingBeforeHiddenRef.current = false;
-        setIsPlaying(true);
+      } else {
+        setIsTabHidden(false);
+        if (wasPlayingBeforeHiddenRef.current) {
+          wasPlayingBeforeHiddenRef.current = false;
+          setIsPlaying(true);
+        }
       }
     };
 
@@ -638,6 +772,10 @@ export function GallerySlideshow({
   // Scoped keyboard shortcuts while slideshow is open
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') {
+        keyboardFocusActiveRef.current = true;
+        setControlsVisible(true);
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         if (settingsOpenRef.current) {
@@ -709,17 +847,41 @@ export function GallerySlideshow({
     void commitTransitionToPosition(sequencePosRef.current, orderRef.current, 1);
   }, [commitTransitionToPosition]);
 
-  const fullscreenAvailable = useMemo(
-    () => typeof document !== 'undefined' && Boolean(document.fullscreenEnabled ?? true),
-    [],
-  );
+  const fullscreenAvailable = useMemo(() => {
+    if (typeof document === 'undefined' || typeof HTMLElement === 'undefined') return false;
+    const proto = HTMLElement.prototype as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+    const hasRequestFn =
+      typeof proto.requestFullscreen === 'function' ||
+      typeof proto.webkitRequestFullscreen === 'function';
+    if (!hasRequestFn) return false;
+    return Boolean(
+      document.fullscreenEnabled ??
+        (document as Document & { webkitFullscreenEnabled?: boolean }).webkitFullscreenEnabled ??
+        false,
+    );
+  }, []);
 
-  const effectiveFadeMs = reducedMotion ? 0 : prefs.fadeDurationMs;
+  const effectiveTransition: SlideshowTransitionStyle = motionSuppressed
+    ? 'crossfade'
+    : transitionStyle;
 
-  const renderLayerMedia = (layer: SlideLayer) => {
+  const effectiveFadeMs = motionSuppressed
+    ? 0
+    : isStudioMode
+      ? effectiveTransition === 'cinematic'
+        ? 1100
+        : effectiveTransition === 'smooth-slide'
+          ? 520
+          : studioSlideshow?.transitionDurationMs ?? 680
+      : prefs.fadeDurationMs;
+
+  const cinematicZoomActive = !motionSuppressed && effectiveTransition === 'cinematic';
+  const cinematicZoomDurationMs = prefs.displayDurationSec * 1000 + effectiveFadeMs;
+
+  const renderLayerMedia = (layer: SlideLayer, isActiveLayer: boolean) => {
     if (layer.item.isPhotostrip && layer.item.stripFrames?.length) {
       return (
-        <div className="h-[88vh] max-h-full aspect-[1/3] flex items-center justify-center">
+        <div className="h-[88dvh] max-h-full aspect-[1/3] flex items-center justify-center">
           <PhotostripFrame
             frames={layer.item.stripFrames}
             caption={layer.item.stripCaption || eventName}
@@ -731,15 +893,63 @@ export function GallerySlideshow({
       );
     }
 
+    const useCinematicZoom = cinematicZoomActive && isActiveLayer;
     return (
-      <img
-        src={layer.src}
-        alt={layer.item.filename}
-        referrerPolicy="no-referrer"
-        draggable={false}
-        className="w-full h-full object-contain select-none"
-      />
+      <div
+        data-cinematic-zoom={useCinematicZoom ? 'true' : 'false'}
+        data-motion-paused={!isPlaying || isTabHidden ? 'true' : 'false'}
+        style={
+          useCinematicZoom
+            ? ({
+                '--pc-sl-zoom-dur': `${cinematicZoomDurationMs}ms`,
+              } as React.CSSProperties)
+            : undefined
+        }
+        className={`w-full h-full flex items-center justify-center ${
+          useCinematicZoom ? 'pc-sl-cinematic-zoom' : ''
+        }`}
+      >
+        <img
+          src={layer.src}
+          alt={layer.item.filename}
+          referrerPolicy="no-referrer"
+          draggable={false}
+          className="w-full h-full object-contain select-none"
+        />
+      </div>
     );
+  };
+
+  const getOutgoingLayerStyle = (layer: SlideLayer): React.CSSProperties => {
+    const dir = layer.direction ?? 1;
+    if (effectiveTransition === 'smooth-slide' && effectiveFadeMs > 0) {
+      return {
+        opacity: incomingReady ? 0 : 1,
+        transform: incomingReady ? `translate3d(${dir * -6}%, 0, 0)` : 'translate3d(0, 0, 0)',
+        transition: `opacity ${effectiveFadeMs}ms ${EASE_OUT_QUART}, transform ${effectiveFadeMs}ms ${EASE_OUT_QUART}`,
+      };
+    }
+    return {
+      opacity: incomingReady ? 0 : 1,
+      transition: effectiveFadeMs > 0 ? `opacity ${effectiveFadeMs}ms ease-in-out` : 'none',
+    };
+  };
+
+  const getActiveLayerStyle = (layer: SlideLayer): React.CSSProperties => {
+    const dir = layer.direction ?? 1;
+    if (effectiveTransition === 'smooth-slide' && effectiveFadeMs > 0) {
+      return {
+        opacity: incomingReady ? 1 : 0,
+        transform: incomingReady ? 'translate3d(0, 0, 0)' : `translate3d(${dir * 6}%, 0, 0)`,
+        transition: incomingReady
+          ? `opacity ${effectiveFadeMs}ms ${EASE_OUT_QUART}, transform ${effectiveFadeMs}ms ${EASE_OUT_QUART}`
+          : 'none',
+      };
+    }
+    return {
+      opacity: incomingReady ? 1 : 0,
+      transition: effectiveFadeMs > 0 ? `opacity ${effectiveFadeMs}ms ease-in-out` : 'none',
+    };
   };
 
   if (total === 0) {
@@ -770,13 +980,21 @@ export function GallerySlideshow({
       aria-modal="true"
       aria-label={`Fullscreen slideshow — ${eventName}`}
       data-testid="gallery-slideshow"
+      data-slideshow-mode={isStudioMode ? 'studio' : 'legacy'}
+      data-slideshow-transition={effectiveTransition}
+      data-cinematic-zoom={cinematicZoomActive ? 'true' : 'false'}
+      data-loop={prefs.loop ? 'true' : 'false'}
       data-playing={isPlaying ? 'true' : 'false'}
       data-fullscreen={isNativeFullscreen ? 'true' : 'false'}
       data-controls-visible={controlsVisible ? 'true' : 'false'}
-      className={`pc-surface-dark fixed inset-0 z-[80] bg-[#080808] text-white select-none overflow-hidden ${
+      className={`pc-surface-dark fixed inset-0 z-[80] bg-[#080808] text-white select-none overflow-hidden overscroll-contain touch-none ${
         !controlsVisible && isPlaying ? 'cursor-none' : 'cursor-default'
       }`}
-      onMouseMove={resetAutoHideTimer}
+      onMouseMove={() => {
+        keyboardFocusActiveRef.current = false;
+        setControlsFocused(false);
+        resetAutoHideTimer();
+      }}
       onTouchStart={(e) => {
         const touch = e.touches[0];
         if (!touch) return;
@@ -853,21 +1071,15 @@ export function GallerySlideshow({
           </div>
         ) : (
           <>
-            {/* Outgoing layer fades smoothly out while incoming fades smoothly in */}
+            {/* Outgoing layer animates smoothly out while incoming animates smoothly in */}
             {outgoingLayer && (
               <div
                 key={outgoingLayer.key}
                 aria-hidden="true"
-                style={{
-                  opacity: incomingReady ? 0 : 1,
-                  transition:
-                    effectiveFadeMs > 0
-                      ? `opacity ${effectiveFadeMs}ms ease-in-out`
-                      : 'none',
-                }}
+                style={getOutgoingLayerStyle(outgoingLayer)}
                 className="absolute inset-0 flex items-center justify-center pointer-events-none"
               >
-                {renderLayerMedia(outgoingLayer)}
+                {renderLayerMedia(outgoingLayer, false)}
               </div>
             )}
 
@@ -876,16 +1088,10 @@ export function GallerySlideshow({
               <div
                 key={activeLayer.key}
                 data-testid="slideshow-active-slide"
-                style={{
-                  opacity: incomingReady ? 1 : 0,
-                  transition:
-                    effectiveFadeMs > 0
-                      ? `opacity ${effectiveFadeMs}ms ease-in-out`
-                      : 'none',
-                }}
+                style={getActiveLayerStyle(activeLayer)}
                 className="absolute inset-0 flex items-center justify-center"
               >
-                {renderLayerMedia(activeLayer)}
+                {renderLayerMedia(activeLayer, true)}
               </div>
             )}
           </>
@@ -899,7 +1105,7 @@ export function GallerySlideshow({
           data-testid="slideshow-settings-panel"
           role="region"
           aria-label="Slideshow settings"
-          className="fixed inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-30 w-auto sm:w-[390px] max-h-[72vh] overflow-y-auto rounded-[16px] bg-[#141418]/94 backdrop-blur-xl border border-white/14 shadow-[0_24px_64px_rgba(0,0,0,0.65)] p-4 sm:p-5 text-white"
+          className="fixed inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] z-30 w-auto sm:w-[390px] max-h-[72dvh] overflow-y-auto rounded-[16px] bg-[#141418]/94 backdrop-blur-xl border border-white/14 shadow-[0_24px_64px_rgba(0,0,0,0.65)] p-4 sm:p-5 text-white"
         >
           <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/10">
             <h2 className="text-[14.5px] font-semibold tracking-[-0.01em]">
@@ -983,35 +1189,64 @@ export function GallerySlideshow({
               </div>
             </div>
 
-            {/* Transition Speed */}
+            {/* Transition Style */}
             <div className="space-y-2">
               <span className="block text-[12.5px] font-medium text-white/85">
-                Transition speed
+                Transition style
               </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {FADE_DURATION_PRESETS.map((preset) => {
-                  const active = prefs.fadeDurationMs === preset.ms;
+              <div className="grid grid-cols-3 gap-1.5">
+                {SLIDESHOW_TRANSITION_OPTIONS.map((option) => {
+                  const active = transitionStyle === option.id;
                   return (
                     <button
-                      key={preset.id}
+                      key={option.id}
                       type="button"
-                      onClick={() => handleChangeFade(preset.ms)}
+                      onClick={() => setTransitionStyle(option.id)}
                       aria-pressed={active}
-                      className={`min-h-[38px] px-3 rounded-[9px] text-[12.5px] font-medium border flex items-center justify-between transition-colors cursor-pointer ${
+                      className={`min-h-[38px] px-2 rounded-[9px] text-[12px] font-medium border transition-colors cursor-pointer ${
                         active
                           ? 'bg-[#7020F8] border-[#7020F8] text-white'
                           : 'bg-white/5 border-white/10 text-white/82 hover:bg-white/12'
                       }`}
                     >
-                      <span>{preset.label}</span>
-                      <span className={active ? 'text-white/85' : 'text-white/50'}>
-                        {preset.shortLabel}
-                      </span>
+                      {option.label}
                     </button>
                   );
                 })}
               </div>
             </div>
+
+            {/* Transition Speed (legacy mode fine tuning) */}
+            {!isStudioMode && (
+              <div className="space-y-2">
+                <span className="block text-[12.5px] font-medium text-white/85">
+                  Transition speed
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {FADE_DURATION_PRESETS.map((preset) => {
+                    const active = prefs.fadeDurationMs === preset.ms;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleChangeFade(preset.ms)}
+                        aria-pressed={active}
+                        className={`min-h-[38px] px-3 rounded-[9px] text-[12.5px] font-medium border flex items-center justify-between transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#7020F8] border-[#7020F8] text-white'
+                            : 'bg-white/5 border-white/10 text-white/82 hover:bg-white/12'
+                        }`}
+                      >
+                        <span>{preset.label}</span>
+                        <span className={active ? 'text-white/85' : 'text-white/50'}>
+                          {preset.shortLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Playback & Display Toggles */}
             <div className="space-y-2.5 pt-1 border-t border-white/10">
@@ -1019,6 +1254,11 @@ export function GallerySlideshow({
                 label="Loop slideshow"
                 checked={prefs.loop}
                 onToggle={() => updatePrefs((prev) => ({ ...prev, loop: !prev.loop }))}
+              />
+              <SettingsSwitchRow
+                label="Auto-hide controls"
+                checked={autoHideEnabled}
+                onToggle={() => setAutoHideEnabled((prev) => !prev)}
               />
               <SettingsSwitchRow
                 label="Shuffle photos"
@@ -1047,9 +1287,14 @@ export function GallerySlideshow({
       {/* Minimal Translucent Floating Bottom Control Bar */}
       <div
         data-slideshow-chrome="true"
-        onFocus={() => setControlsFocused(true)}
+        onFocus={() => {
+          if (keyboardFocusActiveRef.current) {
+            setControlsFocused(true);
+          }
+        }}
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            keyboardFocusActiveRef.current = false;
             setControlsFocused(false);
           }
         }}
@@ -1181,8 +1426,12 @@ export function GallerySlideshow({
         >
           <div
             ref={progressFillRef}
-            style={{ transform: 'scaleX(0)', transformOrigin: 'left center' }}
-            className="h-full w-full bg-[#A78BFA] will-change-transform"
+            style={{
+              transform: 'scaleX(0)',
+              transformOrigin: 'left center',
+              backgroundColor: theme?.accent || '#A78BFA',
+            }}
+            className="h-full w-full will-change-transform"
           />
         </div>
       )}

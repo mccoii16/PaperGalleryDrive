@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   AppSettings,
@@ -367,6 +367,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void refreshPublicSiteInfo();
   }, [refreshPublicSiteInfo]);
 
+  const authEpochRef = useRef(0);
+  const lastAuthUidRef = useRef<string | null>(null);
+
   const clearWorkspaceData = useCallback(() => {
     setGalleries([]);
     setCollections([]);
@@ -382,11 +385,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setError(null);
   }, []);
 
-  const refreshBootstrap = useCallback(async () => {
+  const refreshBootstrap = useCallback(async (expectedEpoch?: number) => {
+    const epoch = expectedEpoch ?? authEpochRef.current;
     setLoading(true);
     setError(null);
     try {
       const headers = await getAuthHeaders();
+      if (epoch !== authEpochRef.current) return;
       if (!headers.Authorization) {
         clearWorkspaceData();
         return;
@@ -395,11 +400,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers,
         cache: 'no-store',
       });
+      if (epoch !== authEpochRef.current) return;
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         throw new Error(errBody.error || `Failed to load workspace (${res.status})`);
       }
       const data = (await res.json()) as WorkspaceBootstrapPayload;
+      if (epoch !== authEpochRef.current) return;
       setUserProfile(data.userProfile);
       setPlan(data.plan);
       setEntitlements(data.entitlements);
@@ -418,9 +425,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setPersistence(data.persistence);
       }
     } catch (err) {
+      if (epoch !== authEpochRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to reach workspace server.');
     } finally {
-      setLoading(false);
+      if (epoch === authEpochRef.current) {
+        setLoading(false);
+      }
     }
   }, [clearWorkspaceData, getAuthHeaders]);
 
@@ -512,14 +522,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const syncUserSession = useCallback(
-    async (fullNameOverride?: string): Promise<UserProfile | null> => {
+    async (fullNameOverride?: string, expectedEpoch?: number): Promise<UserProfile | null> => {
+      const epoch = expectedEpoch ?? authEpochRef.current;
       if (auth.currentUser && !auth.currentUser.emailVerified) {
-        setUserProfile(null);
-        clearWorkspaceData();
+        if (epoch === authEpochRef.current) {
+          setUserProfile(null);
+          clearWorkspaceData();
+        }
         return null;
       }
 
       const headers = await getAuthHeaders(true);
+      if (epoch !== authEpochRef.current) return null;
       if (!headers.Authorization) {
         setUserProfile(null);
         clearWorkspaceData();
@@ -531,6 +545,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(fullNameOverride ? { fullName: fullNameOverride } : {}),
       });
+      if (epoch !== authEpochRef.current) return null;
       const data = (await res.json().catch(() => ({}))) as {
         profile?: UserProfile;
         plan?: PlanDefinition;
@@ -539,6 +554,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         code?: string;
         error?: string;
       };
+      if (epoch !== authEpochRef.current) return null;
 
       if (!res.ok || !data.profile) {
         if (data.code !== 'EMAIL_NOT_VERIFIED' && data.error) {
@@ -558,7 +574,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (data.billing) setBilling(data.billing);
 
       if (data.profile.status === 'active') {
-        await refreshBootstrap();
+        await refreshBootstrap(epoch);
       } else {
         clearWorkspaceData();
       }
@@ -569,20 +585,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      const nextUid = user?.uid ?? null;
+      const uidChanged = nextUid !== lastAuthUidRef.current;
+      lastAuthUidRef.current = nextUid;
+      const epoch = ++authEpochRef.current;
+
       setCurrentUser(user);
+      if (uidChanged) {
+        setUserProfile(null);
+        clearWorkspaceData();
+      }
+
       if (!user || !user.emailVerified) {
         setUserProfile(null);
         clearWorkspaceData();
+        setLoading(false);
         setAuthReady(true);
         return;
       }
       try {
-        await syncUserSession();
+        await syncUserSession(undefined, epoch);
       } catch {
-        setUserProfile(null);
-        clearWorkspaceData();
+        if (epoch === authEpochRef.current) {
+          setUserProfile(null);
+          clearWorkspaceData();
+        }
       } finally {
-        setAuthReady(true);
+        if (epoch === authEpochRef.current) {
+          setAuthReady(true);
+        }
       }
     });
     return unsubscribe;
@@ -598,10 +629,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [syncUserSession]);
 
   const signOutAccount = useCallback(async () => {
-    await signOutAdmin();
-    setCurrentUser(null);
+    authEpochRef.current += 1;
+    lastAuthUidRef.current = null;
     setUserProfile(null);
     clearWorkspaceData();
+    setLoading(false);
+    await signOutAdmin();
+    setCurrentUser(null);
     pushToast('Signed out.', 'info');
   }, [clearWorkspaceData, pushToast]);
 

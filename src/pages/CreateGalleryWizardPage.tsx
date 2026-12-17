@@ -570,7 +570,10 @@ export function CreateGalleryWizardPage() {
     };
   };
 
+  const submittingRef = useRef(false);
+
   const handleSaveOrPublish = async (intent: 'draft' | 'publish') => {
+    if (submittingRef.current) return;
     setFormError(null);
     setDraftSavedHint(null);
 
@@ -593,6 +596,7 @@ export function CreateGalleryWizardPage() {
       return;
     }
 
+    submittingRef.current = true;
     setFieldErrors({});
     setSubmittingAction(intent);
 
@@ -665,16 +669,22 @@ export function CreateGalleryWizardPage() {
         setFormError(err instanceof Error ? err.message : 'Unable to save your gallery right now.');
       }
     } finally {
+      submittingRef.current = false;
       setSubmittingAction(null);
     }
   };
 
   const handleRetryPublishAfterLimit = async () => {
-    if (!savedDraftRecord) return;
-    const published = await publishGallery(savedDraftRecord.id);
-    setSavedDraftRecord(published);
-    setPublishedRecord(published);
-    setStage('published');
+    if (!savedDraftRecord || submittingRef.current) return;
+    submittingRef.current = true;
+    try {
+      const published = await publishGallery(savedDraftRecord.id);
+      setSavedDraftRecord(published);
+      setPublishedRecord(published);
+      setStage('published');
+    } finally {
+      submittingRef.current = false;
+    }
   };
 
   const publishedPublicUrl = publishedRecord

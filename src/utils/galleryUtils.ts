@@ -333,7 +333,8 @@ export function normalizeEmailClient(email: string): string {
 /**
  * Validates external URLs to block javascript: and data: schemes.
  */
-export function sanitizeExternalUrl(rawUrl: string): string | null {
+export function sanitizeExternalUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
   try {

@@ -1,56 +1,86 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft,
   Check,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
-  ExternalLink,
-  Image as ImageIcon,
-  Lock,
+  Minimize2,
   Monitor,
   Palette,
-  PanelRightClose,
-  PanelRightOpen,
   Plus,
-  QrCode,
-  Redo2,
   RefreshCw,
-  RotateCcw,
-  Sliders,
   Smartphone,
-  Sparkles,
   Tablet,
-  Type,
-  Undo2,
+  X,
 } from 'lucide-react';
 import { WorkspaceApiError, useApp } from '../context/AppContext';
 import { GalleryRenderer } from '../components/GalleryRenderer';
 import { QrShareModal } from '../components/QrShareModal';
 import { UpgradeLimitModal } from '../components/UpgradeLimitModal';
 import { SafeImage } from '../components/SafeImage';
+import { BrandLoadingIndicator } from '../components/PiclayaLogo';
+import { StudioToolbar, type StudioViewport } from '../components/editor/StudioToolbar';
+import { StudioSidebar, type StudioAccordionId } from '../components/editor/StudioSidebar';
+import type { MotionReplayScope } from '../components/editor/MotionEffectsPanel';
+import { ThemeGalleryModal } from '../components/editor/ThemeGalleryModal';
 import type {
-  CoverStyle,
   GalleryDesignConfig,
   GalleryMediaItem,
+  GalleryThemeId,
   PublicGalleryMediaItem,
 } from '../types/gallery';
 import { createDefaultDesignConfig } from '../utils/galleryUtils';
+import { isStudioDesignActive } from '../utils/galleryDesignStudio';
+import {
+  buildThemeConfigPatch,
+  getGalleryThemeById,
+  type ThemeApplyScope,
+} from '../utils/galleryThemes';
 
-type InspectorTab = 'cover' | 'typography' | 'appearance' | 'branding' | 'privacy';
+function mapTabQueryToSection(tabParam: string | null): StudioAccordionId {
+  switch (tabParam) {
+    case 'themes':
+      return 'themes';
+    case 'cover':
+      return 'cover';
+    case 'motion':
+      return 'motion';
+    case 'typography':
+      return 'typography';
+    case 'appearance':
+    case 'colors':
+      return 'colors';
+    case 'layout':
+      return 'layout';
+    case 'storytelling':
+      return 'storytelling';
+    case 'privacy':
+    case 'navigation':
+      return 'navigation';
+    case 'branding':
+      return 'branding';
+    case 'footer':
+      return 'footer';
+    default:
+      return 'themes';
+  }
+}
 
 export function GalleryEditorPage() {
   const { galleryId } = useParams<{ galleryId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
+    loading: workspaceLoading,
     galleries,
     collections,
     media,
     settings,
     billing,
+    entitlements,
     isPublicBetaMode,
+    getAuthHeaders,
     updateGallery,
     publishGallery,
     syncGalleryNow,
@@ -81,29 +111,49 @@ export function GalleryEditorPage() {
   const [draftConfig, setDraftConfig] = useState<GalleryDesignConfig | null>(null);
   const [history, setHistory] = useState<GalleryDesignConfig[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
-  const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
-  const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [bottomPanelOpen, setBottomPanelOpen] = useState(true);
-  const initialTabParam = searchParams.get('tab');
-  const [activeTab, setActiveTab] = useState<InspectorTab>(
-    initialTabParam === 'branding' ||
-      initialTabParam === 'cover' ||
-      initialTabParam === 'typography' ||
-      initialTabParam === 'appearance' ||
-      initialTabParam === 'privacy'
-      ? initialTabParam
-      : 'cover',
-  );
-  const [autosaveState, setAutosaveState] = useState<'saved' | 'saving' | 'unsaved'>('saved');
+  const [viewport, setViewport] = useState<StudioViewport>('desktop');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [focusMode, setFocusMode] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [fullscreenPreview, setFullscreenPreview] = useState(false);
+  const [guestPreview, setGuestPreview] = useState(false);
+  const [guestFavorites, setGuestFavorites] = useState<string[]>([]);
+  const [bottomPanelOpen, setBottomPanelOpen] = useState(false);
+  const [autosaveState, setAutosaveState] = useState<'saved' | 'saving' | 'unsaved' | 'error'>('saved');
+  const [autosaveError, setAutosaveError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [showLimitModal, setShowLimitModal] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
-  const [newPasswordInput, setNewPasswordInput] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [visibleStripCount, setVisibleStripCount] = useState(30);
+  const [pendingThemePreview, setPendingThemePreview] = useState<{
+    themeId: GalleryThemeId;
+    scope: ThemeApplyScope;
+  } | null>(null);
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [motionReplayTokens, setMotionReplayTokens] = useState({
+    cover: 0,
+    text: 0,
+    gallery: 0,
+  });
+  const [viewerPreviewRequest, setViewerPreviewRequest] = useState<{
+    type: 'lightbox' | 'slideshow';
+    nonce: number;
+  } | null>(null);
+  const [editingStoryBlockId, setEditingStoryBlockId] = useState<string | null>(null);
+  const [storyScrollRequest, setStoryScrollRequest] = useState<{
+    blockId: string;
+    nonce: number;
+  } | null>(null);
+  const [footerScrollRequest, setFooterScrollRequest] = useState(0);
+  const [sidebarSectionRequest, setSidebarSectionRequest] = useState<{
+    id: StudioAccordionId;
+    nonce: number;
+  } | null>(null);
 
+  const initialSection = mapTabQueryToSection(searchParams.get('tab'));
   const resumePublishRequested = searchParams.get('resumePublish') === '1';
   const activeEventPassForGallery = useMemo(
     () => (billing?.activeEventPasses || []).find((p) => p.galleryId === galleryId) || null,
@@ -115,96 +165,362 @@ export function GalleryEditorPage() {
 
   const initializedIdRef = useRef<string | null>(null);
   const autosaveTimerRef = useRef<number | null>(null);
+  const saveSeqRef = useRef(0);
+  const pendingSaveRef = useRef<{ galleryId: string; config: GalleryDesignConfig } | null>(null);
+  const updateGalleryRef = useRef(updateGallery);
+  updateGalleryRef.current = updateGallery;
+
+  const flushPendingSaveForPreviousGallery = useCallback(() => {
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (pending) {
+      void updateGalleryRef.current(pending.galleryId, { draftConfig: pending.config }).catch(() => {
+        // Background flush on switch/unmount; avoid unhandled rejection
+      });
+    }
+  }, []);
 
   useEffect(() => {
     if (gallery && initializedIdRef.current !== gallery.id) {
+      if (initializedIdRef.current !== null) {
+        saveSeqRef.current += 1;
+        flushPendingSaveForPreviousGallery();
+      }
       initializedIdRef.current = gallery.id;
-      const cloned = structuredClone(gallery.draftConfig);
-      setDraftConfig(cloned);
-      setHistory([cloned]);
+      const baseDefaults = createDefaultDesignConfig(settings);
+      const rawDraft = gallery.draftConfig
+        ? structuredClone(gallery.draftConfig)
+        : ({} as Partial<GalleryDesignConfig>);
+      const hydrated: GalleryDesignConfig = {
+        ...baseDefaults,
+        ...rawDraft,
+        // Preserve original presentation version (v1 Classic stays v1; never auto-convert)
+        designVersion: rawDraft.designVersion,
+      };
+      setDraftConfig(hydrated);
+      setHistory([hydrated]);
       setHistoryIndex(0);
       setAutosaveState('saved');
+      setAutosaveError(null);
+      setPendingThemePreview(null);
+      setEditingStoryBlockId(null);
     }
-  }, [gallery]);
+  }, [gallery, settings, flushPendingSaveForPreviousGallery]);
+
+  const executeAutosave = useCallback(
+    async (targetGalleryId: string, nextConfig: GalleryDesignConfig, seq: number) => {
+      if (seq !== saveSeqRef.current) return;
+      setAutosaveState('saving');
+      setAutosaveError(null);
+      try {
+        await updateGallery(targetGalleryId, { draftConfig: nextConfig });
+        if (seq === saveSeqRef.current) {
+          pendingSaveRef.current = null;
+          setAutosaveState('saved');
+          setAutosaveError(null);
+        }
+      } catch (err) {
+        if (seq === saveSeqRef.current) {
+          const message =
+            err instanceof Error ? err.message : 'Unable to save draft changes. Check your connection.';
+          setAutosaveState('error');
+          setAutosaveError(message);
+          pushToast(`Autosave failed: ${message}`, 'error');
+        }
+      }
+    },
+    [updateGallery, pushToast],
+  );
 
   const scheduleAutosave = useCallback(
     (nextConfig: GalleryDesignConfig) => {
       if (!gallery) return;
+      const targetGalleryId = gallery.id;
+      const seq = ++saveSeqRef.current;
+      pendingSaveRef.current = { galleryId: targetGalleryId, config: nextConfig };
       setAutosaveState('unsaved');
+      setAutosaveError(null);
       if (autosaveTimerRef.current) {
         window.clearTimeout(autosaveTimerRef.current);
       }
-      autosaveTimerRef.current = window.setTimeout(async () => {
-        setAutosaveState('saving');
-        try {
-          await updateGallery(gallery.id, { draftConfig: nextConfig });
-          setAutosaveState('saved');
-        } catch {
-          setAutosaveState('unsaved');
-        }
+      autosaveTimerRef.current = window.setTimeout(() => {
+        autosaveTimerRef.current = null;
+        void executeAutosave(targetGalleryId, nextConfig, seq);
       }, 650);
     },
-    [gallery, updateGallery],
+    [gallery, executeAutosave],
   );
+
+  const handleRetryAutosave = useCallback(() => {
+    if (!gallery || !draftConfig) return;
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const seq = ++saveSeqRef.current;
+    pendingSaveRef.current = { galleryId: gallery.id, config: draftConfig };
+    void executeAutosave(gallery.id, draftConfig, seq);
+  }, [gallery, draftConfig, executeAutosave]);
 
   useEffect(() => {
     return () => {
-      if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+      saveSeqRef.current += 1;
+      flushPendingSaveForPreviousGallery();
     };
+  }, [flushPendingSaveForPreviousGallery]);
+
+  // Warn before accidentally closing or reloading the tab with unsaved edits
+  useEffect(() => {
+    if (autosaveState === 'saved') return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [autosaveState]);
+
+  const applyConfigPatch = useCallback(
+    (patch: Partial<GalleryDesignConfig>) => {
+      if (!draftConfig) return;
+      setPendingThemePreview(null);
+      const next = { ...draftConfig, ...patch };
+      const nextHistory = [...history.slice(0, historyIndex + 1), next].slice(-30);
+      setDraftConfig(next);
+      setHistory(nextHistory);
+      setHistoryIndex(nextHistory.length - 1);
+      scheduleAutosave(next);
+    },
+    [draftConfig, history, historyIndex, scheduleAutosave],
+  );
+
+  // Replay animation locally without touching draftConfig, history, or autosave
+  const handleReplayMotion = useCallback((scope: MotionReplayScope) => {
+    setMotionReplayTokens((prev) => ({
+      cover: scope === 'all' || scope === 'cover' ? prev.cover + 1 : prev.cover,
+      text: scope === 'all' || scope === 'text' ? prev.text + 1 : prev.text,
+      gallery: scope === 'all' || scope === 'gallery' ? prev.gallery + 1 : prev.gallery,
+    }));
   }, []);
 
-  const applyConfigPatch = (patch: Partial<GalleryDesignConfig>) => {
-    if (!draftConfig) return;
-    const next = { ...draftConfig, ...patch };
-    const nextHistory = [...history.slice(0, historyIndex + 1), next].slice(-30);
-    setDraftConfig(next);
-    setHistory(nextHistory);
-    setHistoryIndex(nextHistory.length - 1);
-    scheduleAutosave(next);
-  };
+  // Launch live Lightbox or Slideshow preview without altering draftConfig or autosave
+  const handlePreviewViewer = useCallback((target: 'lightbox' | 'slideshow') => {
+    setMobileDrawerOpen(false);
+    setViewerPreviewRequest((prev) => ({
+      type: target,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  }, []);
 
-  const handleUndo = () => {
+  const handleScrollToStoryBlock = useCallback((blockId: string) => {
+    setStoryScrollRequest((prev) => ({
+      blockId,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  }, []);
+
+  const handleScrollToFooter = useCallback(() => {
+    setFooterScrollRequest((prev) => prev + 1);
+  }, []);
+
+  const handleEditorPreviewLinkClick = useCallback(
+    (label: string) => {
+      pushToast(
+        `"${label}" is paused while editing — use Test Link in Footer settings or Preview as Guest.`,
+        'info',
+      );
+    },
+    [pushToast],
+  );
+
+  const handleSelectStoryBlockFromPreview = useCallback((blockId: string) => {
+    setEditingStoryBlockId(blockId);
+    setSidebarSectionRequest((prev) => ({
+      id: 'storytelling',
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setMobileDrawerOpen(true);
+    } else {
+      setSidebarOpen(true);
+    }
+  }, []);
+
+  const handleStartThemePreview = useCallback(
+    (themeId: GalleryThemeId, scope: ThemeApplyScope) => {
+      setPendingThemePreview({ themeId, scope });
+    },
+    [],
+  );
+
+  const handleCancelThemePreview = useCallback(() => {
+    setPendingThemePreview(null);
+  }, []);
+
+  const handleApplyThemeDirect = useCallback(
+    (themeId: GalleryThemeId, scope: ThemeApplyScope) => {
+      if (!draftConfig) return;
+      const themeDef = getGalleryThemeById(themeId);
+      const res = buildThemeConfigPatch(draftConfig, themeId, scope, entitlements?.allowedLayouts);
+      applyConfigPatch(res.patch);
+      if (themeDef) {
+        const scopeLabel =
+          scope === 'colors' ? 'colors' : scope === 'typography' ? 'typography' : 'theme';
+        pushToast(`Applied ${themeDef.name} ${scopeLabel}.`, 'success');
+      }
+    },
+    [draftConfig, entitlements?.allowedLayouts, applyConfigPatch, pushToast],
+  );
+
+  const handleConfirmThemePreview = useCallback(() => {
+    if (!pendingThemePreview) return;
+    handleApplyThemeDirect(pendingThemePreview.themeId, pendingThemePreview.scope);
+  }, [pendingThemePreview, handleApplyThemeDirect]);
+
+  const handleRestoreThemeDefaults = useCallback(() => {
+    if (!draftConfig?.themePresetId) return;
+    const themeDef = getGalleryThemeById(draftConfig.themePresetId);
+    const res = buildThemeConfigPatch(
+      draftConfig,
+      draftConfig.themePresetId,
+      'full',
+      entitlements?.allowedLayouts,
+    );
+    applyConfigPatch(res.patch);
+    if (themeDef) {
+      pushToast(`Restored ${themeDef.name} theme defaults.`, 'info');
+    }
+  }, [draftConfig, entitlements?.allowedLayouts, applyConfigPatch, pushToast]);
+
+  const handleCoverFocalDrag = useCallback(
+    (x: number, y: number, target: 'desktop' | 'mobile') => {
+      if (!draftConfig) return;
+      const isMobileTarget = target === 'mobile' || viewport === 'mobile';
+      const next: GalleryDesignConfig = isMobileTarget
+        ? { ...draftConfig, coverMobileFocalX: x, coverMobileFocalY: y }
+        : { ...draftConfig, coverFocalX: x, coverFocalY: y };
+      setDraftConfig(next);
+      scheduleAutosave(next);
+    },
+    [draftConfig, viewport, scheduleAutosave],
+  );
+
+  const handleUndo = useCallback(() => {
     if (historyIndex <= 0) return;
     const prevIdx = historyIndex - 1;
     const target = history[prevIdx];
     setHistoryIndex(prevIdx);
     setDraftConfig(target);
     scheduleAutosave(target);
-  };
+  }, [history, historyIndex, scheduleAutosave]);
 
-  const handleRedo = () => {
+  const handleRedo = useCallback(() => {
     if (historyIndex >= history.length - 1) return;
     const nextIdx = historyIndex + 1;
     const target = history[nextIdx];
     setHistoryIndex(nextIdx);
     setDraftConfig(target);
     scheduleAutosave(target);
-  };
+  }, [history, historyIndex, scheduleAutosave]);
+
+  // Keyboard shortcuts: Cmd/Ctrl+Z (Undo), Cmd/Ctrl+Shift+Z or Ctrl+Y (Redo), Esc (exit fullscreen/drawer)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (themeModalOpen) {
+          return;
+        }
+        if (pendingThemePreview) {
+          setPendingThemePreview(null);
+          return;
+        }
+        if (fullscreenPreview) {
+          setFullscreenPreview(false);
+          return;
+        }
+        if (mobileDrawerOpen) {
+          setMobileDrawerOpen(false);
+          return;
+        }
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isEditingInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isEditingInput) return;
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      } else if (mod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fullscreenPreview, mobileDrawerOpen, pendingThemePreview, themeModalOpen, handleUndo, handleRedo]);
 
   const handleResetDefaults = () => {
     if (!draftConfig) return;
     const fresh = createDefaultDesignConfig(settings, draftConfig.coverMediaId);
-    applyConfigPatch(fresh);
+    // Preserve current presentation version when resetting defaults
+    applyConfigPatch({
+      ...fresh,
+      designVersion: draftConfig.designVersion,
+    });
     pushToast('Draft styling reset to studio defaults.', 'info');
   };
 
   const handlePublish = async () => {
-    if (!gallery || !draftConfig) return;
+    if (!gallery || !draftConfig || publishing) return;
+    // Cancel any pending debounced autosave so it cannot race or overwrite right after publish
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const publishSeq = ++saveSeqRef.current;
+    pendingSaveRef.current = { galleryId: gallery.id, config: draftConfig };
     setPublishing(true);
+    setAutosaveState('saving');
+    setAutosaveError(null);
     try {
       await updateGallery(gallery.id, { draftConfig });
+      pendingSaveRef.current = null;
       await publishGallery(gallery.id);
-      setAutosaveState('saved');
+      if (publishSeq === saveSeqRef.current) {
+        setAutosaveState('saved');
+        setAutosaveError(null);
+      }
       if (resumePublishRequested) {
         const next = new URLSearchParams(searchParams);
         next.delete('resumePublish');
         setSearchParams(next, { replace: true });
       }
     } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to publish gallery.';
+      if (publishSeq === saveSeqRef.current) {
+        setAutosaveState(pendingSaveRef.current ? 'error' : 'saved');
+        setAutosaveError(pendingSaveRef.current ? message : null);
+      }
       if (err instanceof WorkspaceApiError && err.code === 'ACTIVE_GALLERY_LIMIT_REACHED') {
         setShowLimitModal(true);
       } else {
-        pushToast(err instanceof Error ? err.message : 'Unable to publish gallery.', 'error');
+        pushToast(message, 'error');
       }
     } finally {
       setPublishing(false);
@@ -226,7 +542,11 @@ export function GalleryEditorPage() {
     const nextMedia = galleryMedia.map((m) =>
       m.id === item.id ? { ...m, hidden: !m.hidden } : m,
     );
-    await updateGallery(gallery.id, { media: nextMedia });
+    try {
+      await updateGallery(gallery.id, { media: nextMedia });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update photo visibility.', 'error');
+    }
   };
 
   const handleReorderDrop = async (targetId: string) => {
@@ -238,7 +558,11 @@ export function GalleryEditorPage() {
     const [moved] = list.splice(fromIdx, 1);
     list.splice(toIdx, 0, moved);
     setDraggedId(null);
-    await updateGallery(gallery.id, { media: list });
+    try {
+      await updateGallery(gallery.id, { media: list });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to reorder photographs.', 'error');
+    }
   };
 
   const handleAddCollection = async (e: React.FormEvent) => {
@@ -251,16 +575,68 @@ export function GalleryEditorPage() {
       sortOrder: galleryCollections.length,
       createdAt: new Date().toISOString(),
     };
-    await updateGallery(gallery.id, {
-      collections: [...galleryCollections, nextCol],
-    });
-    setNewCollectionName('');
-    pushToast(`Added collection "${nextCol.name}".`, 'success');
+    try {
+      await updateGallery(gallery.id, {
+        collections: [...galleryCollections, nextCol],
+      });
+      setNewCollectionName('');
+      pushToast(`Added chapter "${nextCol.name}".`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to add chapter.', 'error');
+    }
   };
+
+  const handleToggleGuestFavorite = useCallback((mediaId: string) => {
+    setGuestFavorites((prev) =>
+      prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId],
+    );
+  }, []);
+
+  const gallerySlug = gallery?.slug ?? '';
+  const publicPreviewMedia: PublicGalleryMediaItem[] = useMemo(
+    () =>
+      galleryMedia
+        .filter((m) => !m.hidden)
+        .map((m) => ({
+          id: m.id,
+          filename: m.filename,
+          mimeType: m.mimeType,
+          width: m.width,
+          height: m.height,
+          sizeBytes: m.sizeBytes,
+          collectionId: m.collectionId,
+          sortOrder: m.sortOrder,
+          isPhotostrip: m.isPhotostrip,
+          takenAt: m.takenAt,
+          thumbUrl: m.thumbUrl,
+          previewUrl: m.previewUrl,
+          downloadUrl: `/api/media/${encodeURIComponent(gallerySlug)}/${encodeURIComponent(m.id)}/download`,
+          stripFrames: m.stripFrames,
+          stripCaption: m.stripCaption,
+        })),
+    [galleryMedia, gallerySlug],
+  );
+
+  const samplePhotoUrls = useMemo(
+    () =>
+      publicPreviewMedia
+        .slice(0, 5)
+        .map((m) => m.thumbUrl || m.previewUrl)
+        .filter(Boolean),
+    [publicPreviewMedia],
+  );
+
+  if (workspaceLoading && !gallery) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center p-8">
+        <BrandLoadingIndicator label="Opening Gallery Studio…" />
+      </div>
+    );
+  }
 
   if (!gallery || !draftConfig) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-8 text-center space-y-4">
+      <div className="min-h-[100dvh] flex flex-col items-center justify-center p-8 text-center space-y-4">
         <h1 className="font-editorial text-3xl">Gallery not found</h1>
         <Link to="/galleries" className="text-xs underline underline-offset-4">
           Return to Galleries
@@ -269,25 +645,29 @@ export function GalleryEditorPage() {
     );
   }
 
-  const publicPreviewMedia: PublicGalleryMediaItem[] = galleryMedia
-    .filter((m) => !m.hidden)
-    .map((m) => ({
-      id: m.id,
-      filename: m.filename,
-      mimeType: m.mimeType,
-      width: m.width,
-      height: m.height,
-      sizeBytes: m.sizeBytes,
-      collectionId: m.collectionId,
-      sortOrder: m.sortOrder,
-      isPhotostrip: m.isPhotostrip,
-      takenAt: m.takenAt,
-      thumbUrl: m.thumbUrl,
-      previewUrl: m.previewUrl,
-      downloadUrl: `/api/media/${encodeURIComponent(gallery.slug)}/${encodeURIComponent(m.id)}/download`,
-      stripFrames: m.stripFrames,
-      stripCaption: m.stripCaption,
-    }));
+  const activeCoverItem =
+    publicPreviewMedia.find((m) => m.id === draftConfig.coverMediaId) ||
+    publicPreviewMedia[0] ||
+    null;
+
+  const previewThemeDef = pendingThemePreview
+    ? getGalleryThemeById(pendingThemePreview.themeId)
+    : null;
+
+  const previewThemeResolution =
+    pendingThemePreview && previewThemeDef
+      ? buildThemeConfigPatch(
+          draftConfig,
+          pendingThemePreview.themeId,
+          pendingThemePreview.scope,
+          entitlements?.allowedLayouts,
+        )
+      : null;
+
+  const effectiveConfig: GalleryDesignConfig =
+    pendingThemePreview && previewThemeResolution
+      ? { ...draftConfig, ...previewThemeResolution.patch }
+      : draftConfig;
 
   const previewWidthClass =
     viewport === 'mobile'
@@ -296,148 +676,86 @@ export function GalleryEditorPage() {
         ? 'w-[768px] max-w-full'
         : 'w-full';
 
+  const showPlatformAttribution = !(
+    canRemoveAttributionForGallery &&
+    Boolean(settings.hidePlatformAttribution || effectiveConfig.hidePlatformAttribution)
+  );
+
+  const renderLiveGallery = () => (
+    <GalleryRenderer
+      eventName={gallery.eventName}
+      eventDate={gallery.eventDate}
+      description={gallery.description}
+      accessMode={gallery.accessMode}
+      isSampleDemo={gallery.isSampleDemo}
+      config={effectiveConfig}
+      collections={galleryCollections}
+      media={publicPreviewMedia}
+      allowIndividualDownload={gallery.allowIndividualDownload}
+      allowBulkDownload={gallery.allowBulkDownload}
+      showPlatformAttribution={showPlatformAttribution}
+      isPreview={!guestPreview}
+      interactiveCoverDrag={
+        !guestPreview && !pendingThemePreview && isStudioDesignActive(effectiveConfig)
+      }
+      onCoverFocalDrag={handleCoverFocalDrag}
+      motionReplayTokens={motionReplayTokens}
+      viewerPreviewRequest={viewerPreviewRequest}
+      selectedStoryBlockId={!guestPreview ? editingStoryBlockId : null}
+      storyScrollRequest={storyScrollRequest}
+      footerScrollRequest={footerScrollRequest}
+      onEditorPreviewLinkClick={!guestPreview ? handleEditorPreviewLinkClick : undefined}
+      onSelectStoryBlock={!guestPreview ? handleSelectStoryBlockFromPreview : undefined}
+      favoriteIds={guestPreview ? guestFavorites : []}
+      onToggleFavorite={guestPreview ? handleToggleGuestFavorite : undefined}
+      onCopyLink={
+        guestPreview
+          ? () => pushToast('Guest preview: share links are copied on the live gallery.', 'info')
+          : undefined
+      }
+    />
+  );
+
   return (
-    <div className="h-[calc(100vh-68px)] md:h-[calc(100vh-74px)] flex flex-col bg-[#F4F4F8] dark:bg-[#0D0E12] text-[#111114] dark:text-[#F4F4F8] overflow-hidden">
-      {/* Editor Sub-Toolbar */}
-      <div className="h-14 px-3 sm:px-[4.5vw] bg-white dark:bg-[#17181E] border-b border-[#E5E5EC] dark:border-[#262730] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <Link
-            to="/galleries"
-            aria-label="Back to galleries"
-            className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] text-[#111114] dark:text-[#F4F4F8] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] transition-colors shrink-0"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </Link>
-          <div className="min-w-0">
-            <h1 className="text-[14.5px] font-semibold truncate text-[#111114] dark:text-[#F4F4F8]">
-              {gallery.eventName}
-            </h1>
-            <p className="text-[11.5px] text-[#626270] dark:text-[#A1A1B2] truncate">
-              {autosaveState === 'saving'
-                ? 'Saving draft…'
-                : autosaveState === 'unsaved'
-                  ? 'Unsaved edits'
-                  : 'Draft autosaved'}{' '}
-              ·{' '}
-              {gallery.status === 'published'
-                ? gallery.hasUnpublishedChanges
-                  ? 'Unpublished draft revision'
-                  : 'Published live'
-                : 'Draft only'}
-            </p>
-          </div>
-        </div>
+    <div
+      data-testid="gallery-design-studio"
+      data-focus-mode={focusMode ? 'true' : 'false'}
+      className={`${
+        focusMode
+          ? 'fixed inset-0 z-40 h-[100dvh]'
+          : 'h-[calc(100dvh-68px)] md:h-[calc(100dvh-74px)]'
+      } flex flex-col bg-[#F3F3F7] dark:bg-[#0D0E12] text-[#111114] dark:text-[#F4F4F8] overflow-hidden`}
+    >
+      {/* Top Studio Toolbar */}
+      <StudioToolbar
+        gallery={gallery}
+        autosaveState={autosaveState}
+        autosaveError={autosaveError}
+        canUndo={historyIndex > 0}
+        canRedo={historyIndex < history.length - 1}
+        viewport={viewport}
+        sidebarOpen={sidebarOpen}
+        focusMode={focusMode}
+        fullscreenPreview={fullscreenPreview}
+        guestPreview={guestPreview}
+        publishing={publishing}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onRetrySave={handleRetryAutosave}
+        onResetDefaults={handleResetDefaults}
+        onChangeViewport={setViewport}
+        onToggleSidebar={() => setSidebarOpen((open) => !open)}
+        onToggleFocusMode={() => setFocusMode((f) => !f)}
+        onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
+        onToggleFullscreen={() => setFullscreenPreview((fs) => !fs)}
+        onToggleGuestPreview={() => setGuestPreview((gp) => !gp)}
+        onOpenQr={() => setShowQrModal(true)}
+        onPublish={() => void handlePublish()}
+      />
 
-        {/* Center: Viewport Preview Controls */}
-        <div className="hidden md:flex items-center gap-1 p-0.5 rounded-[10px] border border-[#E5E5EC] dark:border-[#2A2B35] bg-[#FAFAFC] dark:bg-[#111216]">
-          {[
-            { id: 'desktop' as const, icon: Monitor, label: 'Desktop preview' },
-            { id: 'tablet' as const, icon: Tablet, label: 'Tablet preview' },
-            { id: 'mobile' as const, icon: Smartphone, label: 'Mobile preview' },
-          ].map((vp) => {
-            const Icon = vp.icon;
-            return (
-              <button
-                key={vp.id}
-                type="button"
-                onClick={() => setViewport(vp.id)}
-                aria-label={vp.label}
-                aria-pressed={viewport === vp.id}
-                className={`px-2.5 py-1.5 rounded-[8px] text-xs flex items-center gap-1 transition-colors cursor-pointer ${
-                  viewport === vp.id
-                    ? 'bg-[#7020F8] text-white'
-                    : 'text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Right: Undo/Redo, Reset, Inspector Toggle, Share, Publish */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={historyIndex <= 0}
-            aria-label="Undo change"
-            className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] disabled:opacity-35 hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={historyIndex >= history.length - 1}
-            aria-label="Redo change"
-            className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] disabled:opacity-35 hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleResetDefaults}
-            aria-label="Reset design settings"
-            className="hidden sm:flex w-9 h-9 rounded-[10px] items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-
-          {gallery.status === 'published' && (
-            <>
-              <button
-                type="button"
-                onClick={() => setShowQrModal(true)}
-                aria-label="Share QR code"
-                className="w-9 h-9 rounded-[10px] flex items-center justify-center border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
-              >
-                <QrCode className="w-3.5 h-3.5" />
-              </button>
-              <a
-                href={`/g/${encodeURIComponent(gallery.slug)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Open published gallery"
-                className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] text-[13px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] whitespace-nowrap"
-              >
-                <ExternalLink className="w-3.5 h-3.5" /> Live
-              </a>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setInspectorOpen((o) => !o)}
-            aria-label={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] text-[13px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] whitespace-nowrap cursor-pointer"
-          >
-            {inspectorOpen ? (
-              <PanelRightClose className="w-3.5 h-3.5" />
-            ) : (
-              <PanelRightOpen className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden lg:inline">Inspector</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={publishing}
-            onClick={() => void handlePublish()}
-            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] text-[13px] font-semibold bg-[#7020F8] text-white hover:bg-[#5814D4] disabled:opacity-50 whitespace-nowrap cursor-pointer transition-colors"
-          >
-            <Check className="w-3.5 h-3.5" />
-            {publishing
-              ? 'Publishing…'
-              : gallery.status === 'published'
-                ? 'Publish revision'
-                : 'Publish gallery'}
-          </button>
-        </div>
-      </div>
-
+      {/* Resume Publish Notice (preserves existing upgrade return flow) */}
       {resumePublishRequested && gallery.status !== 'published' && (
-        <div className="px-4 sm:px-[4.5vw] py-2.5 bg-[#F4EFFF] dark:bg-[#221A3B] border-b border-[#7020F8]/20 text-[13px] text-[#111114] dark:text-[#F4F4F8] flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-4 py-2 bg-[#F4EFFF] dark:bg-[#221A3B] border-b border-[#7020F8]/20 text-[12.5px] text-[#111114] dark:text-[#F4F4F8] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <span>
             {activeEventPassForGallery
               ? 'Your 60-day Event Pass is active for this gallery. Click Publish gallery to make it live.'
@@ -447,804 +765,466 @@ export function GalleryEditorPage() {
             type="button"
             disabled={publishing}
             onClick={() => void handlePublish()}
-            className="h-8 px-3.5 rounded-[8px] bg-[#7020F8] text-white text-[12.5px] font-semibold hover:bg-[#5814D4] disabled:opacity-50 cursor-pointer"
+            className="h-7 px-3 rounded-[7px] bg-[#7020F8] text-white text-[12px] font-semibold hover:bg-[#5B15D6] disabled:opacity-50 cursor-pointer"
           >
             {publishing ? 'Publishing…' : 'Publish gallery now'}
           </button>
         </div>
       )}
 
-      {/* Main Editor Body: Live Preview Canvas + Collapsible Inspector */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Central Live Preview Stage (Canvas stays faithful to client branding) */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          <div className="flex-1 overflow-y-auto p-3 sm:p-6 flex justify-center items-start">
+      {/* Preview as Guest Indicator Strip */}
+      {guestPreview && !fullscreenPreview && (
+        <div
+          data-testid="guest-preview-banner"
+          className="px-4 py-2 bg-[#111114] text-white border-b border-white/10 text-[12px] flex items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Eye className="w-3.5 h-3.5 text-[#B388FF] shrink-0" />
+            <span className="truncate">
+              <strong>Guest Preview</strong> — experiencing this gallery as a visitor (favorites,
+              lightbox, chapters &amp; responsive layout are interactive).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGuestPreview(false)}
+            className="h-7 px-2.5 rounded-[6px] bg-white/12 hover:bg-white/20 text-white text-[11.5px] font-medium whitespace-nowrap cursor-pointer"
+          >
+            Back to Studio
+          </button>
+        </div>
+      )}
+
+      {/* Main Studio Body: Left Collapsible Sidebar + Live Preview Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Desktop Collapsible Left Sidebar (312px) */}
+        {sidebarOpen && !guestPreview && (
+          <div className="hidden lg:flex h-full shrink-0">
+            <StudioSidebar
+              gallery={gallery}
+              draftConfig={draftConfig}
+              activeCoverItem={activeCoverItem}
+              galleryMedia={publicPreviewMedia}
+              initialSection={initialSection}
+              sectionOpenRequest={sidebarSectionRequest}
+              editingStoryBlockId={editingStoryBlockId}
+              onChangeEditingStoryBlockId={setEditingStoryBlockId}
+              onScrollToStoryBlock={handleScrollToStoryBlock}
+              onScrollToFooter={handleScrollToFooter}
+              allowedLayouts={entitlements?.allowedLayouts}
+              previewThemeId={pendingThemePreview?.themeId ?? null}
+              previewScope={pendingThemePreview?.scope}
+              canRemoveAttributionForGallery={canRemoveAttributionForGallery}
+              isPublicBetaMode={isPublicBetaMode}
+              accountBrandKit={settings.brandKit}
+              getAuthHeaders={getAuthHeaders}
+              syncingDrive={syncingDrive}
+              canUndo={historyIndex > 0}
+              canRedo={historyIndex < history.length - 1}
+              onPatchConfig={applyConfigPatch}
+              onReplayMotion={handleReplayMotion}
+              onPreviewViewer={handlePreviewViewer}
+              onPreviewTheme={handleStartThemePreview}
+              onRestoreThemeDefaults={handleRestoreThemeDefaults}
+              onOpenThemeModal={() => setThemeModalOpen(true)}
+              onUpdateGallery={(patch) => updateGallery(gallery.id, patch)}
+              onSyncDriveNow={handleSyncDriveNow}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onResetDefaults={handleResetDefaults}
+              onNotify={(msg, tone) => pushToast(msg, tone)}
+            />
+          </div>
+        )}
+
+        {/* Mobile Settings Drawer (< lg) */}
+        {mobileDrawerOpen && (
+          <div className="lg:hidden fixed inset-0 z-50 flex">
             <div
-              className={`${previewWidthClass} rounded-[12px] border border-[#E5E5EC] dark:border-[#2A2B35] shadow-lg overflow-hidden transition-all duration-300`}
-            >
-              <GalleryRenderer
-                eventName={gallery.eventName}
-                eventDate={gallery.eventDate}
-                description={gallery.description}
-                accessMode={gallery.accessMode}
-                isSampleDemo={gallery.isSampleDemo}
-                config={draftConfig}
-                collections={galleryCollections}
-                media={publicPreviewMedia}
-                allowIndividualDownload={gallery.allowIndividualDownload}
-                allowBulkDownload={gallery.allowBulkDownload}
-                showPlatformAttribution={
-                  !(
-                    canRemoveAttributionForGallery &&
-                    Boolean(settings.hidePlatformAttribution || draftConfig.hidePlatformAttribution)
-                  )
-                }
-                isPreview
+              aria-hidden="true"
+              onClick={() => setMobileDrawerOpen(false)}
+              className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+            />
+            <div className="relative z-10 h-full">
+              <StudioSidebar
+                gallery={gallery}
+                draftConfig={draftConfig}
+                activeCoverItem={activeCoverItem}
+                galleryMedia={publicPreviewMedia}
+                initialSection={initialSection}
+                sectionOpenRequest={sidebarSectionRequest}
+                editingStoryBlockId={editingStoryBlockId}
+                onChangeEditingStoryBlockId={setEditingStoryBlockId}
+                onScrollToStoryBlock={(id) => {
+                  setMobileDrawerOpen(false);
+                  handleScrollToStoryBlock(id);
+                }}
+                onScrollToFooter={() => {
+                  setMobileDrawerOpen(false);
+                  handleScrollToFooter();
+                }}
+                allowedLayouts={entitlements?.allowedLayouts}
+                previewThemeId={pendingThemePreview?.themeId ?? null}
+                previewScope={pendingThemePreview?.scope}
+                canRemoveAttributionForGallery={canRemoveAttributionForGallery}
+                isPublicBetaMode={isPublicBetaMode}
+                accountBrandKit={settings.brandKit}
+                getAuthHeaders={getAuthHeaders}
+                syncingDrive={syncingDrive}
+                canUndo={historyIndex > 0}
+                canRedo={historyIndex < history.length - 1}
+                isMobileDrawer
+                onCloseMobileDrawer={() => setMobileDrawerOpen(false)}
+                onPatchConfig={applyConfigPatch}
+                onReplayMotion={handleReplayMotion}
+                onPreviewViewer={handlePreviewViewer}
+                onPreviewTheme={(themeId, scope) => {
+                  handleStartThemePreview(themeId, scope);
+                  setMobileDrawerOpen(false);
+                }}
+                onRestoreThemeDefaults={handleRestoreThemeDefaults}
+                onOpenThemeModal={() => {
+                  setMobileDrawerOpen(false);
+                  setThemeModalOpen(true);
+                }}
+                onUpdateGallery={(patch) => updateGallery(gallery.id, patch)}
+                onSyncDriveNow={handleSyncDriveNow}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onResetDefaults={handleResetDefaults}
+                onNotify={(msg, tone) => pushToast(msg, tone)}
               />
             </div>
           </div>
+        )}
 
-          {/* Collapsible Bottom Photo Collection Panel */}
-          <div className="bg-white dark:bg-[#17181E] border-t border-[#E5E5EC] dark:border-[#262730] shrink-0">
-            <div className="px-4 h-11 flex items-center justify-between gap-4">
-              <button
-                type="button"
-                onClick={() => setBottomPanelOpen((v) => !v)}
-                className="inline-flex items-center gap-2 text-[13px] font-semibold cursor-pointer"
-              >
-                {bottomPanelOpen ? (
-                  <ChevronDown className="w-4 h-4 text-[#626270]" />
-                ) : (
-                  <ChevronUp className="w-4 h-4 text-[#626270]" />
-                )}
-                <span>
-                  Photo strip (<span className="tabular-nums">{galleryMedia.length}</span>)
+        {/* Main Workspace Canvas + Collapsible Bottom Photo Strip */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          {/* Temporary Theme Preview Banner (non-destructive; zero autosave until Apply) */}
+          {pendingThemePreview && previewThemeDef && !fullscreenPreview && (
+            <div
+              data-testid="theme-preview-banner"
+              className="px-4 py-2.5 bg-[#111114] text-white border-b border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-6 h-6 rounded-[6px] bg-[#7020F8]/25 text-[#C8A8FF] flex items-center justify-center shrink-0">
+                  <Palette className="w-3.5 h-3.5" strokeWidth={1.8} />
                 </span>
-              </button>
-
-              <div className="flex items-center gap-2">
-                {gallery.driveFolderId && !gallery.isSampleDemo && (
-                  <button
-                    type="button"
-                    disabled={syncingDrive}
-                    onClick={() => void handleSyncDriveNow()}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12.5px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] disabled:opacity-50 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${syncingDrive ? 'animate-spin' : ''}`} />
-                    {syncingDrive ? 'Syncing…' : 'Sync Drive'}
-                  </button>
-                )}
-
-                <form onSubmit={handleAddCollection} className="hidden sm:flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={newCollectionName}
-                    onChange={(e) => setNewCollectionName(e.target.value)}
-                    placeholder="New chapter name…"
-                    aria-label="New collection chapter name"
-                    className="h-8 px-2.5 rounded-[8px] text-[12.5px] bg-[#FAFAFC] dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B35] w-40"
-                  />
-                  <button
-                    type="submit"
-                    className="inline-flex items-center gap-1 h-8 px-3 rounded-[8px] text-[12.5px] font-medium border border-[#E5E5EC] dark:border-[#2A2B35] hover:bg-[#F5F5F9] dark:hover:bg-[#22232D] cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" /> Add chapter
-                  </button>
-                </form>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[12.5px] font-semibold">
+                      Previewing {previewThemeDef.name}
+                    </span>
+                    <span className="text-[11px] text-white/65">
+                      Not saved yet
+                    </span>
+                  </div>
+                  {previewThemeResolution?.layoutFallbackReason && (
+                    <p className="text-[11px] text-amber-300 mt-0.5">
+                      {previewThemeResolution.layoutFallbackReason}
+                    </p>
+                  )}
+                </div>
               </div>
-            </div>
 
-            {bottomPanelOpen && (
-              <div className="px-4 pb-3 flex items-center gap-3 overflow-x-auto">
-                {galleryMedia.slice(0, visibleStripCount).map((item) => {
-                  const isCover = draftConfig.coverMediaId === item.id;
-                  return (
-                    <div
-                      key={item.id}
-                      draggable
-                      onDragStart={() => setDraggedId(item.id)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={() => void handleReorderDrop(item.id)}
-                      className={`relative shrink-0 w-24 rounded-[8px] overflow-hidden border transition-opacity ${
-                        item.hidden ? 'opacity-40' : 'opacity-100'
-                      } ${
-                        isCover
-                          ? 'border-[#7020F8] ring-1 ring-[#7020F8]'
-                          : 'border-[#E5E5EC] dark:border-[#2A2B35]'
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="Preview theme scope"
+                  className="inline-flex items-center gap-0.5 p-0.5 rounded-[7px] bg-white/10"
+                >
+                  {(
+                    [
+                      { id: 'full', label: 'Full theme' },
+                      { id: 'colors', label: 'Colors only' },
+                      { id: 'typography', label: 'Typography only' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={pendingThemePreview.scope === opt.id}
+                      onClick={() =>
+                        setPendingThemePreview({ themeId: pendingThemePreview.themeId, scope: opt.id })
+                      }
+                      className={`h-6.5 px-2.5 rounded-[5px] text-[11px] font-medium transition-colors cursor-pointer ${
+                        pendingThemePreview.scope === opt.id
+                          ? 'bg-white text-[#111114]'
+                          : 'text-white/75 hover:text-white'
                       }`}
                     >
-                      <div className="aspect-[4/3] overflow-hidden bg-[#F2F2F7] dark:bg-[#22232D]">
-                        <SafeImage
-                          src={item.thumbUrl}
-                          alt={item.filename}
-                          loading="lazy"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="p-1 flex items-center justify-between gap-1 bg-white dark:bg-[#17181E]">
-                        <button
-                          type="button"
-                          onClick={() => applyConfigPatch({ coverMediaId: item.id })}
-                          className={`text-[10.5px] font-medium truncate cursor-pointer ${
-                            isCover ? 'text-[#7020F8] dark:text-[#A78BFA]' : 'hover:text-[#7020F8]'
-                          }`}
-                        >
-                          {isCover ? 'Cover' : 'Set cover'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleHidePhoto(item)}
-                          aria-label={item.hidden ? `Show ${item.filename}` : `Hide ${item.filename}`}
-                          className="text-[#626270] hover:text-[#111114] dark:hover:text-white cursor-pointer"
-                        >
-                          {item.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-                {visibleStripCount < galleryMedia.length && (
-                  <button
-                    type="button"
-                    onClick={() => setVisibleStripCount((prev) => Math.min(galleryMedia.length, prev + 30))}
-                    className="shrink-0 h-24 px-4 rounded-[8px] border border-dashed border-[#D4D4E0] dark:border-[#343642] text-xs text-[#626270] dark:text-[#A1A1B2] hover:border-[#7020F8] hover:text-[#7020F8] transition-colors cursor-pointer"
-                  >
-                    + Load {Math.min(30, galleryMedia.length - visibleStripCount)} more
-                    <span className="block text-[10px] opacity-75">
-                      ({galleryMedia.length - visibleStripCount} left)
-                    </span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
 
-        {/* Collapsible Right Customization Inspector */}
-        {inspectorOpen && (
-          <aside
-            aria-label="Gallery customization inspector"
-            className="w-[336px] max-w-[90vw] bg-white dark:bg-[#17181E] border-l border-[#E5E5EC] dark:border-[#262730] flex flex-col shrink-0"
+                <button
+                  type="button"
+                  data-testid="theme-preview-cancel-btn"
+                  onClick={handleCancelThemePreview}
+                  className="h-7.5 px-3 rounded-[7px] border border-white/20 text-white/90 hover:bg-white/10 text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancel</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="theme-preview-apply-btn"
+                  onClick={handleConfirmThemePreview}
+                  className="h-7.5 px-3.5 rounded-[7px] bg-[#7020F8] hover:bg-[#5B15D6] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Apply</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Soft Neutral Preview Stage */}
+          <div
+            data-testid="studio-preview-stage"
+            className={`flex-1 overflow-y-auto flex justify-center items-start ${
+              guestPreview && viewport === 'desktop'
+                ? 'p-0'
+                : viewport === 'desktop'
+                  ? 'p-3 sm:p-5'
+                  : 'p-4 sm:p-7'
+            }`}
           >
-            {/* Inspector Section Tabs */}
-            <div className="grid grid-cols-5 border-b border-[#E5E5EC] dark:border-[#262730]">
-              {[
-                { id: 'cover' as InspectorTab, icon: ImageIcon, label: 'Cover' },
-                { id: 'typography' as InspectorTab, icon: Type, label: 'Type' },
-                { id: 'appearance' as InspectorTab, icon: Palette, label: 'Style' },
-                { id: 'branding' as InspectorTab, icon: Sparkles, label: 'Brand' },
-                { id: 'privacy' as InspectorTab, icon: Lock, label: 'Access' },
-              ].map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
+            <div
+              data-testid="studio-preview-frame"
+              data-viewport={viewport}
+              className={`${previewWidthClass} transition-[width] duration-200 ease-out overflow-hidden ${
+                guestPreview && viewport === 'desktop'
+                  ? 'min-h-full'
+                  : 'rounded-[10px] border border-[#E2E2EC] dark:border-[#262732] shadow-[0_8px_30px_rgba(17,17,20,0.06)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.35)]'
+              }`}
+            >
+              {renderLiveGallery()}
+            </div>
+          </div>
+
+          {/* Collapsible Bottom Photo Strip (hidden in Guest Preview for distraction-free viewing) */}
+          {!guestPreview && (
+            <div className="bg-white dark:bg-[#15161C] border-t border-[#E5E5EC] dark:border-[#24252E] pb-[env(safe-area-inset-bottom,0px)] shrink-0">
+              <div className="px-4 h-10 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setBottomPanelOpen((v) => !v)}
+                  aria-expanded={bottomPanelOpen}
+                  className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[#111114] dark:text-[#F4F4F8] cursor-pointer"
+                >
+                  {bottomPanelOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#646474]" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#646474]" />
+                  )}
+                  <span>
+                    Photos &amp; Cover (<span className="tabular-nums">{galleryMedia.length}</span>)
+                  </span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  {gallery.driveFolderId && !gallery.isSampleDemo && (
+                    <button
+                      type="button"
+                      disabled={syncingDrive}
+                      onClick={() => void handleSyncDriveNow()}
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[7px] text-[11.5px] font-medium border border-[#E5E5EC] dark:border-[#2A2B36] hover:bg-[#F5F5F9] dark:hover:bg-[#20212B] disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${syncingDrive ? 'animate-spin' : ''}`} />
+                      <span>{syncingDrive ? 'Syncing…' : 'Sync Drive'}</span>
+                    </button>
+                  )}
+
+                  <form
+                    onSubmit={handleAddCollection}
+                    className="hidden sm:flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={newCollectionName}
+                      onChange={(e) => setNewCollectionName(e.target.value)}
+                      placeholder="New chapter…"
+                      aria-label="New collection chapter name"
+                      className="h-7 px-2.5 rounded-[7px] text-[12px] bg-[#FAFAFD] dark:bg-[#111216] border border-[#E5E5EC] dark:border-[#2A2B36] w-36 focus:outline-none focus:border-[#7020F8]"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] text-[11.5px] font-medium border border-[#E5E5EC] dark:border-[#2A2B36] hover:bg-[#F5F5F9] dark:hover:bg-[#20212B] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add chapter</span>
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              {bottomPanelOpen && (
+                <div className="px-4 pb-3 pt-1 flex items-center gap-2.5 overflow-x-auto">
+                  {galleryMedia.slice(0, visibleStripCount).map((item) => {
+                    const isCover = draftConfig.coverMediaId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        draggable
+                        onDragStart={() => setDraggedId(item.id)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={() => void handleReorderDrop(item.id)}
+                        className={`relative shrink-0 w-24 rounded-[7px] overflow-hidden border transition-opacity ${
+                          item.hidden ? 'opacity-40' : 'opacity-100'
+                        } ${
+                          isCover
+                            ? 'border-[#7020F8] ring-1 ring-[#7020F8]'
+                            : 'border-[#E5E5EC] dark:border-[#2A2B36]'
+                        }`}
+                      >
+                        <div className="aspect-[4/3] overflow-hidden bg-[#F2F2F7] dark:bg-[#22232D]">
+                          <SafeImage
+                            src={item.thumbUrl}
+                            alt={item.filename}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="px-1.5 py-1 flex items-center justify-between gap-1 bg-white dark:bg-[#17181E]">
+                          <button
+                            type="button"
+                            onClick={() => applyConfigPatch({ coverMediaId: item.id })}
+                            className={`text-[10.5px] font-medium truncate cursor-pointer ${
+                              isCover
+                                ? 'text-[#7020F8] dark:text-[#B388FF]'
+                                : 'text-[#4C4C5A] dark:text-[#A1A1B2] hover:text-[#7020F8]'
+                            }`}
+                          >
+                            {isCover ? 'Cover' : 'Set cover'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleHidePhoto(item)}
+                            aria-label={
+                              item.hidden ? `Show ${item.filename}` : `Hide ${item.filename}`
+                            }
+                            className="text-[#646474] hover:text-[#111114] dark:hover:text-white cursor-pointer"
+                          >
+                            {item.hidden ? (
+                              <EyeOff className="w-3 h-3" />
+                            ) : (
+                              <Eye className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {visibleStripCount < galleryMedia.length && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleStripCount((prev) => Math.min(galleryMedia.length, prev + 30))
+                      }
+                      className="shrink-0 h-20 px-3.5 rounded-[7px] border border-dashed border-[#D4D4E0] dark:border-[#343642] text-[11.5px] text-[#646474] dark:text-[#A1A1B2] hover:border-[#7020F8] hover:text-[#7020F8] transition-colors cursor-pointer"
+                    >
+                      + Load {Math.min(30, galleryMedia.length - visibleStripCount)} more
+                      <span className="block text-[10px] opacity-75">
+                        ({galleryMedia.length - visibleStripCount} left)
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Fullscreen Preview Overlay */}
+      {fullscreenPreview && (
+        <div
+          data-testid="studio-fullscreen-preview"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Fullscreen gallery preview"
+          className="fixed inset-0 z-50 flex flex-col bg-[#F3F3F7] dark:bg-[#0D0E12]"
+        >
+          <div className="h-12 px-4 bg-[#111114] text-white border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-[12.5px] font-semibold truncate">{gallery.eventName}</span>
+              <span className="text-[11px] text-white/60 hidden sm:inline">
+                {guestPreview ? 'Guest fullscreen preview' : 'Fullscreen preview'}
+              </span>
+            </div>
+
+            <div className="hidden sm:flex items-center gap-0.5 p-0.5 rounded-[7px] bg-white/10">
+              {(
+                [
+                  { id: 'desktop', icon: Monitor, label: 'Desktop preview' },
+                  { id: 'tablet', icon: Tablet, label: 'Tablet preview' },
+                  { id: 'mobile', icon: Smartphone, label: 'Mobile preview' },
+                ] as const
+              ).map((vp) => {
+                const Icon = vp.icon;
                 return (
                   <button
-                    key={tab.id}
+                    key={vp.id}
                     type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    aria-label={tab.label}
-                    className={`py-3 flex flex-col items-center justify-center gap-1 text-[11px] font-medium border-b-2 transition-colors cursor-pointer ${
-                      active
-                        ? 'border-[#7020F8] text-[#7020F8] dark:text-[#A78BFA]'
-                        : 'border-transparent text-[#626270] dark:text-[#A1A1B2] hover:text-[#111114] dark:hover:text-white'
+                    onClick={() => setViewport(vp.id)}
+                    aria-label={vp.label}
+                    aria-pressed={viewport === vp.id}
+                    className={`h-7 w-8 rounded-[5px] inline-flex items-center justify-center cursor-pointer transition-colors ${
+                      viewport === vp.id
+                        ? 'bg-white text-[#111114]'
+                        : 'text-white/70 hover:text-white'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
-                    <span>{tab.label}</span>
                   </button>
                 );
               })}
             </div>
 
-            {/* Inspector Controls Body */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
-              {activeTab === 'cover' && (
-                <div className="space-y-4">
-                  <p className="font-semibold text-sm">Cover Presentation</p>
+            <button
+              type="button"
+              onClick={() => setFullscreenPreview(false)}
+              className="h-8 px-3 rounded-[7px] bg-white/12 hover:bg-white/20 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              <span>Exit fullscreen</span>
+            </button>
+          </div>
 
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Cover style</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(
-                        [
-                          { id: 'fullscreen', label: 'Fullscreen' },
-                          { id: 'split', label: 'Split' },
-                          { id: 'minimal', label: 'Minimal' },
-                        ] as Array<{ id: CoverStyle; label: string }>
-                      ).map((styleOpt) => (
-                        <button
-                          key={styleOpt.id}
-                          type="button"
-                          onClick={() => applyConfigPatch({ coverStyle: styleOpt.id })}
-                          className={`py-2 border font-medium ${
-                            draftConfig.coverStyle === styleOpt.id
-                              ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] border-[#191919]'
-                              : 'border-[#191919]/12 dark:border-white/12'
-                          }`}
-                        >
-                          {styleOpt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Cover height</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['compact', 'standard', 'cinema'] as const).map((h) => (
-                        <button
-                          key={h}
-                          type="button"
-                          onClick={() => applyConfigPatch({ coverHeight: h })}
-                          className={`py-2 border capitalize ${
-                            draftConfig.coverHeight === h
-                              ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] border-[#191919]'
-                              : 'border-[#191919]/12 dark:border-white/12'
-                          }`}
-                        >
-                          {h}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Title alignment</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['left', 'center', 'right'] as const).map((align) => (
-                        <button
-                          key={align}
-                          type="button"
-                          onClick={() => applyConfigPatch({ titleAlignment: align })}
-                          className={`py-2 border capitalize ${
-                            draftConfig.titleAlignment === align
-                              ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] border-[#191919]'
-                              : 'border-[#191919]/12 dark:border-white/12'
-                          }`}
-                        >
-                          {align}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <label className="block space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Overlay scrim opacity</span>
-                      <span className="tabular-nums font-mono">{draftConfig.overlayOpacity}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={75}
-                      value={draftConfig.overlayOpacity}
-                      onChange={(e) => applyConfigPatch({ overlayOpacity: Number(e.target.value) })}
-                      className="w-full accent-[#B98094]"
-                    />
-                  </label>
-
-                  <label className="block space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Focal point X</span>
-                      <span className="tabular-nums font-mono">{draftConfig.coverFocalX}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={draftConfig.coverFocalX}
-                      onChange={(e) => applyConfigPatch({ coverFocalX: Number(e.target.value) })}
-                      className="w-full accent-[#B98094]"
-                    />
-                  </label>
-
-                  <label className="block space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Focal point Y</span>
-                      <span className="tabular-nums font-mono">{draftConfig.coverFocalY}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={draftConfig.coverFocalY}
-                      onChange={(e) => applyConfigPatch({ coverFocalY: Number(e.target.value) })}
-                      className="w-full accent-[#B98094]"
-                    />
-                  </label>
-                </div>
-              )}
-
-              {activeTab === 'typography' && (
-                <div className="space-y-4">
-                  <p className="font-semibold text-sm">Typography</p>
-
-                  <label className="block space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Heading font</span>
-                    <select
-                      value={draftConfig.headingFont}
-                      onChange={(e) =>
-                        applyConfigPatch({
-                          headingFont: e.target.value as GalleryDesignConfig['headingFont'],
-                        })
-                      }
-                      className="w-full px-3 py-2 bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12"
-                    >
-                      <option value="Cormorant Garamond">Cormorant Garamond (Editorial Serif)</option>
-                      <option value="Manrope">Manrope (Contemporary Sans)</option>
-                    </select>
-                  </label>
-
-                  <label className="block space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Body font</span>
-                    <select
-                      value={draftConfig.bodyFont}
-                      onChange={(e) =>
-                        applyConfigPatch({
-                          bodyFont: e.target.value as GalleryDesignConfig['bodyFont'],
-                        })
-                      }
-                      className="w-full px-3 py-2 bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12"
-                    >
-                      <option value="Manrope">Manrope</option>
-                      <option value="Cormorant Garamond">Cormorant Garamond</option>
-                    </select>
-                  </label>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Heading size</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['sm', 'md', 'lg'] as const).map((sz) => (
-                        <button
-                          key={sz}
-                          type="button"
-                          onClick={() => applyConfigPatch({ headingSize: sz })}
-                          className={`py-2 border uppercase ${
-                            draftConfig.headingSize === sz
-                              ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] border-[#191919]'
-                              : 'border-[#191919]/12 dark:border-white/12'
-                          }`}
-                        >
-                          {sz}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Heading weight</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {([400, 500, 600] as const).map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          onClick={() => applyConfigPatch({ headingWeight: w })}
-                          className={`py-2 border tabular-nums ${
-                            draftConfig.headingWeight === w
-                              ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] border-[#191919]'
-                              : 'border-[#191919]/12 dark:border-white/12'
-                          }`}
-                        >
-                          {w}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="block space-y-1.5">
-                      <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Heading color</span>
-                      <input
-                        type="color"
-                        value={draftConfig.headingColor}
-                        onChange={(e) => applyConfigPatch({ headingColor: e.target.value })}
-                        className="w-full h-9 border border-[#191919]/12 cursor-pointer"
-                      />
-                    </label>
-                    <label className="block space-y-1.5">
-                      <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Body color</span>
-                      <input
-                        type="color"
-                        value={draftConfig.bodyColor}
-                        onChange={(e) => applyConfigPatch({ bodyColor: e.target.value })}
-                        className="w-full h-9 border border-[#191919]/12 cursor-pointer"
-                      />
-                    </label>
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'appearance' && (
-                <div className="space-y-4">
-                  <p className="font-semibold text-sm">Appearance &amp; Spacing</p>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Theme preset</span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          applyConfigPatch({
-                            theme: 'light',
-                            backgroundColor: '#F9F8F5',
-                            headingColor: '#191919',
-                            bodyColor: '#57534E',
-                          })
-                        }
-                        className={`py-2 border ${
-                          draftConfig.theme === 'light'
-                            ? 'bg-[#191919] text-[#F9F8F5] border-[#191919]'
-                            : 'border-[#191919]/12 dark:border-white/12'
-                        }`}
-                      >
-                        Warm Paper Light
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          applyConfigPatch({
-                            theme: 'dark',
-                            backgroundColor: '#141413',
-                            headingColor: '#F9F8F5',
-                            bodyColor: '#B5B0AC',
-                          })
-                        }
-                        className={`py-2 border ${
-                          draftConfig.theme === 'dark'
-                            ? 'bg-[#F5F3EF] text-[#191919] border-[#F5F3EF]'
-                            : 'border-[#191919]/12 dark:border-white/12'
-                        }`}
-                      >
-                        Editorial Charcoal
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="block space-y-1.5">
-                      <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Canvas color</span>
-                      <input
-                        type="color"
-                        value={draftConfig.backgroundColor}
-                        onChange={(e) => applyConfigPatch({ backgroundColor: e.target.value })}
-                        className="w-full h-9 border border-[#191919]/12 cursor-pointer"
-                      />
-                    </label>
-                    <label className="block space-y-1.5">
-                      <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Accent color</span>
-                      <input
-                        type="color"
-                        value={draftConfig.accentColor}
-                        onChange={(e) => applyConfigPatch({ accentColor: e.target.value })}
-                        className="w-full h-9 border border-[#191919]/12 cursor-pointer"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Image spacing</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['tight', 'balanced', 'airy'] as const).map((sp) => (
-                        <button
-                          key={sp}
-                          type="button"
-                          onClick={() => applyConfigPatch({ imageSpacing: sp })}
-                          className={`py-2 border capitalize ${
-                            draftConfig.imageSpacing === sp
-                              ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] border-[#191919]'
-                              : 'border-[#191919]/12 dark:border-white/12'
-                          }`}
-                        >
-                          {sp}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Content width</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['narrow', 'standard', 'wide'] as const).map((cw) => (
-                        <button
-                          key={cw}
-                          type="button"
-                          onClick={() => applyConfigPatch({ contentWidth: cw })}
-                          className={`py-2 border capitalize ${
-                            draftConfig.contentWidth === cw
-                              ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919] border-[#191919]'
-                              : 'border-[#191919]/12 dark:border-white/12'
-                          }`}
-                        >
-                          {cw}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2.5 pt-2">
-                    {[
-                      { key: 'showHeader' as const, label: 'Show gallery header bar' },
-                      { key: 'showBranding' as const, label: 'Show studio branding' },
-                      { key: 'showFooter' as const, label: 'Show branded footer' },
-                    ].map((toggle) => (
-                      <label key={toggle.key} className="flex items-center gap-2.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={draftConfig[toggle.key]}
-                          onChange={(e) => applyConfigPatch({ [toggle.key]: e.target.checked })}
-                          className="accent-[#191919]"
-                        />
-                        <span>{toggle.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'branding' && (
-                <div className="space-y-4">
-                  <p className="font-semibold text-sm">Branding &amp; Welcome Copy</p>
-
-                  <label className="block space-y-1">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Welcome message</span>
-                    <textarea
-                      rows={3}
-                      value={draftConfig.welcomeMessage}
-                      onChange={(e) => applyConfigPatch({ welcomeMessage: e.target.value })}
-                      className="w-full px-3 py-2 bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12"
-                    />
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Business name</span>
-                    <input
-                      type="text"
-                      value={draftConfig.businessName}
-                      onChange={(e) => applyConfigPatch({ businessName: e.target.value })}
-                      className="w-full px-3 py-2 bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12"
-                    />
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Messenger booking link</span>
-                    <input
-                      type="url"
-                      value={draftConfig.messengerUrl}
-                      onChange={(e) => applyConfigPatch({ messengerUrl: e.target.value })}
-                      className="w-full px-3 py-2 bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12"
-                    />
-                  </label>
-
-                  <label className="flex items-center gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={draftConfig.bookingCtaEnabled}
-                      onChange={(e) => applyConfigPatch({ bookingCtaEnabled: e.target.checked })}
-                      className="accent-[#191919]"
-                    />
-                    <span>Show Messenger booking inquiry CTA</span>
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0]">Footer signature</span>
-                    <input
-                      type="text"
-                      value={draftConfig.footerMessage}
-                      onChange={(e) => applyConfigPatch({ footerMessage: e.target.value })}
-                      className="w-full px-3 py-2 bg-white dark:bg-[#1E1D1B] border border-[#191919]/12 dark:border-white/12"
-                    />
-                  </label>
-
-                  {/* Studio White-Label Branding: Remove Piclaya Attribution */}
-                  {(!isPublicBetaMode || canRemoveAttributionForGallery) && (
-                    <div className="pt-4 mt-2 border-t border-[#191919]/10 dark:border-white/10 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-xs">Studio white-label branding</span>
-                        <span className="text-[10px] font-medium px-2 py-0.5 bg-[#195451]/12 text-[#195451] dark:text-[#9FD1CD]">
-                          {canRemoveAttributionForGallery ? 'Unlocked' : 'Freelancer · ₱299/mo'}
-                        </span>
-                      </div>
-
-                      <label className="flex items-start gap-2.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(draftConfig.hidePlatformAttribution)}
-                          onChange={(e) =>
-                            applyConfigPatch({ hidePlatformAttribution: e.target.checked })
-                          }
-                          className="mt-0.5 accent-[#195451]"
-                        />
-                        <span className="leading-relaxed">
-                          Remove &ldquo;Powered by Piclaya&rdquo; attribution on this live gallery
-                        </span>
-                      </label>
-
-                      {!canRemoveAttributionForGallery && (
-                        <div className="p-3 border border-[#195451]/25 bg-[#FAF6EE] dark:bg-[#1E1D1B] text-[#142D2B] dark:text-[#F5F3EF] space-y-2">
-                          <p className="text-[11px] leading-relaxed">
-                            Your draft setting is saved automatically. Upgrade to{' '}
-                            <strong>Freelancer (Pay ₱299 for one month)</strong> or add a{' '}
-                            <strong>₱149 Event Pass</strong> to remove Piclaya attribution on the
-                            live guest page—then return right here to publish.
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            <Link
-                              to={`/billing?package=freelancer&period=monthly&returnTo=${encodeURIComponent(
-                                `/editor/${gallery.id}?tab=branding`,
-                              )}`}
-                              className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium rounded-full bg-[#B84634] text-[#FFFAF6] hover:bg-[#9E3929]"
-                            >
-                              Pay ₱299 for one month
-                            </Link>
-                            <Link
-                              to={`/billing?package=event-pass&galleryId=${encodeURIComponent(
-                                gallery.id,
-                              )}&returnTo=${encodeURIComponent(
-                                `/editor/${gallery.id}?tab=branding`,
-                              )}`}
-                              className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium rounded-full border border-[#195451]/35 text-[#195451] dark:text-[#9FD1CD]"
-                            >
-                              ₱149 Event Pass
-                            </Link>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {activeTab === 'privacy' && (
-                <div className="space-y-4">
-                  <p className="font-semibold text-sm flex items-center gap-1.5">
-                    <Sliders className="w-3.5 h-3.5" /> Access &amp; Downloads
-                  </p>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[#6E6A67] dark:text-[#A9A4A0] block">Access mode</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void updateGallery(gallery.id, { accessMode: 'unlisted' })}
-                        className={`py-2 border text-[11px] ${
-                          gallery.accessMode === 'unlisted'
-                            ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
-                            : 'border-[#191919]/12 dark:border-white/12'
-                        }`}
-                      >
-                        Unlisted
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void updateGallery(gallery.id, { accessMode: 'password' })}
-                        className={`py-2 border text-[11px] ${
-                          gallery.accessMode === 'password'
-                            ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
-                            : 'border-[#191919]/12 dark:border-white/12'
-                        }`}
-                      >
-                        Password
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void updateGallery(gallery.id, { accessMode: 'private' })}
-                        className={`py-2 border text-[11px] ${
-                          gallery.accessMode === 'private'
-                            ? 'bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]'
-                            : 'border-[#191919]/12 dark:border-white/12'
-                        }`}
-                      >
-                        Private
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-                      {gallery.accessMode === 'unlisted'
-                        ? 'Anyone with the unique link or QR code can view without logging in.'
-                        : gallery.accessMode === 'password'
-                          ? 'Visitors unlock with the gallery password—no Piclaya account needed.'
-                          : 'Private: only your signed-in account can view this gallery.'}
-                    </p>
-                  </div>
-
-                  {gallery.accessMode === 'password' && (
-                    <div className="space-y-2 p-3 border border-[#191919]/12 dark:border-white/12 bg-white dark:bg-[#1E1D1B]">
-                      <label className="block space-y-1">
-                        <span className="text-[#6E6A67] dark:text-[#A9A4A0]">
-                          {gallery.hasPassword ? 'Update gallery password' : 'Set gallery password'}
-                        </span>
-                        <input
-                          type="password"
-                          value={newPasswordInput}
-                          onChange={(e) => setNewPasswordInput(e.target.value)}
-                          placeholder="Enter new password"
-                          className="w-full px-3 py-2 bg-transparent border border-[#191919]/15 dark:border-white/15"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!newPasswordInput.trim()) return;
-                          await updateGallery(gallery.id, {
-                            accessMode: 'password',
-                            newPassword: newPasswordInput.trim(),
-                          });
-                          setNewPasswordInput('');
-                          pushToast('Gallery password updated (hashed on server).', 'success');
-                        }}
-                        className="w-full py-2 font-medium bg-[#191919] text-[#F9F8F5] dark:bg-[#F5F3EF] dark:text-[#191919]"
-                      >
-                        Save Password
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="space-y-2.5 pt-2">
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={gallery.allowIndividualDownload}
-                        onChange={(e) =>
-                          void updateGallery(gallery.id, {
-                            allowIndividualDownload: e.target.checked,
-                          })
-                        }
-                        className="accent-[#191919]"
-                      />
-                      <span>Allow original photo downloads</span>
-                    </label>
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={gallery.allowBulkDownload}
-                        onChange={(e) =>
-                          void updateGallery(gallery.id, {
-                            allowBulkDownload: e.target.checked,
-                          })
-                        }
-                        className="accent-[#191919]"
-                      />
-                      <span>Allow bulk ZIP downloads</span>
-                    </label>
-                    <p className="text-[11px] text-[#6E6A67] dark:text-[#A9A4A0] leading-relaxed">
-                      Note: Disabling downloads removes download controls and blocks server download endpoints, though no web app can prevent device screenshots.
-                    </p>
-                  </div>
-
-                  {gallery.driveFolderId && !gallery.isSampleDemo && (
-                    <div className="pt-4 mt-2 border-t border-[#191919]/10 dark:border-white/10 space-y-2.5">
-                      <p className="font-semibold text-xs">Google Drive Live Auto-Sync</p>
-                      <label className="flex items-start gap-2.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={gallery.autoSyncEnabled !== false}
-                          onChange={(e) =>
-                            void updateGallery(gallery.id, {
-                              autoSyncEnabled: e.target.checked,
-                            })
-                          }
-                          className="mt-0.5 accent-[#191919]"
-                        />
-                        <span className="leading-relaxed">
-                          Automatically sync new photos uploaded to this Google Drive folder when published
-                        </span>
-                      </label>
-                      <button
-                        type="button"
-                        disabled={syncingDrive}
-                        onClick={() => void handleSyncDriveNow()}
-                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 border border-[#191919]/20 dark:border-white/20 hover:bg-[#191919]/5 disabled:opacity-50 cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${syncingDrive ? 'animate-spin' : ''}`} />
-                        {syncingDrive ? 'Syncing with Google Drive…' : 'Sync New Drive Uploads Now'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+          <div
+            className={`flex-1 overflow-y-auto flex justify-center items-start ${
+              viewport === 'desktop' ? 'p-0' : 'p-4 sm:p-6'
+            }`}
+          >
+            <div
+              className={`${previewWidthClass} ${
+                viewport === 'desktop'
+                  ? 'min-h-full'
+                  : 'rounded-[10px] border border-[#E2E2EC] dark:border-[#262732] shadow-2xl overflow-hidden'
+              }`}
+            >
+              {renderLiveGallery()}
             </div>
-          </aside>
-        )}
-      </div>
+          </div>
+        </div>
+      )}
+
+      <ThemeGalleryModal
+        open={themeModalOpen}
+        config={draftConfig}
+        galleryTitle={draftConfig.coverDisplayTitle || gallery.eventName}
+        coverPhotoUrl={activeCoverItem?.thumbUrl || activeCoverItem?.previewUrl}
+        samplePhotoUrls={samplePhotoUrls}
+        allowedLayouts={entitlements?.allowedLayouts}
+        previewThemeId={pendingThemePreview?.themeId ?? null}
+        initialScope={pendingThemePreview?.scope || 'full'}
+        onClose={() => setThemeModalOpen(false)}
+        onPreviewTheme={handleStartThemePreview}
+        onApplyThemeDirect={handleApplyThemeDirect}
+      />
 
       {showQrModal && (
         <QrShareModal

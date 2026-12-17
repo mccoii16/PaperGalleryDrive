@@ -206,3 +206,88 @@ export function useCoverDriftVar(
     };
   }, [coverRef, reducedMotion, isCompactViewport]);
 }
+
+/**
+ * Tracks whether the browser tab is currently hidden so ambient / continuous
+ * decorative gallery animations automatically pause when not visible.
+ */
+export function useDocumentHidden(): boolean {
+  const [hidden, setHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onChange = () => setHidden(document.hidden);
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+
+  return hidden;
+}
+
+/**
+ * Drives bounded, compositor-only cover parallax via CSS custom property (--pc-cm-parallax-y)
+ * directly on the target layer, using the actual scroll container (works identically inside
+ * the Studio preview stage and on full-page public galleries) with zero React re-renders.
+ */
+export function useCoverParallaxVar(
+  layerRef: RefObject<HTMLElement | null>,
+  enabled: boolean,
+  maxOffsetPx: number,
+): void {
+  useEffect(() => {
+    const el = layerRef.current;
+    if (!el) return;
+
+    if (!enabled || maxOffsetPx <= 0) {
+      el.style.setProperty('--pc-cm-parallax-y', '0px');
+      return;
+    }
+
+    // Locate the real scroll container (Studio preview stage or window)
+    let scrollParent: HTMLElement | null = null;
+    let parent = el.parentElement;
+    while (parent && parent !== document.body && parent !== document.documentElement) {
+      const ov = window.getComputedStyle(parent).overflowY;
+      if ((ov === 'auto' || ov === 'scroll' || ov === 'overlay') && parent.clientHeight > 0) {
+        scrollParent = parent;
+        break;
+      }
+      parent = parent.parentElement;
+    }
+
+    let rafId: number | null = null;
+    const update = () => {
+      rafId = null;
+      const rect = el.getBoundingClientRect();
+      const viewportHeight = scrollParent ? scrollParent.clientHeight : window.innerHeight || 800;
+      const containerTop = scrollParent ? scrollParent.getBoundingClientRect().top : 0;
+      const relativeTop = rect.top - containerTop;
+      const totalTravel = Math.max(1, viewportHeight + rect.height);
+      // Center-anchored progress in [-1, 1] so parallax glides smoothly around 0px without exposing edges
+      const rawProgress = (viewportHeight * 0.5 - (relativeTop + rect.height * 0.5)) / (totalTravel * 0.5);
+      const clamped = Math.max(-1, Math.min(1, rawProgress));
+      const offsetPx = Number((clamped * maxOffsetPx).toFixed(2));
+      el.style.setProperty('--pc-cm-parallax-y', `${offsetPx}px`);
+    };
+
+    const onScroll = () => {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(update);
+      }
+    };
+
+    update();
+    const target: EventTarget = scrollParent || window;
+    target.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+
+    return () => {
+      target.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [layerRef, enabled, maxOffsetPx]);
+}
+

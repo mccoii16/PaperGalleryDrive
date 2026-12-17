@@ -22,6 +22,9 @@ export interface GalleryChapterTab {
 
 interface GalleryToolbarProps {
   theme: ResolvedGalleryTheme;
+  containerWidth?: number;
+  contentWidthClass?: string;
+  contentWidthStyle?: React.CSSProperties;
   totalCount: number;
   favoritesCount: number;
   highlightsTab: GalleryChapterTab | null;
@@ -42,10 +45,10 @@ interface GalleryToolbarProps {
 }
 
 const DENSITY_LABELS: Record<DensityLevel, string> = {
-  [-1]: 'Compact masonry columns',
-  0: 'Standard masonry columns',
-  1: 'Large masonry photos',
-  2: 'Extra large masonry photos',
+  [-1]: 'Compact gallery columns',
+  0: 'Standard gallery columns',
+  1: 'Large gallery photos',
+  2: 'Extra large gallery photos',
 };
 
 const SORT_OPTIONS: Array<{ id: GallerySortOption; label: string }> = [
@@ -57,6 +60,9 @@ const SORT_OPTIONS: Array<{ id: GallerySortOption; label: string }> = [
 
 export function GalleryToolbar({
   theme,
+  containerWidth,
+  contentWidthClass,
+  contentWidthStyle,
   totalCount,
   favoritesCount,
   highlightsTab,
@@ -76,7 +82,43 @@ export function GalleryToolbar({
   onToggleSelectionMode,
 }: GalleryToolbarProps) {
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
+  const tabListRef = useRef<HTMLElement | null>(null);
+  const isCompactContainer = containerWidth !== undefined ? containerWidth < 640 : false;
+
+  useEffect(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const updateOverflow = () => {
+      const left = el.scrollLeft > 4;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+      setTabOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+    };
+    updateOverflow();
+    el.addEventListener('scroll', updateOverflow, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateOverflow);
+      ro.observe(el);
+    }
+    window.addEventListener('resize', updateOverflow);
+    return () => {
+      el.removeEventListener('scroll', updateOverflow);
+      ro?.disconnect();
+      window.removeEventListener('resize', updateOverflow);
+    };
+  }, [chapterTabs.length, Boolean(highlightsTab), showFavoritesTab, containerWidth]);
+
+  // Keep the active collection tab comfortably visible when switched on mobile
+  useEffect(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const activeBtn = el.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!viewMenuOpen) return;
@@ -96,14 +138,20 @@ export function GalleryToolbar({
     };
   }, [viewMenuOpen]);
 
-  const tabClass =
-    'relative h-[60px] sm:h-[80px] inline-flex items-center gap-1.5 text-[13.5px] sm:text-[14px] whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer';
+  const tabClass = isCompactContainer
+    ? 'relative h-[56px] inline-flex items-center gap-1.5 text-[13.5px] whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer'
+    : 'relative h-[60px] sm:h-[80px] inline-flex items-center gap-1.5 text-[13.5px] sm:text-[14px] whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer';
+
+  const activeCollectionColor = theme.activeCollectionAccent || theme.accent;
+  const selectedColor = theme.selectedAccent || theme.accent;
+  const linkColor = theme.linkAccent || theme.accent;
 
   const renderUnderline = (active: boolean) =>
     active ? (
       <span
         aria-hidden="true"
-        style={{ backgroundColor: theme.accent }}
+        data-testid="active-collection-underline"
+        style={{ backgroundColor: activeCollectionColor }}
         className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full"
       />
     ) : null;
@@ -118,16 +166,40 @@ export function GalleryToolbar({
       }}
       className="sticky top-0 z-20 w-full border-b backdrop-blur-md"
     >
-      <div className="w-full px-[3vw] min-h-[60px] sm:h-[80px] flex items-center justify-between gap-4">
-        {/* Left: Horizontally scrollable clean typographic chapter tabs */}
+      <div
+        style={contentWidthStyle}
+        className={`${
+          contentWidthStyle ? 'w-full mx-auto' : contentWidthClass || 'w-full px-[3vw]'
+        } ${
+          isCompactContainer ? 'min-h-[56px]' : 'min-h-[60px] sm:h-[80px]'
+        } flex items-center justify-between gap-4`}
+      >
+        {/* Left: Horizontally scrollable clean typographic chapter tabs with dynamic edge fades */}
         <nav
+          ref={tabListRef}
           aria-label="Gallery sections"
           role="tablist"
-          style={{
-            maskImage: 'linear-gradient(90deg, #000 0%, #000 92%, transparent 100%)',
-            WebkitMaskImage: 'linear-gradient(90deg, #000 0%, #000 92%, transparent 100%)',
-          }}
-          className="flex items-center gap-5 sm:gap-7 overflow-x-auto pc-no-scrollbar min-w-0 flex-1 pr-5"
+          style={
+            tabOverflow.left && tabOverflow.right
+              ? {
+                  maskImage:
+                    'linear-gradient(90deg, transparent 0%, #000 6%, #000 92%, transparent 100%)',
+                  WebkitMaskImage:
+                    'linear-gradient(90deg, transparent 0%, #000 6%, #000 92%, transparent 100%)',
+                }
+              : tabOverflow.right
+                ? {
+                    maskImage: 'linear-gradient(90deg, #000 0%, #000 92%, transparent 100%)',
+                    WebkitMaskImage: 'linear-gradient(90deg, #000 0%, #000 92%, transparent 100%)',
+                  }
+                : tabOverflow.left
+                  ? {
+                      maskImage: 'linear-gradient(90deg, transparent 0%, #000 8%, #000 100%)',
+                      WebkitMaskImage: 'linear-gradient(90deg, transparent 0%, #000 8%, #000 100%)',
+                    }
+                  : undefined
+          }
+          className="flex items-center gap-5 sm:gap-7 overflow-x-auto pc-no-scrollbar min-w-0 flex-1 pr-2"
         >
           <button
             type="button"
@@ -189,8 +261,8 @@ export function GalleryToolbar({
               <Heart
                 className="w-3.5 h-3.5 shrink-0"
                 strokeWidth={1.75}
-                fill={favoritesCount > 0 ? theme.accent : 'none'}
-                stroke={favoritesCount > 0 ? theme.accent : 'currentColor'}
+                fill={favoritesCount > 0 ? activeCollectionColor : 'none'}
+                stroke={favoritesCount > 0 ? activeCollectionColor : 'currentColor'}
                 aria-hidden="true"
               />
               <span>Favorites</span>
@@ -237,7 +309,7 @@ export function GalleryToolbar({
             <button
               type="button"
               onClick={onOpenSubmitFavorites}
-              style={{ color: theme.accent, borderColor: theme.borderSubtle }}
+              style={{ color: linkColor, borderColor: theme.borderSubtle }}
               className="min-h-[38px] px-3 rounded-lg border inline-flex items-center gap-1.5 text-[12.5px] font-medium hover:bg-current/5 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -250,8 +322,8 @@ export function GalleryToolbar({
               type="button"
               onClick={onToggleSelectionMode}
               style={{
-                backgroundColor: theme.accent,
-                color: '#FFFFFF',
+                backgroundColor: selectedColor,
+                color: theme.accentText || theme.primaryBtnText,
               }}
               className="min-h-[36px] px-3 rounded-lg text-[12.5px] font-medium whitespace-nowrap cursor-pointer hover:opacity-90 transition-opacity"
             >
@@ -259,13 +331,13 @@ export function GalleryToolbar({
             </button>
           )}
 
-          {/* Masonry Thumbnail Density Slider */}
+          {/* Thumbnail Density Slider */}
           <div
-            className="hidden sm:flex items-center gap-2"
+            className={`${isCompactContainer ? 'hidden' : 'hidden sm:flex'} items-center gap-2`}
             aria-label="Thumbnail size"
             style={
               {
-                '--pc-slider-accent': theme.accent,
+                '--pc-slider-accent': activeCollectionColor,
                 '--pc-slider-track': theme.isDark ? 'rgba(255,255,255,0.22)' : '#DCDCE4',
                 '--pc-slider-thumb-ring': theme.pageBg,
               } as React.CSSProperties
@@ -319,7 +391,7 @@ export function GalleryToolbar({
                 color: theme.textPrimary,
                 borderColor: theme.borderSubtle,
               }}
-              className="min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-[12.5px] font-medium hover:bg-current/5 transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-[12.5px] font-medium hover:bg-current/5 transition-colors whitespace-nowrap cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 opacity-80" strokeWidth={1.75} aria-hidden="true" />
               <span className="hidden md:inline">Sort</span>
@@ -331,11 +403,11 @@ export function GalleryToolbar({
                 role="menu"
                 aria-label="Gallery sort and selection options"
                 style={{
-                  backgroundColor: theme.isDark ? '#1B1B21' : '#FFFFFF',
+                  backgroundColor: theme.dropdownBg || (theme.isDark ? '#1B1B21' : '#FFFFFF'),
                   borderColor: theme.borderSubtle,
                   color: theme.textPrimary,
                 }}
-                className="pc-menu-pop absolute right-0 mt-2 w-56 rounded-xl border py-2 shadow-[0_12px_32px_rgba(17,17,20,0.14)] z-40"
+                className="pc-menu-pop absolute right-0 mt-2 w-56 max-w-[calc(100vw-1.5rem)] rounded-xl border py-2 shadow-[0_12px_32px_rgba(17,17,20,0.14)] z-40"
               >
                 <p
                   style={{ color: theme.textMuted }}
@@ -370,7 +442,7 @@ export function GalleryToolbar({
                   );
                 })}
 
-                <div className="sm:hidden">
+                <div className={isCompactContainer ? 'block' : 'sm:hidden'}>
                   <div
                     style={{ borderColor: theme.borderSubtle }}
                     className="my-1.5 border-t"
@@ -395,7 +467,8 @@ export function GalleryToolbar({
                         {
                           '--pc-slider-accent': theme.accent,
                           '--pc-slider-track': theme.isDark ? 'rgba(255,255,255,0.22)' : '#DCDCE4',
-                          '--pc-slider-thumb-ring': theme.isDark ? '#1B1B21' : '#FFFFFF',
+                          '--pc-slider-thumb-ring':
+                            theme.dropdownBg || (theme.isDark ? '#1B1B21' : '#FFFFFF'),
                         } as React.CSSProperties
                       }
                     />

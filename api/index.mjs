@@ -266,6 +266,1260 @@ function validateFeedbackInput(input) {
   };
 }
 
+// src/utils/galleryFonts.ts
+var CURATED_GALLERY_FONTS = [
+  // SERIF
+  {
+    id: "Cormorant Garamond",
+    label: "Cormorant Garamond",
+    category: "serif",
+    weights: [400, 500, 600],
+    cssStack: '"Cormorant Garamond", Georgia, "Times New Roman", serif',
+    googleSpec: "Cormorant+Garamond:wght@400;500;600",
+    sampleText: "Timeless Editorial",
+    preloaded: true
+  },
+  {
+    id: "Playfair Display",
+    label: "Playfair Display",
+    category: "serif",
+    weights: [400, 500, 600, 700],
+    cssStack: '"Playfair Display", Georgia, serif',
+    googleSpec: "Playfair+Display:wght@400;500;600;700",
+    sampleText: "Classic Romance"
+  },
+  {
+    id: "DM Serif Display",
+    label: "DM Serif Display",
+    category: "serif",
+    weights: [400],
+    cssStack: '"DM Serif Display", Georgia, serif',
+    googleSpec: "DM+Serif+Display:wght@400",
+    sampleText: "Sculpted High Contrast"
+  },
+  {
+    id: "Bodoni Moda",
+    label: "Bodoni Moda",
+    category: "serif",
+    weights: [400, 500, 600, 700],
+    cssStack: '"Bodoni Moda", Georgia, serif',
+    googleSpec: "Bodoni+Moda:opsz,wght@6..96,400;6..96,500;6..96,600;6..96,700",
+    sampleText: "Luxury Monograph"
+  },
+  {
+    id: "Marcellus",
+    label: "Marcellus",
+    category: "serif",
+    weights: [400],
+    cssStack: '"Marcellus", Georgia, serif',
+    googleSpec: "Marcellus:wght@400",
+    sampleText: "Refined Inscription"
+  },
+  {
+    id: "Lora",
+    label: "Lora",
+    category: "serif",
+    weights: [400, 500, 600, 700],
+    cssStack: '"Lora", Georgia, serif',
+    googleSpec: "Lora:wght@400;500;600;700",
+    sampleText: "Warm Contemporary Serif"
+  },
+  // SANS SERIF
+  {
+    id: "Manrope",
+    label: "Manrope",
+    category: "sans",
+    weights: [400, 500, 600, 700],
+    cssStack: '"Manrope", "Inter", system-ui, sans-serif',
+    googleSpec: "Manrope:wght@400;500;600;700",
+    sampleText: "Modern Studio Sans",
+    preloaded: true
+  },
+  {
+    id: "Inter",
+    label: "Inter",
+    category: "sans",
+    weights: [400, 500, 600, 700],
+    cssStack: '"Inter", system-ui, sans-serif',
+    googleSpec: "Inter:wght@400;500;600;700",
+    sampleText: "Crisp Swiss Clarity",
+    preloaded: true
+  },
+  {
+    id: "Montserrat",
+    label: "Montserrat",
+    category: "sans",
+    weights: [400, 500, 600, 700],
+    cssStack: '"Montserrat", system-ui, sans-serif',
+    googleSpec: "Montserrat:wght@400;500;600;700",
+    sampleText: "Geometric Architectural"
+  },
+  {
+    id: "DM Sans",
+    label: "DM Sans",
+    category: "sans",
+    weights: [400, 500, 600, 700],
+    cssStack: '"DM Sans", system-ui, sans-serif',
+    googleSpec: "DM+Sans:wght@400;500;600;700",
+    sampleText: "Clean Studio Grotesque"
+  },
+  {
+    id: "Poppins",
+    label: "Poppins",
+    category: "sans",
+    weights: [400, 500, 600, 700],
+    cssStack: '"Poppins", system-ui, sans-serif',
+    googleSpec: "Poppins:wght@400;500;600;700",
+    sampleText: "Balanced Geometric"
+  },
+  // SCRIPT
+  {
+    id: "Great Vibes",
+    label: "Great Vibes",
+    category: "script",
+    weights: [400],
+    cssStack: '"Great Vibes", "Cormorant Garamond", cursive',
+    googleSpec: "Great+Vibes:wght@400",
+    sampleText: "Isabella & Mateo"
+  },
+  {
+    id: "Allura",
+    label: "Allura",
+    category: "script",
+    weights: [400],
+    cssStack: '"Allura", "Cormorant Garamond", cursive',
+    googleSpec: "Allura:wght@400",
+    sampleText: "Forever Begins"
+  }
+];
+var FONT_MAP = new Map(
+  CURATED_GALLERY_FONTS.map((spec) => [spec.id, spec])
+);
+
+// src/utils/galleryDesignStudio.ts
+function parseHexColor(raw) {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    const r = parseInt(cleaned[0] + cleaned[0], 16);
+    const g = parseInt(cleaned[1] + cleaned[1], 16);
+    const b = parseInt(cleaned[2] + cleaned[2], 16);
+    return [r, g, b];
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    const r = parseInt(cleaned.slice(0, 2), 16);
+    const g = parseInt(cleaned.slice(2, 4), 16);
+    const b = parseInt(cleaned.slice(4, 6), 16);
+    return [r, g, b];
+  }
+  return null;
+}
+function normalizeHexColor(raw, fallback) {
+  const rgb = parseHexColor(raw);
+  if (!rgb) return fallback;
+  return `#${rgb.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+}
+
+// src/utils/footerEngine.ts
+var MAX_FOOTER_ACTION_BUTTONS = 2;
+var MAX_FOOTER_SOCIAL_LINKS = 12;
+var VALID_LAYOUTS = /* @__PURE__ */ new Set(["minimal", "signature", "split"]);
+var VALID_CLOSING_PRESETS = /* @__PURE__ */ new Set([
+  "thank-you",
+  "wedding",
+  "event",
+  "professional",
+  "custom"
+]);
+var VALID_ALIGNMENTS = /* @__PURE__ */ new Set(["left", "center", "right"]);
+var VALID_TEXT_SIZES = /* @__PURE__ */ new Set(["sm", "md", "lg"]);
+var VALID_WIDTHS = /* @__PURE__ */ new Set(["narrow", "standard", "wide"]);
+var VALID_SOCIAL_PLATFORMS = /* @__PURE__ */ new Set([
+  "facebook",
+  "instagram",
+  "tiktok",
+  "youtube",
+  "pinterest",
+  "linkedin",
+  "threads",
+  "website"
+]);
+var VALID_SOCIAL_STYLES = /* @__PURE__ */ new Set(["minimal-outline", "solid", "circular-outline"]);
+var VALID_ACTION_TYPES = /* @__PURE__ */ new Set([
+  "website",
+  "portfolio",
+  "booking",
+  "email",
+  "phone",
+  "whatsapp",
+  "messenger",
+  "custom"
+]);
+var VALID_BTN_STYLES = /* @__PURE__ */ new Set(["filled", "outline", "minimal-text"]);
+var VALID_BTN_CORNERS = /* @__PURE__ */ new Set(["square", "soft", "pill"]);
+var VALID_BTN_COLORS = /* @__PURE__ */ new Set(["theme", "brand-accent", "custom"]);
+var VALID_BG_MODES = /* @__PURE__ */ new Set(["theme", "transparent", "custom"]);
+var VALID_DIVIDERS = /* @__PURE__ */ new Set(["none", "thin", "short-centered"]);
+var VALID_SPACINGS = /* @__PURE__ */ new Set(["compact", "standard", "spacious", "custom"]);
+var VALID_TOP_STYLES = /* @__PURE__ */ new Set(["text-arrow", "minimal-arrow", "circular-button"]);
+var VALID_TOP_PLACEMENTS = /* @__PURE__ */ new Set(["footer", "floating"]);
+function clampInt(val, min, max, fallback) {
+  const num = typeof val === "number" ? val : Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+function sanitizeFooterInlineText(raw, maxLength = 120) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/<\/?[^>]+(>|$)/g, "").replace(/\s+/g, " ").trim().slice(0, maxLength);
+}
+function sanitizeFooterMultilineText(raw, maxLength = 600) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").replace(/<\/?[^>]+(>|$)/g, "").replace(/\n{4,}/g, "\n\n\n").trim().slice(0, maxLength);
+}
+var UNSAFE_SCHEME_RE = /^(javascript|data|vbscript|file|blob|ftp|about):/i;
+function validateSafeFooterWebUrl(raw) {
+  if (typeof raw !== "string") {
+    return { valid: true, href: "", normalized: "", openInNewTab: true };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, href: "", normalized: "", openInNewTab: true };
+  }
+  if (trimmed.length > 500) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: true,
+      error: "URL is too long (max 500 characters)."
+    };
+  }
+  if (UNSAFE_SCHEME_RE.test(trimmed)) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: true,
+      error: "Only https:// or http:// web links are allowed."
+    };
+  }
+  if (/[<>"'\s]/.test(trimmed)) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: true,
+      error: "URL cannot contain spaces or invalid characters."
+    };
+  }
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return {
+        valid: false,
+        href: "",
+        normalized: "",
+        openInNewTab: true,
+        error: "Only https:// or http:// links are supported."
+      };
+    }
+    if (!parsed.hostname || !parsed.hostname.includes(".") || parsed.hostname.startsWith(".") || parsed.hostname.endsWith(".")) {
+      return {
+        valid: false,
+        href: "",
+        normalized: "",
+        openInNewTab: true,
+        error: "Enter a valid web domain (e.g. https://yourstudio.com)."
+      };
+    }
+    return {
+      valid: true,
+      href: parsed.toString(),
+      normalized: parsed.toString(),
+      openInNewTab: true
+    };
+  } catch {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: true,
+      error: "Enter a valid web address (e.g. https://yourstudio.com)."
+    };
+  }
+}
+var SIMPLE_EMAIL_RE = /^[^\s@<>,"'()[\]\\]+@[^\s@<>,"'()[\]\\]+\.[^\s@<>,"'()[\]\\]{2,}$/;
+function validateFooterEmail(rawEmail, subject) {
+  if (typeof rawEmail !== "string") {
+    return { valid: true, href: "", normalized: "", openInNewTab: false };
+  }
+  const trimmed = rawEmail.trim().replace(/^mailto:/i, "");
+  if (!trimmed) {
+    return { valid: true, href: "", normalized: "", openInNewTab: false };
+  }
+  if (trimmed.length > 254 || !SIMPLE_EMAIL_RE.test(trimmed)) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: false,
+      error: "Enter a valid email address (e.g. hello@yourstudio.com)."
+    };
+  }
+  const cleanSubject = sanitizeFooterInlineText(subject, 140);
+  const href = cleanSubject ? `mailto:${trimmed}?subject=${encodeURIComponent(cleanSubject)}` : `mailto:${trimmed}`;
+  return {
+    valid: true,
+    href,
+    normalized: trimmed,
+    openInNewTab: false
+  };
+}
+function validateFooterPhone(rawPhone) {
+  if (typeof rawPhone !== "string") {
+    return { valid: true, href: "", normalized: "", openInNewTab: false };
+  }
+  const trimmed = rawPhone.trim().replace(/^tel:/i, "");
+  if (!trimmed) {
+    return { valid: true, href: "", normalized: "", openInNewTab: false };
+  }
+  if (/[^0-9+\s().-]/.test(trimmed)) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: false,
+      error: "Use digits and an optional leading + country code."
+    };
+  }
+  const hasPlus = trimmed.startsWith("+");
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: false,
+      error: "Phone number should contain 7 to 15 digits."
+    };
+  }
+  const dialTarget = `${hasPlus ? "+" : ""}${digits}`;
+  return {
+    valid: true,
+    href: `tel:${dialTarget}`,
+    normalized: trimmed.slice(0, 32),
+    openInNewTab: false
+  };
+}
+function validateFooterWhatsApp(rawNumberOrUrl, prefilledMessage) {
+  if (typeof rawNumberOrUrl !== "string") {
+    return { valid: true, href: "", normalized: "", openInNewTab: true };
+  }
+  const trimmed = rawNumberOrUrl.trim();
+  if (!trimmed) {
+    return { valid: true, href: "", normalized: "", openInNewTab: true };
+  }
+  if (UNSAFE_SCHEME_RE.test(trimmed)) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: true,
+      error: "Enter an international WhatsApp number (e.g. +63 917 555 0148)."
+    };
+  }
+  let digits = "";
+  if (/^https?:\/\/(www\.)?(wa\.me|api\.whatsapp\.com)\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname.toLowerCase().endsWith("wa.me")) {
+        digits = parsed.pathname.replace(/\D/g, "");
+      } else {
+        digits = (parsed.searchParams.get("phone") || "").replace(/\D/g, "");
+      }
+    } catch {
+      digits = "";
+    }
+  } else {
+    if (/[^0-9+\s().-]/.test(trimmed)) {
+      return {
+        valid: false,
+        href: "",
+        normalized: "",
+        openInNewTab: true,
+        error: "Enter an international WhatsApp phone number (digits and optional +)."
+      };
+    }
+    digits = trimmed.replace(/\D/g, "");
+  }
+  if (digits.length < 7 || digits.length > 15) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: true,
+      error: "WhatsApp number should include country code (7\u201315 digits)."
+    };
+  }
+  const cleanMessage = sanitizeFooterInlineText(prefilledMessage, 240);
+  const href = cleanMessage ? `https://wa.me/${digits}?text=${encodeURIComponent(cleanMessage)}` : `https://wa.me/${digits}`;
+  return {
+    valid: true,
+    href,
+    normalized: trimmed.slice(0, 80),
+    openInNewTab: true
+  };
+}
+var MESSENGER_USERNAME_RE = /^[a-zA-Z0-9._-]{2,80}$/;
+function validateFooterMessenger(rawTarget) {
+  if (typeof rawTarget !== "string") {
+    return { valid: true, href: "", normalized: "", openInNewTab: true };
+  }
+  const trimmed = rawTarget.trim();
+  if (!trimmed) {
+    return { valid: true, href: "", normalized: "", openInNewTab: true };
+  }
+  if (UNSAFE_SCHEME_RE.test(trimmed)) {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: true,
+      error: "Enter a Facebook Page username or valid m.me link."
+    };
+  }
+  const bareHandle = trimmed.replace(/^@/, "");
+  if (!trimmed.includes("/") && !trimmed.includes(":") && MESSENGER_USERNAME_RE.test(bareHandle)) {
+    return {
+      valid: true,
+      href: `https://m.me/${encodeURIComponent(bareHandle)}`,
+      normalized: bareHandle,
+      openInNewTab: true
+    };
+  }
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase();
+    const isAllowedHost = host === "m.me" || host === "www.m.me" || host === "messenger.com" || host === "www.messenger.com" || host === "facebook.com" || host === "www.facebook.com" || host === "fb.com" || host === "www.fb.com";
+    if (!isAllowedHost || parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return {
+        valid: false,
+        href: "",
+        normalized: "",
+        openInNewTab: true,
+        error: "Use a Facebook Page username or an m.me / messenger.com link."
+      };
+    }
+    if (!parsed.pathname || parsed.pathname === "/") {
+      return {
+        valid: false,
+        href: "",
+        normalized: "",
+        openInNewTab: true,
+        error: "Include your Facebook Page username after m.me/."
+      };
+    }
+    return {
+      valid: true,
+      href: parsed.toString(),
+      normalized: parsed.toString(),
+      openInNewTab: true
+    };
+  } catch {
+    return {
+      valid: false,
+      href: "",
+      normalized: "",
+      openInNewTab: true,
+      error: "Enter a valid Facebook Page username or m.me link."
+    };
+  }
+}
+function resolveFooterActionDestination(button) {
+  switch (button.actionType) {
+    case "email":
+      return validateFooterEmail(button.destination, button.emailSubject);
+    case "phone":
+      return validateFooterPhone(button.destination);
+    case "whatsapp":
+      return validateFooterWhatsApp(button.destination, button.whatsappMessage);
+    case "messenger":
+      return validateFooterMessenger(button.destination);
+    case "website":
+    case "portfolio":
+    case "booking":
+    case "custom":
+    default:
+      return validateSafeFooterWebUrl(button.destination);
+  }
+}
+function hasCustomFooterConfig(config) {
+  return Boolean(config && config.footer && typeof config.footer === "object");
+}
+function createDefaultFooterActionButtons(config) {
+  const legacyMessenger = config?.messengerUrl?.trim() || "";
+  const legacyBookingEnabled = Boolean(config?.bookingCtaEnabled && legacyMessenger);
+  const legacyBookingLabel = sanitizeFooterInlineText(config?.bookingCtaLabel, 48) || "Book a Session";
+  return [
+    {
+      id: "footer-action-1",
+      enabled: legacyBookingEnabled,
+      label: legacyBookingLabel,
+      actionType: legacyMessenger && /m\.me|messenger\.com/i.test(legacyMessenger) ? "messenger" : "booking",
+      destination: legacyMessenger,
+      emailSubject: "",
+      whatsappMessage: "",
+      style: "filled",
+      size: "md",
+      corner: "soft",
+      showIcon: true,
+      colorMode: "theme",
+      customColor: void 0
+    },
+    {
+      id: "footer-action-2",
+      enabled: false,
+      label: "View Portfolio",
+      actionType: "portfolio",
+      destination: "",
+      emailSubject: "",
+      whatsappMessage: "",
+      style: "outline",
+      size: "md",
+      corner: "soft",
+      showIcon: false,
+      colorMode: "theme",
+      customColor: void 0
+    }
+  ];
+}
+function createDefaultFooterConfig(config) {
+  const legacyLinks = [];
+  const fbCheck = validateSafeFooterWebUrl(config?.facebookUrl || "");
+  if (fbCheck.valid && fbCheck.normalized) {
+    legacyLinks.push({
+      id: "social-facebook",
+      platform: "facebook",
+      url: fbCheck.normalized,
+      visible: true
+    });
+  }
+  const webCheck = validateSafeFooterWebUrl(config?.websiteUrl || "");
+  if (webCheck.valid && webCheck.normalized) {
+    legacyLinks.push({
+      id: "social-website",
+      platform: "website",
+      url: webCheck.normalized,
+      visible: true
+    });
+  }
+  const legacyMessage = sanitizeFooterMultilineText(config?.footerMessage || "", 600);
+  return {
+    layout: "signature",
+    closingMessage: {
+      enabled: Boolean(legacyMessage),
+      preset: "custom",
+      heading: "",
+      body: legacyMessage,
+      alignment: "center",
+      textSize: "md",
+      maxWidth: "standard"
+    },
+    social: {
+      enabled: legacyLinks.length > 0,
+      links: legacyLinks,
+      iconStyle: "minimal-outline",
+      iconSize: "md",
+      colorMode: "theme",
+      customColor: void 0
+    },
+    actionButtons: createDefaultFooterActionButtons(config),
+    copyright: {
+      enabled: true,
+      businessName: "",
+      yearMode: "auto",
+      customYear: "",
+      customText: "",
+      rightsStatement: "All rights reserved."
+    },
+    appearance: {
+      backgroundMode: "theme",
+      customBackgroundColor: void 0,
+      textColorMode: "theme",
+      customTextColor: void 0,
+      dividerStyle: "thin",
+      spacingPreset: "standard",
+      customSpacingPx: 64,
+      contentWidth: "standard",
+      alignment: "center"
+    },
+    backToTop: {
+      enabled: true,
+      style: "text-arrow",
+      placement: "footer",
+      label: "Back to top"
+    }
+  };
+}
+function sanitizeSocialLinkItem(raw, index) {
+  if (!raw || typeof raw !== "object") return null;
+  const platform = typeof raw.platform === "string" && VALID_SOCIAL_PLATFORMS.has(raw.platform) ? raw.platform : "website";
+  const rawUrl = typeof raw.url === "string" ? raw.url.trim() : "";
+  let safeUrl = "";
+  if (rawUrl) {
+    const check = validateSafeFooterWebUrl(rawUrl);
+    safeUrl = check.valid ? check.normalized : UNSAFE_SCHEME_RE.test(rawUrl) ? "" : rawUrl.slice(0, 500);
+  }
+  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 64) : `social-${platform}-${index + 1}`;
+  return {
+    id,
+    platform,
+    url: safeUrl,
+    visible: raw.visible !== false
+  };
+}
+function sanitizeActionButtonItem(raw, fallback) {
+  if (!raw || typeof raw !== "object") return { ...fallback };
+  const actionType = typeof raw.actionType === "string" && VALID_ACTION_TYPES.has(raw.actionType) ? raw.actionType : fallback.actionType;
+  const rawDest = typeof raw.destination === "string" ? raw.destination.trim().slice(0, 500) : "";
+  const safeDest = UNSAFE_SCHEME_RE.test(rawDest) ? "" : rawDest;
+  const style = typeof raw.style === "string" && VALID_BTN_STYLES.has(raw.style) ? raw.style : fallback.style;
+  const size = typeof raw.size === "string" && VALID_TEXT_SIZES.has(raw.size) ? raw.size : fallback.size;
+  const corner = typeof raw.corner === "string" && VALID_BTN_CORNERS.has(raw.corner) ? raw.corner : fallback.corner;
+  const colorMode = typeof raw.colorMode === "string" && VALID_BTN_COLORS.has(raw.colorMode) ? raw.colorMode : fallback.colorMode;
+  const customColor = typeof raw.customColor === "string" && parseHexColor(raw.customColor) ? normalizeHexColor(raw.customColor, "#18181B") : void 0;
+  return {
+    id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 64) : fallback.id,
+    enabled: raw.enabled === true,
+    label: sanitizeFooterInlineText(raw.label, 48) || fallback.label,
+    actionType,
+    destination: safeDest,
+    emailSubject: sanitizeFooterInlineText(raw.emailSubject, 140) || void 0,
+    whatsappMessage: sanitizeFooterInlineText(raw.whatsappMessage, 240) || void 0,
+    style,
+    size,
+    corner,
+    showIcon: raw.showIcon === true,
+    colorMode,
+    customColor
+  };
+}
+function normalizeFooterConfig(config) {
+  const defaults = createDefaultFooterConfig(config || void 0);
+  const raw = config?.footer;
+  if (!raw || typeof raw !== "object") {
+    return defaults;
+  }
+  const layout = typeof raw.layout === "string" && VALID_LAYOUTS.has(raw.layout) ? raw.layout : defaults.layout;
+  const rawMsg = raw.closingMessage || {};
+  const closingMessage = {
+    enabled: rawMsg.enabled === true,
+    preset: typeof rawMsg.preset === "string" && VALID_CLOSING_PRESETS.has(rawMsg.preset) ? rawMsg.preset : "custom",
+    heading: sanitizeFooterInlineText(rawMsg.heading, 100) || void 0,
+    body: sanitizeFooterMultilineText(rawMsg.body, 600),
+    alignment: typeof rawMsg.alignment === "string" && VALID_ALIGNMENTS.has(rawMsg.alignment) ? rawMsg.alignment : "center",
+    textSize: typeof rawMsg.textSize === "string" && VALID_TEXT_SIZES.has(rawMsg.textSize) ? rawMsg.textSize : "md",
+    maxWidth: typeof rawMsg.maxWidth === "string" && VALID_WIDTHS.has(rawMsg.maxWidth) ? rawMsg.maxWidth : "standard"
+  };
+  const rawSocial = raw.social || {};
+  const rawLinks = Array.isArray(rawSocial.links) ? rawSocial.links : [];
+  const socialLinks = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  for (let i = 0; i < rawLinks.length && socialLinks.length < MAX_FOOTER_SOCIAL_LINKS; i++) {
+    const clean = sanitizeSocialLinkItem(rawLinks[i], i);
+    if (!clean) continue;
+    let uniqueId = clean.id;
+    while (seenIds.has(uniqueId)) {
+      uniqueId = `${clean.id}-${socialLinks.length + 1}`;
+    }
+    seenIds.add(uniqueId);
+    socialLinks.push({ ...clean, id: uniqueId });
+  }
+  const socialCustomColor = typeof rawSocial.customColor === "string" && parseHexColor(rawSocial.customColor) ? normalizeHexColor(rawSocial.customColor, "#6E6E7D") : void 0;
+  const social = {
+    enabled: rawSocial.enabled !== false,
+    links: socialLinks,
+    iconStyle: typeof rawSocial.iconStyle === "string" && VALID_SOCIAL_STYLES.has(rawSocial.iconStyle) ? rawSocial.iconStyle : "minimal-outline",
+    iconSize: typeof rawSocial.iconSize === "string" && VALID_TEXT_SIZES.has(rawSocial.iconSize) ? rawSocial.iconSize : "md",
+    colorMode: rawSocial.colorMode === "custom" && socialCustomColor ? "custom" : "theme",
+    customColor: socialCustomColor
+  };
+  const defaultButtons = createDefaultFooterActionButtons(config || void 0);
+  const rawButtons = Array.isArray(raw.actionButtons) ? raw.actionButtons : [];
+  const actionButtons = [
+    sanitizeActionButtonItem(rawButtons[0], defaultButtons[0]),
+    sanitizeActionButtonItem(rawButtons[1], defaultButtons[1])
+  ];
+  const rawCopy = raw.copyright || {};
+  const customYear = typeof rawCopy.customYear === "string" ? rawCopy.customYear.replace(/[^0-9–—-\s]/g, "").trim().slice(0, 16) : "";
+  const copyright = {
+    enabled: rawCopy.enabled !== false,
+    businessName: sanitizeFooterInlineText(rawCopy.businessName, 100) || void 0,
+    yearMode: rawCopy.yearMode === "custom" ? "custom" : "auto",
+    customYear: customYear || void 0,
+    customText: sanitizeFooterInlineText(rawCopy.customText, 160) || void 0,
+    rightsStatement: rawCopy.rightsStatement !== void 0 ? sanitizeFooterInlineText(rawCopy.rightsStatement, 80) : "All rights reserved."
+  };
+  const rawApp = raw.appearance || {};
+  const customBg = typeof rawApp.customBackgroundColor === "string" && parseHexColor(rawApp.customBackgroundColor) ? normalizeHexColor(rawApp.customBackgroundColor, "#FAF9F7") : void 0;
+  const customText = typeof rawApp.customTextColor === "string" && parseHexColor(rawApp.customTextColor) ? normalizeHexColor(rawApp.customTextColor, "#1C1B1A") : void 0;
+  const appearance = {
+    backgroundMode: typeof rawApp.backgroundMode === "string" && VALID_BG_MODES.has(rawApp.backgroundMode) ? rawApp.backgroundMode : "theme",
+    customBackgroundColor: customBg,
+    textColorMode: rawApp.textColorMode === "custom" && customText ? "custom" : "theme",
+    customTextColor: customText,
+    dividerStyle: typeof rawApp.dividerStyle === "string" && VALID_DIVIDERS.has(rawApp.dividerStyle) ? rawApp.dividerStyle : "thin",
+    spacingPreset: typeof rawApp.spacingPreset === "string" && VALID_SPACINGS.has(rawApp.spacingPreset) ? rawApp.spacingPreset : "standard",
+    customSpacingPx: clampInt(rawApp.customSpacingPx, 24, 140, 64),
+    contentWidth: typeof rawApp.contentWidth === "string" && VALID_WIDTHS.has(rawApp.contentWidth) ? rawApp.contentWidth : "standard",
+    alignment: typeof rawApp.alignment === "string" && VALID_ALIGNMENTS.has(rawApp.alignment) ? rawApp.alignment : "center"
+  };
+  const rawTop = raw.backToTop || {};
+  const backToTop = {
+    enabled: rawTop.enabled !== false,
+    style: typeof rawTop.style === "string" && VALID_TOP_STYLES.has(rawTop.style) ? rawTop.style : "text-arrow",
+    placement: typeof rawTop.placement === "string" && VALID_TOP_PLACEMENTS.has(rawTop.placement) ? rawTop.placement : "footer",
+    label: sanitizeFooterInlineText(rawTop.label, 32) || "Back to top"
+  };
+  return {
+    layout,
+    closingMessage,
+    social,
+    actionButtons,
+    copyright,
+    appearance,
+    backToTop
+  };
+}
+function sanitizeFooterConfigForPersistence(config) {
+  if (!hasCustomFooterConfig(config)) return void 0;
+  const normalized = normalizeFooterConfig(config);
+  const sanitizedLinks = normalized.social.links.map((link) => {
+    const check = validateSafeFooterWebUrl(link.url);
+    return {
+      ...link,
+      url: check.valid ? check.normalized : ""
+    };
+  });
+  const sanitizedButtons = normalized.actionButtons.slice(0, MAX_FOOTER_ACTION_BUTTONS).map((btn) => {
+    const check = resolveFooterActionDestination(btn);
+    return {
+      ...btn,
+      destination: check.valid ? check.normalized : ""
+    };
+  });
+  return {
+    ...normalized,
+    social: {
+      ...normalized.social,
+      links: sanitizedLinks
+    },
+    actionButtons: sanitizedButtons
+  };
+}
+function createEmptyAccountFooterDefaults() {
+  return {
+    socialLinks: [],
+    bookingUrl: "",
+    portfolioUrl: "",
+    publicContactEmail: "",
+    publicPhone: "",
+    whatsappNumber: "",
+    messengerTarget: "",
+    primaryActionLabel: "Book a Session",
+    primaryActionType: "booking",
+    secondaryActionLabel: "View Portfolio",
+    secondaryActionType: "portfolio",
+    closingHeading: "",
+    closingMessage: ""
+  };
+}
+function normalizeAccountFooterDefaults(raw) {
+  const empty = createEmptyAccountFooterDefaults();
+  if (!raw || typeof raw !== "object") return empty;
+  const socialLinks = [];
+  const rawLinks = Array.isArray(raw.socialLinks) ? raw.socialLinks : [];
+  for (let i = 0; i < rawLinks.length && socialLinks.length < MAX_FOOTER_SOCIAL_LINKS; i++) {
+    const clean = sanitizeSocialLinkItem(rawLinks[i], i);
+    if (clean) socialLinks.push(clean);
+  }
+  const bookingCheck = validateSafeFooterWebUrl(raw.bookingUrl || "");
+  const portfolioCheck = validateSafeFooterWebUrl(raw.portfolioUrl || "");
+  const emailCheck = validateFooterEmail(raw.publicContactEmail || "");
+  const phoneCheck = validateFooterPhone(raw.publicPhone || "");
+  const whatsappCheck = validateFooterWhatsApp(raw.whatsappNumber || "");
+  const messengerCheck = validateFooterMessenger(raw.messengerTarget || "");
+  const primaryActionType = typeof raw.primaryActionType === "string" && VALID_ACTION_TYPES.has(raw.primaryActionType) ? raw.primaryActionType : "booking";
+  const secondaryActionType = typeof raw.secondaryActionType === "string" && VALID_ACTION_TYPES.has(raw.secondaryActionType) ? raw.secondaryActionType : "portfolio";
+  return {
+    socialLinks,
+    bookingUrl: bookingCheck.valid ? bookingCheck.normalized : "",
+    portfolioUrl: portfolioCheck.valid ? portfolioCheck.normalized : "",
+    publicContactEmail: emailCheck.valid ? emailCheck.normalized : "",
+    publicPhone: phoneCheck.valid ? phoneCheck.normalized : "",
+    whatsappNumber: whatsappCheck.valid ? whatsappCheck.normalized : "",
+    messengerTarget: messengerCheck.valid ? messengerCheck.normalized : "",
+    primaryActionLabel: sanitizeFooterInlineText(raw.primaryActionLabel, 48) || "Book a Session",
+    primaryActionType,
+    secondaryActionLabel: sanitizeFooterInlineText(raw.secondaryActionLabel, 48) || "View Portfolio",
+    secondaryActionType,
+    closingHeading: sanitizeFooterInlineText(raw.closingHeading, 100),
+    closingMessage: sanitizeFooterMultilineText(raw.closingMessage, 600)
+  };
+}
+function isAccountFooterDefaultsConfigured(defaults) {
+  if (!defaults) return false;
+  return Boolean(
+    defaults.socialLinks.some((l) => l.visible && l.url.trim()) || defaults.bookingUrl.trim() || defaults.portfolioUrl.trim() || defaults.publicContactEmail.trim() || defaults.publicPhone.trim() || defaults.whatsappNumber.trim() || defaults.messengerTarget.trim() || defaults.closingHeading.trim() || defaults.closingMessage.trim()
+  );
+}
+function resolveDefaultDestinationForActionType(type, defaults, brandWebsiteUrl) {
+  switch (type) {
+    case "booking":
+      return defaults.bookingUrl;
+    case "portfolio":
+      return defaults.portfolioUrl;
+    case "website":
+      return brandWebsiteUrl;
+    case "email":
+      return defaults.publicContactEmail;
+    case "phone":
+      return defaults.publicPhone;
+    case "whatsapp":
+      return defaults.whatsappNumber;
+    case "messenger":
+      return defaults.messengerTarget;
+    case "custom":
+    default:
+      return defaults.bookingUrl || defaults.portfolioUrl || brandWebsiteUrl;
+  }
+}
+function buildGalleryFooterPatchFromBrandKit(brandKit, currentConfig) {
+  const defaults = normalizeAccountFooterDefaults(brandKit.footerDefaults);
+  const currentFooter = normalizeFooterConfig(currentConfig);
+  const nextSocialLinks = defaults.socialLinks.filter((l) => l.url.trim()).map((l, idx) => ({
+    ...l,
+    id: `social-kit-${l.platform}-${idx + 1}`
+  }));
+  const primaryDest = resolveDefaultDestinationForActionType(
+    defaults.primaryActionType,
+    defaults,
+    brandKit.websiteUrl || ""
+  );
+  const secondaryDest = resolveDefaultDestinationForActionType(
+    defaults.secondaryActionType,
+    defaults,
+    brandKit.websiteUrl || ""
+  );
+  const nextButtons = [
+    {
+      ...currentFooter.actionButtons[0],
+      enabled: Boolean(primaryDest),
+      label: defaults.primaryActionLabel || "Book a Session",
+      actionType: defaults.primaryActionType,
+      destination: primaryDest
+    },
+    {
+      ...currentFooter.actionButtons[1],
+      enabled: Boolean(secondaryDest && secondaryDest !== primaryDest),
+      label: defaults.secondaryActionLabel || "View Portfolio",
+      actionType: defaults.secondaryActionType,
+      destination: secondaryDest && secondaryDest !== primaryDest ? secondaryDest : ""
+    }
+  ];
+  const hasClosing = Boolean(defaults.closingHeading.trim() || defaults.closingMessage.trim());
+  const nextFooter = {
+    ...currentFooter,
+    closingMessage: hasClosing ? {
+      ...currentFooter.closingMessage,
+      enabled: true,
+      preset: "custom",
+      heading: defaults.closingHeading || void 0,
+      body: defaults.closingMessage
+    } : currentFooter.closingMessage,
+    social: nextSocialLinks.length > 0 ? {
+      ...currentFooter.social,
+      enabled: true,
+      links: nextSocialLinks
+    } : currentFooter.social,
+    actionButtons: nextButtons,
+    copyright: {
+      ...currentFooter.copyright,
+      enabled: true,
+      businessName: currentFooter.copyright.businessName || brandKit.businessName || ""
+    }
+  };
+  return {
+    showFooter: true,
+    footer: nextFooter
+  };
+}
+
+// src/utils/brandingEngine.ts
+var MAX_BRAND_LOGO_BYTES = 2 * 1024 * 1024;
+var ALLOWED_BRAND_LOGO_MIME_TYPES = ["image/png", "image/webp", "image/jpeg"];
+var BRAND_LOGO_SIZE_PRESETS = [
+  { value: "sm", label: "Small", widthPx: 72 },
+  { value: "md", label: "Medium", widthPx: 120 },
+  { value: "lg", label: "Large", widthPx: 176 },
+  { value: "custom", label: "Custom", widthPx: 120 }
+];
+var DEFAULT_BRAND_ACCENT_TARGETS = {
+  activeCollection: true,
+  buttons: true,
+  links: true,
+  selectedStates: true,
+  decorativeAccents: true
+};
+var VALID_DISPLAY_MODES = /* @__PURE__ */ new Set([
+  "logo-only",
+  "name-only",
+  "logo-and-name"
+]);
+var VALID_VARIANT_MODES = /* @__PURE__ */ new Set(["auto", "light", "dark"]);
+var VALID_SIZE_PRESETS = /* @__PURE__ */ new Set(["sm", "md", "lg", "custom"]);
+var VALID_ALIGNMENTS2 = /* @__PURE__ */ new Set(["left", "center", "right"]);
+var VALID_COVER_PLACEMENTS = /* @__PURE__ */ new Set([
+  "above-title",
+  "below-description",
+  "hidden"
+]);
+var VALID_CREDIT_PREFIXES = /* @__PURE__ */ new Set([
+  "Photography by",
+  "Captured by",
+  "A gallery by",
+  "Presented by",
+  "custom"
+]);
+var VALID_CREDIT_PLACEMENTS = /* @__PURE__ */ new Set([
+  "below-cover-description",
+  "above-gallery",
+  "footer"
+]);
+function clampInt2(raw, min, max, fallback) {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(raw)));
+}
+function sanitizeBrandPlainText(raw, maxLength) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/\r\n?/g, " ").replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, maxLength);
+}
+function validateSafeBrandWebsiteUrl(raw) {
+  if (typeof raw !== "string") {
+    return { valid: true, normalized: "" };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, normalized: "" };
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: "",
+      error: "Website URL must start with https:// or http://"
+    };
+  }
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return {
+        valid: false,
+        normalized: "",
+        error: "Website URL must use https:// or http://"
+      };
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes(".") || host.startsWith(".") || host.endsWith(".")) {
+      return {
+        valid: false,
+        normalized: "",
+        error: "Enter a valid website domain (e.g. https://yourstudio.com)"
+      };
+    }
+    if (/[\s<>"'`]/.test(candidate)) {
+      return {
+        valid: false,
+        normalized: "",
+        error: "Website URL contains invalid characters"
+      };
+    }
+    return { valid: true, normalized: parsed.toString() };
+  } catch {
+    return {
+      valid: false,
+      normalized: "",
+      error: "Enter a valid website URL (e.g. https://yourstudio.com)"
+    };
+  }
+}
+function sanitizeBrandLogoRef(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const src = raw;
+  const rawUrl = typeof src.url === "string" ? src.url.trim() : "";
+  if (!rawUrl) return null;
+  if (/^(data:|javascript:|vbscript:|blob:)/i.test(rawUrl)) {
+    return null;
+  }
+  const isAuthorizedAssetPath = /^\/api\/brand-assets\/[a-zA-Z0-9_-]{6,120}$/.test(rawUrl);
+  let safeUrl = "";
+  if (isAuthorizedAssetPath) {
+    safeUrl = rawUrl;
+  } else {
+    const check = validateSafeBrandWebsiteUrl(rawUrl);
+    if (!check.valid || !check.normalized) return null;
+    safeUrl = check.normalized;
+  }
+  const assetId = typeof src.assetId === "string" && /^[a-zA-Z0-9_-]{6,120}$/.test(src.assetId.trim()) ? src.assetId.trim() : isAuthorizedAssetPath ? rawUrl.split("/").pop() : void 0;
+  const filename = sanitizeBrandPlainText(src.filename, 140) || void 0;
+  const mimeType = typeof src.mimeType === "string" && ALLOWED_BRAND_LOGO_MIME_TYPES.includes(
+    src.mimeType
+  ) ? src.mimeType : void 0;
+  const width = typeof src.width === "number" && Number.isFinite(src.width) && src.width > 0 ? Math.round(src.width) : void 0;
+  const height = typeof src.height === "number" && Number.isFinite(src.height) && src.height > 0 ? Math.round(src.height) : void 0;
+  const sizeBytes = typeof src.sizeBytes === "number" && Number.isFinite(src.sizeBytes) && src.sizeBytes > 0 && src.sizeBytes <= MAX_BRAND_LOGO_BYTES ? Math.round(src.sizeBytes) : void 0;
+  return {
+    assetId,
+    url: safeUrl,
+    filename,
+    mimeType,
+    width,
+    height,
+    sizeBytes
+  };
+}
+function extractBrandAssetIdsFromBranding(branding) {
+  if (!branding) return [];
+  const ids = /* @__PURE__ */ new Set();
+  const candidates = [branding.lightLogo, branding.darkLogo];
+  for (const logo of candidates) {
+    if (!logo) continue;
+    if (logo.assetId && /^[a-zA-Z0-9_-]{6,120}$/.test(logo.assetId)) {
+      ids.add(logo.assetId);
+    } else if (typeof logo.url === "string") {
+      const match = logo.url.match(/^\/api\/brand-assets\/([a-zA-Z0-9_-]{6,120})$/);
+      if (match) ids.add(match[1]);
+    }
+  }
+  return Array.from(ids);
+}
+function createDefaultBrandingConfig(fromConfig) {
+  const businessName = sanitizeBrandPlainText(
+    fromConfig?.businessName || fromConfig?.logoText || "",
+    100
+  );
+  const legacyLogo = fromConfig?.logoUrl ? sanitizeBrandLogoRef({ url: fromConfig.logoUrl }) : null;
+  const legacyWebsite = validateSafeBrandWebsiteUrl(fromConfig?.websiteUrl || "");
+  const hasLegacyBranding = Boolean(
+    fromConfig?.showBranding !== false && (businessName || legacyLogo)
+  );
+  return {
+    enabled: hasLegacyBranding,
+    businessName,
+    tagline: "",
+    displayMode: legacyLogo && businessName ? "logo-and-name" : legacyLogo ? "logo-only" : "name-only",
+    lightLogo: legacyLogo,
+    darkLogo: null,
+    logoVariantMode: "auto",
+    logoSizePreset: "md",
+    logoWidthPx: 120,
+    mobileLogoWidthPx: void 0,
+    showInNav: fromConfig?.showBranding !== false,
+    navAlignment: "left",
+    showInCover: false,
+    coverPlacement: "above-title",
+    coverAlignment: "center",
+    showInFooter: fromConfig?.showBranding !== false,
+    footerAlignment: "center",
+    creditEnabled: false,
+    creditPrefixPreset: "Photography by",
+    creditCustomPrefix: "",
+    creditName: businessName,
+    creditWebsiteUrl: legacyWebsite.valid ? legacyWebsite.normalized : "",
+    creditPlacement: "footer",
+    useBrandAccentColor: false,
+    brandAccentColor: void 0,
+    brandAccentTargets: { ...DEFAULT_BRAND_ACCENT_TARGETS },
+    websiteLinkEnabled: Boolean(legacyWebsite.valid && legacyWebsite.normalized),
+    websiteUrl: legacyWebsite.valid ? legacyWebsite.normalized : "",
+    websiteOpenInNewTab: true,
+    sourceMode: "custom"
+  };
+}
+function normalizeBrandingConfig(config) {
+  const defaults = createDefaultBrandingConfig(config);
+  const raw = config.branding;
+  if (!raw || typeof raw !== "object") {
+    return defaults;
+  }
+  const businessName = sanitizeBrandPlainText(
+    raw.businessName !== void 0 ? raw.businessName : defaults.businessName,
+    100
+  );
+  const tagline = sanitizeBrandPlainText(raw.tagline, 140);
+  const displayMode = typeof raw.displayMode === "string" && VALID_DISPLAY_MODES.has(raw.displayMode) ? raw.displayMode : defaults.displayMode;
+  const lightLogo = sanitizeBrandLogoRef(raw.lightLogo);
+  const darkLogo = sanitizeBrandLogoRef(raw.darkLogo);
+  const logoVariantMode = typeof raw.logoVariantMode === "string" && VALID_VARIANT_MODES.has(raw.logoVariantMode) ? raw.logoVariantMode : "auto";
+  const logoSizePreset = typeof raw.logoSizePreset === "string" && VALID_SIZE_PRESETS.has(raw.logoSizePreset) ? raw.logoSizePreset : "md";
+  const presetMeta = BRAND_LOGO_SIZE_PRESETS.find((p) => p.value === logoSizePreset);
+  const logoWidthPx = logoSizePreset === "custom" ? clampInt2(raw.logoWidthPx, 40, 240, 120) : presetMeta?.widthPx || 120;
+  const mobileLogoWidthPx = typeof raw.mobileLogoWidthPx === "number" && Number.isFinite(raw.mobileLogoWidthPx) ? clampInt2(raw.mobileLogoWidthPx, 32, 180, Math.min(logoWidthPx, 120)) : void 0;
+  const navAlignment = typeof raw.navAlignment === "string" && VALID_ALIGNMENTS2.has(raw.navAlignment) ? raw.navAlignment : "left";
+  const coverPlacement = typeof raw.coverPlacement === "string" && VALID_COVER_PLACEMENTS.has(raw.coverPlacement) ? raw.coverPlacement : "above-title";
+  const coverAlignment = typeof raw.coverAlignment === "string" && VALID_ALIGNMENTS2.has(raw.coverAlignment) ? raw.coverAlignment : "center";
+  const footerAlignment = typeof raw.footerAlignment === "string" && VALID_ALIGNMENTS2.has(raw.footerAlignment) ? raw.footerAlignment : "center";
+  const creditPrefixPreset = typeof raw.creditPrefixPreset === "string" && VALID_CREDIT_PREFIXES.has(raw.creditPrefixPreset) ? raw.creditPrefixPreset : "Photography by";
+  const creditPlacement = typeof raw.creditPlacement === "string" && VALID_CREDIT_PLACEMENTS.has(raw.creditPlacement) ? raw.creditPlacement : "footer";
+  const rawTargets = raw.brandAccentTargets || {};
+  const brandAccentTargets = {
+    activeCollection: rawTargets.activeCollection !== false,
+    buttons: rawTargets.buttons !== false,
+    links: rawTargets.links !== false,
+    selectedStates: rawTargets.selectedStates !== false,
+    decorativeAccents: rawTargets.decorativeAccents !== false
+  };
+  const validBrandAccent = typeof raw.brandAccentColor === "string" && parseHexColor(raw.brandAccentColor) ? normalizeHexColor(raw.brandAccentColor, "#7020F8") : void 0;
+  const websiteCheck = validateSafeBrandWebsiteUrl(raw.websiteUrl || "");
+  const creditWebsiteCheck = validateSafeBrandWebsiteUrl(raw.creditWebsiteUrl || "");
+  return {
+    enabled: raw.enabled === true,
+    businessName,
+    tagline: tagline || void 0,
+    displayMode,
+    lightLogo,
+    darkLogo,
+    logoVariantMode,
+    logoSizePreset,
+    logoWidthPx,
+    mobileLogoWidthPx,
+    showInNav: raw.showInNav !== false,
+    navAlignment,
+    showInCover: raw.showInCover === true,
+    coverPlacement,
+    coverAlignment,
+    showInFooter: raw.showInFooter !== false,
+    footerAlignment,
+    creditEnabled: raw.creditEnabled === true,
+    creditPrefixPreset,
+    creditCustomPrefix: sanitizeBrandPlainText(raw.creditCustomPrefix, 48) || void 0,
+    creditName: sanitizeBrandPlainText(raw.creditName, 100) || void 0,
+    creditWebsiteUrl: creditWebsiteCheck.valid && creditWebsiteCheck.normalized ? creditWebsiteCheck.normalized : void 0,
+    creditPlacement,
+    useBrandAccentColor: raw.useBrandAccentColor === true && Boolean(validBrandAccent),
+    brandAccentColor: validBrandAccent,
+    brandAccentTargets,
+    websiteLinkEnabled: raw.websiteLinkEnabled === true,
+    websiteUrl: websiteCheck.valid && websiteCheck.normalized ? websiteCheck.normalized : void 0,
+    websiteOpenInNewTab: raw.websiteOpenInNewTab !== false,
+    sourceMode: raw.sourceMode === "brand-kit" ? "brand-kit" : "custom",
+    appliedBrandKitAt: typeof raw.appliedBrandKitAt === "string" && raw.appliedBrandKitAt.trim() ? raw.appliedBrandKitAt.trim().slice(0, 64) : void 0
+  };
+}
+function createDefaultAccountBrandKit(settings) {
+  const businessName = sanitizeBrandPlainText(settings?.businessName || "", 100);
+  const websiteCheck = validateSafeBrandWebsiteUrl(settings?.websiteUrl || "");
+  const legacyLogo = settings?.logoUrl ? sanitizeBrandLogoRef({ url: settings.logoUrl }) : null;
+  const accent = parseHexColor(settings?.defaultAccentColor) ? normalizeHexColor(settings?.defaultAccentColor, "#7020F8") : "#7020F8";
+  return {
+    businessName,
+    tagline: "",
+    lightLogo: legacyLogo,
+    darkLogo: null,
+    websiteUrl: websiteCheck.valid ? websiteCheck.normalized : "",
+    brandAccentColor: accent,
+    useBrandAccentColor: false,
+    creditEnabled: false,
+    creditPrefixPreset: "Photography by",
+    creditCustomPrefix: "",
+    creditName: businessName,
+    creditWebsiteUrl: websiteCheck.valid ? websiteCheck.normalized : "",
+    creditPlacement: "footer",
+    applyToNewGalleries: false
+  };
+}
+function normalizeAccountBrandKit(raw, fallbackSettings) {
+  const defaults = createDefaultAccountBrandKit(fallbackSettings);
+  if (!raw || typeof raw !== "object") return defaults;
+  const businessName = sanitizeBrandPlainText(
+    raw.businessName !== void 0 ? raw.businessName : defaults.businessName,
+    100
+  );
+  const tagline = sanitizeBrandPlainText(raw.tagline, 140);
+  const websiteCheck = validateSafeBrandWebsiteUrl(raw.websiteUrl ?? defaults.websiteUrl);
+  const creditWebsiteCheck = validateSafeBrandWebsiteUrl(raw.creditWebsiteUrl ?? "");
+  const accent = parseHexColor(raw.brandAccentColor) ? normalizeHexColor(raw.brandAccentColor, defaults.brandAccentColor) : defaults.brandAccentColor;
+  const creditPrefixPreset = typeof raw.creditPrefixPreset === "string" && VALID_CREDIT_PREFIXES.has(raw.creditPrefixPreset) ? raw.creditPrefixPreset : "Photography by";
+  const creditPlacement = typeof raw.creditPlacement === "string" && VALID_CREDIT_PLACEMENTS.has(raw.creditPlacement) ? raw.creditPlacement : "footer";
+  return {
+    businessName,
+    tagline,
+    lightLogo: sanitizeBrandLogoRef(raw.lightLogo),
+    darkLogo: sanitizeBrandLogoRef(raw.darkLogo),
+    websiteUrl: websiteCheck.valid ? websiteCheck.normalized : "",
+    brandAccentColor: accent,
+    useBrandAccentColor: raw.useBrandAccentColor === true,
+    creditEnabled: raw.creditEnabled === true,
+    creditPrefixPreset,
+    creditCustomPrefix: sanitizeBrandPlainText(raw.creditCustomPrefix, 48),
+    creditName: sanitizeBrandPlainText(raw.creditName, 100),
+    creditWebsiteUrl: creditWebsiteCheck.valid ? creditWebsiteCheck.normalized : "",
+    creditPlacement,
+    applyToNewGalleries: raw.applyToNewGalleries === true,
+    footerDefaults: raw.footerDefaults ? normalizeAccountFooterDefaults(raw.footerDefaults) : void 0,
+    updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt.trim() ? raw.updatedAt.trim().slice(0, 64) : void 0
+  };
+}
+function isAccountBrandKitConfigured(kit) {
+  if (!kit) return false;
+  return Boolean(
+    kit.businessName.trim() || kit.lightLogo?.url || kit.darkLogo?.url || kit.tagline.trim() || kit.websiteUrl.trim()
+  );
+}
+function buildGalleryBrandingPatchFromBrandKit(brandKit, currentConfig, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+  const normalizedKit = normalizeAccountBrandKit(brandKit);
+  const currentBranding = normalizeBrandingConfig(currentConfig);
+  const hasAnyLogo = Boolean(normalizedKit.lightLogo?.url || normalizedKit.darkLogo?.url);
+  const hasName = Boolean(normalizedKit.businessName.trim());
+  const nextDisplayMode = hasAnyLogo ? hasName ? "logo-and-name" : "logo-only" : "name-only";
+  const nextBranding = {
+    ...currentBranding,
+    enabled: true,
+    businessName: normalizedKit.businessName,
+    tagline: normalizedKit.tagline || void 0,
+    displayMode: nextDisplayMode,
+    lightLogo: normalizedKit.lightLogo ? { ...normalizedKit.lightLogo } : null,
+    darkLogo: normalizedKit.darkLogo ? { ...normalizedKit.darkLogo } : null,
+    logoVariantMode: "auto",
+    showInNav: true,
+    showInFooter: true,
+    creditEnabled: normalizedKit.creditEnabled,
+    creditPrefixPreset: normalizedKit.creditPrefixPreset,
+    creditCustomPrefix: normalizedKit.creditCustomPrefix || void 0,
+    creditName: normalizedKit.creditName || normalizedKit.businessName || void 0,
+    creditWebsiteUrl: normalizedKit.creditWebsiteUrl || normalizedKit.websiteUrl || void 0,
+    creditPlacement: normalizedKit.creditPlacement,
+    useBrandAccentColor: normalizedKit.useBrandAccentColor && Boolean(normalizedKit.brandAccentColor),
+    brandAccentColor: normalizedKit.brandAccentColor || currentBranding.brandAccentColor,
+    brandAccentTargets: { ...currentBranding.brandAccentTargets },
+    websiteLinkEnabled: Boolean(normalizedKit.websiteUrl),
+    websiteUrl: normalizedKit.websiteUrl || void 0,
+    websiteOpenInNewTab: true,
+    sourceMode: "brand-kit",
+    appliedBrandKitAt: nowIso
+  };
+  return {
+    showBranding: true,
+    businessName: normalizedKit.businessName || currentConfig.businessName,
+    logoText: normalizedKit.businessName || currentConfig.logoText,
+    logoUrl: normalizedKit.lightLogo?.url || normalizedKit.darkLogo?.url || "",
+    websiteUrl: normalizedKit.websiteUrl || "",
+    branding: nextBranding
+  };
+}
+
 // shared/planCatalog.ts
 var ROLLOUT_POLICY = {
   newSignupsDefaultPlanId: "free",
@@ -1694,6 +2948,7 @@ function createInitialStore() {
     billingPayments: [],
     eventPasses: [],
     feedback: [],
+    brandAssets: [],
     memberships: [],
     invitations: [],
     pendingEmailAssignments: []
@@ -1701,6 +2956,7 @@ function createInitialStore() {
 }
 var STORE_DATA_FILE = process.env.VERCEL ? path2.join("/tmp", "papergallery-data.json") : path2.resolve(process.cwd(), ".papergallery-data.json");
 var REDIS_STATE_KEY = "papergallery:studio_state:v1";
+var REDIS_BRAND_ASSET_PREFIX = "papergallery:brand_asset:v1:";
 function getRemoteKvConfig() {
   const upstashUrl = (process.env.UPSTASH_REDIS_REST_URL || "").trim().replace(/\/+$/, "");
   const upstashToken = (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim();
@@ -1915,6 +3171,9 @@ function hydrateLoadedState(parsed, fallback) {
       status: isFeedbackStatus(item.status) ? item.status : "new",
       pagePath: sanitizeFeedbackPagePath(item.pagePath)
     })) : [],
+    brandAssets: Array.isArray(parsed.brandAssets) ? parsed.brandAssets.filter(
+      (a) => Boolean(a && typeof a.id === "string" && typeof a.ownerId === "string" && typeof a.storageFilename === "string")
+    ) : [],
     // Non-destructively preserved legacy records
     memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
     invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
@@ -1953,6 +3212,7 @@ var GalleryServerStore = class {
         billingPayments: [],
         eventPasses: [],
         feedback: [],
+        brandAssets: [],
         memberships: [],
         invitations: [],
         pendingEmailAssignments: []
@@ -2062,6 +3322,78 @@ var GalleryServerStore = class {
       this.lastRemoteError = err instanceof Error ? err.message : "Unable to save to remote storage.";
     }
   }
+  queueRemoteOperation(fn) {
+    const kv = getRemoteKvConfig();
+    if (!kv) return;
+    const prev = this.pendingRemoteWrite || Promise.resolve();
+    const next = prev.catch(() => void 0).then(() => fn(kv));
+    this.pendingRemoteWrite = next;
+  }
+  async writeRemoteBrandAsset(kv, assetId, buffer) {
+    try {
+      const res = await fetch(kv.url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(["SET", `${REDIS_BRAND_ASSET_PREFIX}${assetId}`, buffer.toString("base64")])
+      });
+      if (!res.ok) {
+        this.lastRemoteError = `Remote brand asset write failed (${res.status})`;
+      }
+    } catch (err) {
+      this.lastRemoteError = err instanceof Error ? err.message : "Unable to save brand asset to remote storage.";
+    }
+  }
+  async deleteRemoteBrandAsset(kv, assetId) {
+    try {
+      await fetch(kv.url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(["DEL", `${REDIS_BRAND_ASSET_PREFIX}${assetId}`])
+      });
+    } catch {
+    }
+  }
+  async readBrandAssetBuffer(asset) {
+    const filePath = this.resolveBrandAssetFilePath(asset);
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        return fs.readFileSync(filePath);
+      } catch {
+      }
+    }
+    const kv = getRemoteKvConfig();
+    if (!kv) return null;
+    try {
+      const res = await fetch(
+        `${kv.url}/get/${encodeURIComponent(`${REDIS_BRAND_ASSET_PREFIX}${asset.id}`)}`,
+        {
+          headers: { Authorization: `Bearer ${kv.token}` },
+          cache: "no-store"
+        }
+      );
+      if (!res.ok) return null;
+      const body = await res.json();
+      if (typeof body.result !== "string" || body.result.length === 0) return null;
+      const buffer = Buffer.from(body.result, "base64");
+      if (buffer.length === 0) return null;
+      if (filePath) {
+        try {
+          fs.mkdirSync(path2.dirname(filePath), { recursive: true });
+          fs.writeFileSync(filePath, buffer);
+        } catch {
+        }
+      }
+      return buffer;
+    } catch {
+      return null;
+    }
+  }
   persistState() {
     try {
       const tmpPath = `${this.dataFilePath}.tmp`;
@@ -2069,12 +3401,7 @@ var GalleryServerStore = class {
       fs.renameSync(tmpPath, this.dataFilePath);
     } catch {
     }
-    const kv = getRemoteKvConfig();
-    if (kv) {
-      const prev = this.pendingRemoteWrite || Promise.resolve();
-      const next = prev.catch(() => void 0).then(() => this.writeRemoteState(kv));
-      this.pendingRemoteWrite = next;
-    }
+    this.queueRemoteOperation((kv) => this.writeRemoteState(kv));
   }
   async flushPersistence() {
     const current = this.pendingRemoteWrite;
@@ -2878,6 +4205,36 @@ var GalleryServerStore = class {
       const normalized = normalizePublicBaseUrl(patch.publicBaseUrl);
       sanitized.publicBaseUrl = !normalized || isLegacyPublicGalleryHost(normalized) ? "" : normalized;
     }
+    if (typeof sanitized.logoUrl === "string" && /^(data:|javascript:|vbscript:|blob:)/i.test(sanitized.logoUrl)) {
+      sanitized.logoUrl = "";
+    }
+    if (patch.brandKit && typeof patch.brandKit === "object") {
+      const normalizedKit = normalizeAccountBrandKit(patch.brandKit, {
+        ...current,
+        ...sanitized
+      });
+      if (normalizedKit.lightLogo?.assetId && !this.isBrandAssetOwnedByUser(uid, normalizedKit.lightLogo.assetId)) {
+        normalizedKit.lightLogo = null;
+      }
+      if (normalizedKit.darkLogo?.assetId && !this.isBrandAssetOwnedByUser(uid, normalizedKit.darkLogo.assetId)) {
+        normalizedKit.darkLogo = null;
+      }
+      normalizedKit.updatedAt = nowIso;
+      sanitized.brandKit = normalizedKit;
+      if (normalizedKit.businessName && !sanitized.businessName) {
+        sanitized.businessName = normalizedKit.businessName;
+      }
+      if (normalizedKit.websiteUrl && sanitized.websiteUrl === void 0) {
+        sanitized.websiteUrl = normalizedKit.websiteUrl;
+      }
+      if (normalizedKit.lightLogo?.url) {
+        sanitized.logoUrl = normalizedKit.lightLogo.url;
+      } else if (normalizedKit.darkLogo?.url) {
+        sanitized.logoUrl = normalizedKit.darkLogo.url;
+      } else if (patch.brandKit.lightLogo === null && patch.brandKit.darkLogo === null) {
+        sanitized.logoUrl = "";
+      }
+    }
     const updated = {
       ...current,
       ...sanitized,
@@ -2887,6 +4244,194 @@ var GalleryServerStore = class {
     this.state.workspaceSettingsByUser[uid] = updated;
     this.persistState();
     return { ...updated };
+  }
+  // ---------------------------------------------------------------------------
+  // Authorized Brand Logo Asset Storage (Owner-Isolated, Reference-Safe)
+  // ---------------------------------------------------------------------------
+  getBrandAssetsRootDir() {
+    return path2.resolve(path2.dirname(this.dataFilePath), "brand-assets");
+  }
+  getOwnerBrandAssetDirSegment(ownerId) {
+    return crypto2.createHash("sha256").update(ownerId).digest("hex").slice(0, 24);
+  }
+  resolveBrandAssetFilePath(asset) {
+    const rootDir = this.getBrandAssetsRootDir();
+    const ownerDir = this.getOwnerBrandAssetDirSegment(asset.ownerId);
+    const safeFilename = path2.basename(asset.storageFilename);
+    if (!/^[a-zA-Z0-9_-]+\.(png|webp|jpg)$/.test(safeFilename)) return null;
+    const resolved = path2.resolve(rootDir, ownerDir, safeFilename);
+    if (!resolved.startsWith(rootDir + path2.sep)) return null;
+    return resolved;
+  }
+  validateLogoImageBuffer(buffer, mimeType) {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      return { ok: false, status: 400, error: "Logo file is empty." };
+    }
+    if (buffer.length > MAX_BRAND_LOGO_BYTES) {
+      return { ok: false, status: 413, error: "Logo file exceeds the 2 MB maximum size." };
+    }
+    const normalizedMime = mimeType.toLowerCase().split(";")[0].trim();
+    if (!ALLOWED_BRAND_LOGO_MIME_TYPES.includes(normalizedMime)) {
+      return { ok: false, status: 400, error: "Unsupported logo format. Please upload PNG, WebP, or JPEG." };
+    }
+    if (normalizedMime === "image/png") {
+      const pngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      if (buffer.length < 24 || !buffer.subarray(0, 8).equals(pngSig)) {
+        return { ok: false, status: 400, error: "Invalid PNG logo file." };
+      }
+      const width = buffer.readUInt32BE(16);
+      const height = buffer.readUInt32BE(20);
+      return {
+        ok: true,
+        mimeType: "image/png",
+        ext: "png",
+        width: width > 0 && width <= 12e3 ? width : void 0,
+        height: height > 0 && height <= 12e3 ? height : void 0
+      };
+    }
+    if (normalizedMime === "image/webp") {
+      if (buffer.length < 16 || buffer.subarray(0, 4).toString("ascii") !== "RIFF" || buffer.subarray(8, 12).toString("ascii") !== "WEBP") {
+        return { ok: false, status: 400, error: "Invalid WebP logo file." };
+      }
+      return { ok: true, mimeType: "image/webp", ext: "webp" };
+    }
+    if (buffer.length < 4 || buffer[0] !== 255 || buffer[1] !== 216 || buffer[2] !== 255) {
+      return { ok: false, status: 400, error: "Invalid JPEG logo file." };
+    }
+    return { ok: true, mimeType: "image/jpeg", ext: "jpg" };
+  }
+  createBrandAsset(ownerId, input, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+    const check = this.validateLogoImageBuffer(input.buffer, input.mimeType);
+    if (!check.ok) return check;
+    const id = `ba_${crypto2.randomBytes(10).toString("hex")}`;
+    const storageFilename = `${id}.${check.ext}`;
+    const rawName = (input.filename || `logo.${check.ext}`).replace(/[\r\n\\/:*?"<>|]+/g, "_").trim();
+    const safeDisplayName = rawName.slice(0, 120) || `logo.${check.ext}`;
+    const record = {
+      id,
+      ownerId,
+      filename: safeDisplayName,
+      mimeType: check.mimeType,
+      sizeBytes: input.buffer.length,
+      width: check.width,
+      height: check.height,
+      variantHint: input.variantHint === "dark" ? "dark" : input.variantHint === "light" ? "light" : void 0,
+      storageFilename,
+      createdAt: nowIso
+    };
+    const filePath = this.resolveBrandAssetFilePath(record);
+    if (!filePath) {
+      return { ok: false, status: 500, error: "Unable to store brand logo safely." };
+    }
+    try {
+      fs.mkdirSync(path2.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, input.buffer);
+    } catch {
+      return { ok: false, status: 500, error: "Failed to persist brand logo to storage." };
+    }
+    this.state.brandAssets.unshift(record);
+    this.queueRemoteOperation((kv) => this.writeRemoteBrandAsset(kv, record.id, input.buffer));
+    this.persistState();
+    return {
+      ok: true,
+      asset: {
+        ...record,
+        url: `/api/brand-assets/${record.id}`
+      }
+    };
+  }
+  listBrandAssetsForUser(ownerId) {
+    return this.state.brandAssets.filter((a) => a.ownerId === ownerId).map((a) => ({ ...a, url: `/api/brand-assets/${a.id}` }));
+  }
+  getBrandAssetById(assetId) {
+    if (!/^[a-zA-Z0-9_-]{6,120}$/.test(assetId)) return void 0;
+    return this.state.brandAssets.find((a) => a.id === assetId);
+  }
+  isBrandAssetOwnedByUser(ownerId, assetId) {
+    const asset = this.getBrandAssetById(assetId);
+    return Boolean(asset && asset.ownerId === ownerId);
+  }
+  countBrandAssetReferences(ownerId, assetId) {
+    let count = 0;
+    const settings = this.state.workspaceSettingsByUser[ownerId];
+    if (settings?.brandKit) {
+      const kitIds = extractBrandAssetIdsFromBranding(settings.brandKit);
+      if (kitIds.includes(assetId)) count += 1;
+    }
+    if (settings?.logoUrl && settings.logoUrl.endsWith(`/api/brand-assets/${assetId}`)) {
+      count += 1;
+    }
+    for (const gal of this.state.galleries) {
+      if (gal.ownerId !== ownerId) continue;
+      const draftIds = extractBrandAssetIdsFromBranding(gal.draftConfig?.branding);
+      if (draftIds.includes(assetId) || gal.draftConfig?.logoUrl?.endsWith(`/api/brand-assets/${assetId}`)) {
+        count += 1;
+      }
+      const pubIds = extractBrandAssetIdsFromBranding(gal.publishedConfig?.branding);
+      if (pubIds.includes(assetId) || gal.publishedConfig?.logoUrl?.endsWith(`/api/brand-assets/${assetId}`)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+  deleteBrandAssetIfUnused(ownerId, assetId) {
+    const asset = this.getBrandAssetById(assetId);
+    if (!asset) {
+      return { ok: false, status: 404, error: "Brand logo asset not found." };
+    }
+    if (asset.ownerId !== ownerId) {
+      return { ok: false, status: 403, error: "You do not have permission to delete this brand logo." };
+    }
+    const inUseCount = this.countBrandAssetReferences(ownerId, assetId);
+    if (inUseCount > 0) {
+      return { ok: true, deletedFile: false, inUseCount };
+    }
+    const filePath = this.resolveBrandAssetFilePath(asset);
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+      }
+    }
+    this.state.brandAssets = this.state.brandAssets.filter((a) => a.id !== assetId);
+    this.queueRemoteOperation((kv) => this.deleteRemoteBrandAsset(kv, assetId));
+    this.persistState();
+    return { ok: true, deletedFile: true, inUseCount: 0 };
+  }
+  sanitizeDesignConfigForOwner(ownerId, config) {
+    const next = { ...config };
+    if (typeof next.logoUrl === "string" && /^(data:|javascript:|vbscript:|blob:)/i.test(next.logoUrl.trim())) {
+      next.logoUrl = "";
+    }
+    if (typeof next.websiteUrl === "string" && next.websiteUrl.trim()) {
+      const urlCheck = validateSafeBrandWebsiteUrl(next.websiteUrl);
+      next.websiteUrl = urlCheck.valid ? urlCheck.normalized : "";
+    }
+    if (next.branding !== void 0) {
+      const rawIds = extractBrandAssetIdsFromBranding(next.branding);
+      for (const assetId of rawIds) {
+        const asset = this.getBrandAssetById(assetId);
+        if (asset && asset.ownerId !== ownerId) {
+          return {
+            ok: false,
+            status: 403,
+            error: "You cannot attach a brand logo owned by another account."
+          };
+        }
+      }
+      const normalizedBranding = normalizeBrandingConfig(next);
+      if (normalizedBranding.lightLogo?.assetId && !this.isBrandAssetOwnedByUser(ownerId, normalizedBranding.lightLogo.assetId)) {
+        normalizedBranding.lightLogo = null;
+      }
+      if (normalizedBranding.darkLogo?.assetId && !this.isBrandAssetOwnedByUser(ownerId, normalizedBranding.darkLogo.assetId)) {
+        normalizedBranding.darkLogo = null;
+      }
+      next.branding = normalizedBranding;
+    }
+    if (next.footer !== void 0) {
+      next.footer = sanitizeFooterConfigForPersistence(next);
+    }
+    return { ok: true, config: next };
   }
   appendOwnerMediaToken(url, ownerMediaToken) {
     if (!ownerMediaToken) return url;
@@ -2961,6 +4506,7 @@ var GalleryServerStore = class {
         ])
       ),
       driveAuthorizations: this.state.driveAuthorizations.filter((a) => a.ownerId === freshUser.uid).map((a) => ({ ...a })),
+      brandAssets: this.listBrandAssetsForUser(freshUser.uid),
       persistence: this.getPersistenceStatus()
     };
   }
@@ -3118,10 +4664,27 @@ var GalleryServerStore = class {
     const passwordHash = hasPassword ? hashGalleryPassword(trimmedPassword) : void 0;
     const ownerSettings = this.getWorkspaceSettings(owner.uid);
     const defaultDesign = createDefaultDesignConfig(ownerSettings, input.media[0]?.id || "");
-    const draftConfig = {
+    let mergedDraftConfig = {
       ...defaultDesign,
       ...input.gallery.draftConfig || {}
     };
+    if (!input.gallery.draftConfig?.branding && ownerSettings.brandKit?.applyToNewGalleries && isAccountBrandKitConfigured(ownerSettings.brandKit)) {
+      mergedDraftConfig = {
+        ...mergedDraftConfig,
+        ...buildGalleryBrandingPatchFromBrandKit(ownerSettings.brandKit, mergedDraftConfig, nowIso)
+      };
+    }
+    if (!input.gallery.draftConfig?.footer && ownerSettings.brandKit?.applyToNewGalleries && isAccountFooterDefaultsConfigured(ownerSettings.brandKit.footerDefaults)) {
+      mergedDraftConfig = {
+        ...mergedDraftConfig,
+        ...buildGalleryFooterPatchFromBrandKit(ownerSettings.brandKit, mergedDraftConfig)
+      };
+    }
+    const sanitizedDraft = this.sanitizeDesignConfigForOwner(owner.uid, mergedDraftConfig);
+    if (!sanitizedDraft.ok) {
+      return { ok: false, status: sanitizedDraft.status, error: sanitizedDraft.error };
+    }
+    const draftConfig = sanitizedDraft.config;
     const newGallery = {
       ...input.gallery,
       clientName: typeof input.gallery.clientName === "string" ? input.gallery.clientName.trim() : "",
@@ -3265,7 +4828,12 @@ var GalleryServerStore = class {
       gallery.passwordHash = hashGalleryPassword(patch.newPassword.trim());
     }
     if (patch.draftConfig) {
-      gallery.draftConfig = { ...gallery.draftConfig, ...patch.draftConfig };
+      const mergedDraft = { ...gallery.draftConfig, ...patch.draftConfig };
+      const sanitizedDraft = this.sanitizeDesignConfigForOwner(ownerUid, mergedDraft);
+      if (!sanitizedDraft.ok) {
+        return { ok: false, status: sanitizedDraft.status, error: sanitizedDraft.error };
+      }
+      gallery.draftConfig = sanitizedDraft.config;
       if (gallery.status === "published") {
         gallery.hasUnpublishedChanges = true;
       }
@@ -4065,6 +5633,87 @@ var DriveHttpError = class extends Error {
     this.status = status;
   }
 };
+var AsyncConcurrencyLimiter = class {
+  constructor(maxConcurrent) {
+    this.activeCount = 0;
+    this.queue = [];
+    this.maxConcurrent = Math.max(1, Math.floor(maxConcurrent));
+  }
+  async run(fn) {
+    if (this.activeCount >= this.maxConcurrent) {
+      await new Promise((resolve) => {
+        this.queue.push(resolve);
+      });
+    }
+    this.activeCount += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeCount -= 1;
+      const next = this.queue.shift();
+      if (next) next();
+    }
+  }
+  getActiveCount() {
+    return this.activeCount;
+  }
+  getQueuedCount() {
+    return this.queue.length;
+  }
+};
+var ByteBoundedLruCache = class {
+  constructor(maxBytes, maxEntries) {
+    this.map = /* @__PURE__ */ new Map();
+    this.totalBytes = 0;
+    this.maxBytes = Math.max(1024, maxBytes);
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+  get(key, nowMs = Date.now()) {
+    const entry = this.map.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt < nowMs) {
+      this.delete(key);
+      return null;
+    }
+    this.map.delete(key);
+    this.map.set(key, entry);
+    return entry.value;
+  }
+  set(key, value, bytes, ttlMs, nowMs = Date.now()) {
+    if (bytes <= 0 || bytes > this.maxBytes) return false;
+    if (this.map.has(key)) {
+      this.delete(key);
+    }
+    while (this.map.size >= this.maxEntries || this.totalBytes + bytes > this.maxBytes) {
+      const oldestKey = this.map.keys().next().value;
+      if (!oldestKey) break;
+      this.delete(oldestKey);
+    }
+    this.map.set(key, {
+      value,
+      bytes,
+      expiresAt: nowMs + ttlMs
+    });
+    this.totalBytes += bytes;
+    return true;
+  }
+  delete(key) {
+    const existing = this.map.get(key);
+    if (!existing) return;
+    this.totalBytes = Math.max(0, this.totalBytes - existing.bytes);
+    this.map.delete(key);
+  }
+  getTotalBytes() {
+    return this.totalBytes;
+  }
+  getSize() {
+    return this.map.size;
+  }
+};
+var THUMB_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+var THUMB_CACHE_MAX_ENTRIES = 400;
+var THUMB_CACHE_TTL_MS = 30 * 60 * 1e3;
+var THUMB_FAILURE_COOLDOWN_MS = 8e3;
 var GoogleDriveServiceAccountProvider = class {
   constructor() {
     this.lastError = null;
@@ -4073,8 +5722,13 @@ var GoogleDriveServiceAccountProvider = class {
     this.thumbnailLinkCache = /* @__PURE__ */ new Map();
     this.folderPrimedAt = /* @__PURE__ */ new Map();
     this.inFlightFolderPrime = /* @__PURE__ */ new Map();
-    this.thumbnailBufferCache = /* @__PURE__ */ new Map();
+    this.thumbnailBufferCache = new ByteBoundedLruCache(
+      THUMB_CACHE_MAX_BYTES,
+      THUMB_CACHE_MAX_ENTRIES
+    );
     this.inFlightThumbs = /* @__PURE__ */ new Map();
+    this.failedThumbCooldown = /* @__PURE__ */ new Map();
+    this.thumbLimiter = new AsyncConcurrencyLimiter(6);
   }
   cacheThumbnailLink(fileId, url) {
     if (!fileId || !url) return;
@@ -4098,24 +5752,26 @@ var GoogleDriveServiceAccountProvider = class {
   }
   cacheThumbnailBuffer(key, buffer, contentType) {
     if (buffer.length > 2 * 1024 * 1024) return;
-    if (this.thumbnailBufferCache.size >= 400) {
-      const oldestKey = this.thumbnailBufferCache.keys().next().value;
-      if (oldestKey) this.thumbnailBufferCache.delete(oldestKey);
-    }
-    this.thumbnailBufferCache.set(key, {
-      buffer,
-      contentType,
-      expiresAt: Date.now() + 30 * 60 * 1e3
-    });
+    this.thumbnailBufferCache.set(key, { buffer, contentType }, buffer.length, THUMB_CACHE_TTL_MS);
   }
   getCachedThumbnailBuffer(key) {
-    const entry = this.thumbnailBufferCache.get(key);
-    if (!entry) return null;
-    if (entry.expiresAt < Date.now()) {
-      this.thumbnailBufferCache.delete(key);
-      return null;
+    return this.thumbnailBufferCache.get(key);
+  }
+  recordFailedThumb(key) {
+    if (this.failedThumbCooldown.size > 500) {
+      const oldestKey = this.failedThumbCooldown.keys().next().value;
+      if (oldestKey) this.failedThumbCooldown.delete(oldestKey);
     }
-    return { buffer: entry.buffer, contentType: entry.contentType };
+    this.failedThumbCooldown.set(key, Date.now() + THUMB_FAILURE_COOLDOWN_MS);
+  }
+  isThumbInFailureCooldown(key) {
+    const until = this.failedThumbCooldown.get(key);
+    if (!until) return false;
+    if (until < Date.now()) {
+      this.failedThumbCooldown.delete(key);
+      return false;
+    }
+    return true;
   }
   getCredentials() {
     const email = (process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || "").trim().replace(/^["']|["']$/g, "");
@@ -4372,19 +6028,24 @@ var GoogleDriveServiceAccountProvider = class {
     if (cached) {
       return cached;
     }
+    if (this.isThumbInFailureCooldown(cacheKey)) {
+      throw new DriveHttpError(502, "Thumbnail temporarily unavailable; retrying shortly.");
+    }
     const existingFlight = this.inFlightThumbs.get(cacheKey);
     if (existingFlight) {
       return existingFlight;
     }
-    const task = this.loadThumbnailBufferUncached(fileId, safeDim, cacheKey).finally(() => {
+    const task = this.thumbLimiter.run(() => this.loadThumbnailBufferUncached(fileId, safeDim, cacheKey)).catch((err) => {
+      this.recordFailedThumb(cacheKey);
+      throw err;
+    }).finally(() => {
       this.inFlightThumbs.delete(cacheKey);
     });
     this.inFlightThumbs.set(cacheKey, task);
     return task;
   }
   async loadThumbnailBufferUncached(fileId, safeDim, cacheKey) {
-    let thumbUrl = this.getCachedThumbnailLink(fileId);
-    if (!thumbUrl) {
+    const fetchFreshThumbnailLink = async () => {
       const meta = await this.driveGetJson(
         `/files/${encodeURIComponent(fileId)}`,
         {
@@ -4393,10 +6054,11 @@ var GoogleDriveServiceAccountProvider = class {
         }
       );
       if (meta.thumbnailLink) {
-        thumbUrl = meta.thumbnailLink;
-        this.cacheThumbnailLink(fileId, thumbUrl);
+        this.cacheThumbnailLink(fileId, meta.thumbnailLink);
+        return meta.thumbnailLink;
       }
-    }
+      return null;
+    };
     const tryFetch = async (url, withAuth) => {
       try {
         let headers;
@@ -4416,23 +6078,40 @@ var GoogleDriveServiceAccountProvider = class {
         return null;
       }
     };
-    if (thumbUrl) {
-      const resizedUrl = resizeGoogleThumbnailUrl(thumbUrl, safeDim);
+    const tryThumbnailUrl = async (url) => {
+      const resizedUrl = resizeGoogleThumbnailUrl(url, safeDim);
       const attempt1 = await tryFetch(resizedUrl, false);
-      if (attempt1) {
-        this.cacheThumbnailBuffer(cacheKey, attempt1.buffer, attempt1.contentType);
-        return attempt1;
-      }
+      if (attempt1) return attempt1;
       const attempt2 = await tryFetch(resizedUrl, true);
-      if (attempt2) {
-        this.cacheThumbnailBuffer(cacheKey, attempt2.buffer, attempt2.contentType);
-        return attempt2;
+      if (attempt2) return attempt2;
+      if (resizedUrl !== url) {
+        const attempt3 = await tryFetch(url, false);
+        if (attempt3) return attempt3;
       }
-      if (resizedUrl !== thumbUrl) {
-        const attempt3 = await tryFetch(thumbUrl, false);
-        if (attempt3) {
-          this.cacheThumbnailBuffer(cacheKey, attempt3.buffer, attempt3.contentType);
-          return attempt3;
+      return null;
+    };
+    const cachedLink = this.getCachedThumbnailLink(fileId);
+    let thumbUrl = cachedLink;
+    let refreshedLink = false;
+    if (!thumbUrl) {
+      thumbUrl = await fetchFreshThumbnailLink();
+      refreshedLink = true;
+    }
+    if (thumbUrl) {
+      const result = await tryThumbnailUrl(thumbUrl);
+      if (result) {
+        this.cacheThumbnailBuffer(cacheKey, result.buffer, result.contentType);
+        return result;
+      }
+      if (!refreshedLink) {
+        this.thumbnailLinkCache.delete(fileId);
+        const freshUrl = await fetchFreshThumbnailLink().catch(() => null);
+        if (freshUrl && freshUrl !== thumbUrl) {
+          const freshResult = await tryThumbnailUrl(freshUrl);
+          if (freshResult) {
+            this.cacheThumbnailBuffer(cacheKey, freshResult.buffer, freshResult.contentType);
+            return freshResult;
+          }
         }
       }
     }
@@ -6134,6 +7813,84 @@ function createApiApp(options = {}) {
   }
   app2.patch("/api/workspace/settings", handleUpdateWorkspaceSettings);
   app2.patch("/api/admin/settings", handleUpdateWorkspaceSettings);
+  app2.get("/api/workspace/brand-assets", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, assets: store.listBrandAssetsForUser(user.uid) });
+  });
+  app2.post(
+    "/api/workspace/brand-assets",
+    express.raw({
+      type: ["image/png", "image/webp", "image/jpeg", "application/octet-stream"],
+      limit: "2mb"
+    }),
+    async (req, res) => {
+      const user = await requireActiveUser(req, res);
+      if (!user) return;
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const declaredMime = String(
+        req.headers["x-brand-mime-type"] || req.headers["content-type"] || ""
+      ).split(";")[0].trim().toLowerCase();
+      const rawFilename = String(req.headers["x-brand-filename"] || "").trim();
+      let decodedFilename = rawFilename;
+      try {
+        if (rawFilename) decodedFilename = decodeURIComponent(rawFilename);
+      } catch {
+        decodedFilename = rawFilename;
+      }
+      const rawVariant = String(req.headers["x-brand-variant"] || "").trim().toLowerCase();
+      const variantHint = rawVariant === "dark" ? "dark" : rawVariant === "light" ? "light" : void 0;
+      const created = store.createBrandAsset(
+        user.uid,
+        {
+          buffer,
+          mimeType: declaredMime,
+          filename: decodedFilename || void 0,
+          variantHint
+        },
+        getNowIso()
+      );
+      if (!created.ok) {
+        res.status(created.status).json({ error: created.error });
+        return;
+      }
+      await store.flushPersistence();
+      res.status(201).json({ ok: true, asset: created.asset });
+    }
+  );
+  app2.delete("/api/workspace/brand-assets/:assetId", async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    const assetId = String(req.params.assetId || "").trim();
+    const result = store.deleteBrandAssetIfUnused(user.uid, assetId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await store.flushPersistence();
+    res.json(result);
+  });
+  app2.get("/api/brand-assets/:assetId", async (req, res) => {
+    const assetId = String(req.params.assetId || "").trim();
+    const asset = store.getBrandAssetById(assetId);
+    if (!asset) {
+      res.status(404).json({ error: "Logo asset not found." });
+      return;
+    }
+    const buffer = await store.readBrandAssetBuffer(asset);
+    if (!buffer) {
+      res.status(404).json({ error: "Logo file not found." });
+      return;
+    }
+    res.setHeader("Content-Type", asset.mimeType);
+    res.setHeader("Content-Length", String(buffer.length));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.status(200).send(buffer);
+  });
   app2.get("/api/billing/catalog", (_req, res) => {
     const cfg = paymongo.getConfigStatus();
     res.setHeader("Cache-Control", "no-store");
@@ -6622,6 +8379,15 @@ function createApiApp(options = {}) {
     await store.flushPersistence();
     res.json({ ok: true, feedback: result.feedback });
   });
+  app2.use(
+    (err, _req, res, next) => {
+      if (err && (err.type === "entity.too.large" || err.status === 413)) {
+        res.status(413).json({ error: "Uploaded file exceeds the maximum allowed size (2 MB)." });
+        return;
+      }
+      next(err);
+    }
+  );
   return app2;
 }
 

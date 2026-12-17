@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Clock, Lock, ShieldAlert, X } from 'lucide-react';
+import { ArrowLeft, Clock, Lock, RotateCw, ShieldAlert, X } from 'lucide-react';
 import { GalleryRenderer } from '../components/GalleryRenderer';
 import { BrandLoadingIndicator, PiclayaLogo, PiclayaMark } from '../components/PiclayaLogo';
 import { useApp } from '../context/AppContext';
@@ -51,19 +51,76 @@ export function PublicGalleryPage() {
     }
   });
 
-  const showToast = (msg: string) => {
+  const [networkError, setNetworkError] = useState(false);
+  const toastTimerRef = useRef<number | null>(null);
+  const fetchSeqRef = useRef(0);
+  const activeSlugRef = useRef(gallerySlug);
+  const favoriteIdsRef = useRef<string[]>(favoriteIds);
+  favoriteIdsRef.current = favoriteIds;
+  const eventNameRef = useRef<string>('Event Gallery');
+  eventNameRef.current = data?.gallery?.eventName || 'Event Gallery';
+  const galleryIdRef = useRef<string | undefined>(undefined);
+  galleryIdRef.current = data?.gallery?.id;
+
+  // Re-sync gallery-scoped unlock token and favorites when navigating between different slugs
+  useEffect(() => {
+    if (activeSlugRef.current === gallerySlug) return;
+    activeSlugRef.current = gallerySlug;
+    fetchSeqRef.current += 1;
+    setData(null);
+    setPasswordInput('');
+    setUnlockError(null);
+    setNetworkError(false);
+    try {
+      setSessionToken(sessionStorage.getItem(`pg_unlock_${gallerySlug}`) || '');
+    } catch {
+      setSessionToken('');
+    }
+    try {
+      const saved = localStorage.getItem(`pg_favs_${gallerySlug}`);
+      const parsed = saved ? (JSON.parse(saved) as unknown) : [];
+      setFavoriteIds(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
+    } catch {
+      setFavoriteIds([]);
+    }
+  }, [gallerySlug]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 3500);
-  };
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 3500);
+  }, []);
 
   const fetchGallery = useCallback(
     async (overrideSessionToken?: string, options?: { silentPoll?: boolean }) => {
       const silentPoll = Boolean(options?.silentPoll);
+      const reqSeq = silentPoll ? fetchSeqRef.current : ++fetchSeqRef.current;
+      const targetSlug = gallerySlug;
       if (!silentPoll) {
         setLoading(true);
       }
       try {
-        const tokenToUse = overrideSessionToken ?? sessionToken;
+        let tokenToUse = overrideSessionToken;
+        if (tokenToUse === undefined) {
+          try {
+            tokenToUse = sessionStorage.getItem(`pg_unlock_${targetSlug}`) || '';
+          } catch {
+            tokenToUse = activeSlugRef.current === targetSlug ? sessionToken : '';
+          }
+        }
         const headers: Record<string, string> = {};
         if (currentUser) {
           const authHeaders = await getAuthHeaders();
@@ -72,7 +129,7 @@ export function PublicGalleryPage() {
         if (tokenToUse) headers['X-Gallery-Session'] = tokenToUse;
 
         if (!silentPoll) {
-          const visitKey = `pg_visited_${gallerySlug}`;
+          const visitKey = `pg_visited_${targetSlug}`;
           let isNewSession = false;
           try {
             if (!sessionStorage.getItem(visitKey)) {
@@ -86,21 +143,25 @@ export function PublicGalleryPage() {
         }
 
         const query = silentPoll ? '?poll=1' : '';
-        const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}${query}`, {
+        const res = await fetch(`/api/public/galleries/${encodeURIComponent(targetSlug)}${query}`, {
           headers,
           cache: 'no-store',
         });
+        if (reqSeq !== fetchSeqRef.current || activeSlugRef.current !== targetSlug) return;
         const body = (await res.json()) as PublicGalleryResponse;
+        if (reqSeq !== fetchSeqRef.current || activeSlugRef.current !== targetSlug) return;
 
         if (res.status === 401 && body.status === 'auth_required') {
           if (!silentPoll) {
-            navigate(`/login?next=${encodeURIComponent(`/g/${gallerySlug}`)}`, { replace: true });
+            navigate(`/login?next=${encodeURIComponent(`/g/${targetSlug}`)}`, { replace: true });
           }
           return;
         }
 
+        setNetworkError(false);
+
         const resolvedBody =
-          body.status === 'unavailable' && gallerySlug === PUBLIC_DEMO_GALLERY_SLUG
+          body.status === 'unavailable' && targetSlug === PUBLIC_DEMO_GALLERY_SLUG
             ? buildBuiltinShowcaseGalleryResponse()
             : body;
 
@@ -110,8 +171,27 @@ export function PublicGalleryPage() {
             prev?.status === 'ready' &&
             resolvedBody.status === 'ready' &&
             prev.media &&
-            resolvedBody.media
+            resolvedBody.media &&
+            prev.gallery &&
+            resolvedBody.gallery
           ) {
+            const sameCount = prev.media.length === resolvedBody.media.length;
+            const sameOrderAndUrls =
+              sameCount &&
+              prev.media.every(
+                (item, idx) =>
+                  item.id === resolvedBody.media![idx]?.id &&
+                  item.thumbUrl === resolvedBody.media![idx]?.thumbUrl,
+              );
+            const sameMeta =
+              prev.gallery.eventName === resolvedBody.gallery.eventName &&
+              prev.gallery.allowIndividualDownload === resolvedBody.gallery.allowIndividualDownload &&
+              prev.gallery.allowBulkDownload === resolvedBody.gallery.allowBulkDownload &&
+              prev.gallery.driveLastSyncedAt === resolvedBody.gallery.driveLastSyncedAt &&
+              JSON.stringify(prev.gallery.config) === JSON.stringify(resolvedBody.gallery.config);
+            if (sameOrderAndUrls && sameMeta) {
+              return prev;
+            }
             const added = resolvedBody.media.length - prev.media.length;
             if (added > 0) {
               showToast(`${added} new photograph${added === 1 ? '' : 's'} synced`);
@@ -124,24 +204,29 @@ export function PublicGalleryPage() {
           document.title = `${resolvedBody.gallery.eventName} · ${resolvedBody.gallery.config.businessName || 'Piclaya'}`;
         }
       } catch {
+        if (reqSeq !== fetchSeqRef.current || activeSlugRef.current !== targetSlug) return;
         if (!silentPoll) {
-          if (gallerySlug === PUBLIC_DEMO_GALLERY_SLUG) {
+          if (targetSlug === PUBLIC_DEMO_GALLERY_SLUG) {
             const fallbackDemo = buildBuiltinShowcaseGalleryResponse();
             setData(fallbackDemo);
             if (fallbackDemo.gallery) {
               document.title = `${fallbackDemo.gallery.eventName} · ${fallbackDemo.gallery.config.businessName || 'Piclaya'}`;
             }
           } else {
-            setData({ status: 'unavailable', message: 'Unable to load this gallery right now.' });
+            setNetworkError(true);
+            setData({
+              status: 'unavailable',
+              message: 'Unable to load this gallery right now. Check your connection and try again.',
+            });
           }
         }
       } finally {
-        if (!silentPoll) {
+        if (!silentPoll && reqSeq === fetchSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [currentUser, gallerySlug, getAuthHeaders, navigate, sessionToken],
+    [currentUser, gallerySlug, getAuthHeaders, navigate, sessionToken, showToast],
   );
 
   useEffect(() => {
@@ -205,98 +290,107 @@ export function PublicGalleryPage() {
     }
   };
 
-  const handleToggleFavorite = (mediaId: string) => {
-    setFavoriteIds((prev) => {
-      const next = prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId];
-      try {
-        localStorage.setItem(`pg_favs_${gallerySlug}`, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
-
-  const handleDownloadSingle = async (item: PublicGalleryMediaItem) => {
-    try {
-      const headers: Record<string, string> = {};
-      if (currentUser) {
-        Object.assign(headers, await getAuthHeaders());
-      }
-      if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
-
-      const res = await fetch(item.downloadUrl, { headers });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showToast(err.error || 'Download is unavailable for this photograph.');
-        return;
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = item.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-      showToast(`Downloading ${item.filename}`);
-    } catch {
-      showToast('Unable to download photograph.');
-    }
-  };
-
-  const handleDownloadZip = async (items: PublicGalleryMediaItem[], batchLabel?: string) => {
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (currentUser) {
-        Object.assign(headers, await getAuthHeaders());
-      }
-      if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
-
-      const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/download-zip`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          mediaIds: items.map((i) => i.id),
-          batchLabel,
-          sessionToken: sessionToken || undefined,
-        }),
+  const handleToggleFavorite = useCallback(
+    (mediaId: string) => {
+      setFavoriteIds((prev) => {
+        const next = prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId];
+        try {
+          localStorage.setItem(`pg_favs_${gallerySlug}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showToast(err.error || 'Unable to generate ZIP archive.');
-        return;
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${gallerySlug}${batchLabel ? `-${batchLabel}` : ''}-photos.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 2500);
-      showToast(`Prepared ZIP with ${items.length} original photographs.`);
-    } catch {
-      showToast('Unable to prepare ZIP archive.');
-    }
-  };
+    },
+    [gallerySlug],
+  );
 
-  const handleCopyLink = async () => {
+  const handleDownloadSingle = useCallback(
+    async (item: PublicGalleryMediaItem) => {
+      try {
+        const headers: Record<string, string> = {};
+        if (currentUser) {
+          Object.assign(headers, await getAuthHeaders());
+        }
+        if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
+
+        const res = await fetch(item.downloadUrl, { headers });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast(err.error || 'Download is unavailable for this photograph.');
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = item.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast(`Downloading ${item.filename}`);
+      } catch {
+        showToast('Unable to download photograph.');
+      }
+    },
+    [currentUser, getAuthHeaders, sessionToken, showToast],
+  );
+
+  const handleDownloadZip = useCallback(
+    async (items: PublicGalleryMediaItem[], batchLabel?: string) => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (currentUser) {
+          Object.assign(headers, await getAuthHeaders());
+        }
+        if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
+
+        const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/download-zip`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mediaIds: items.map((i) => i.id),
+            batchLabel,
+            sessionToken: sessionToken || undefined,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast(err.error || 'Unable to generate ZIP archive.');
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${gallerySlug}${batchLabel ? `-${batchLabel}` : ''}-photos.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+        showToast(`Prepared ZIP with ${items.length} original photographs.`);
+      } catch {
+        showToast('Unable to prepare ZIP archive.');
+      }
+    },
+    [currentUser, gallerySlug, getAuthHeaders, sessionToken, showToast],
+  );
+
+  const handleCopyLink = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
       showToast('Gallery link copied to clipboard.');
     } catch {
       showToast('Copy the URL from your browser address bar.');
     }
-  };
+  }, [showToast]);
 
-  const handleShareLink = async () => {
+  const handleShareLink = useCallback(async () => {
     if (navigator.share) {
       try {
         await navigator.share({
-          title: data?.gallery?.eventName || 'Event Gallery',
+          title: eventNameRef.current,
           url: window.location.href,
         });
         return;
@@ -305,41 +399,44 @@ export function PublicGalleryPage() {
       }
     }
     await handleCopyLink();
-  };
+  }, [handleCopyLink]);
 
-  const handleSubmitFavorites = async (payload: {
-    guestName: string;
-    guestEmail: string;
-    note: string;
-    isPrintInquiry: boolean;
-  }) => {
-    if (data?.gallery?.id === 'builtin-demo-cebu-wedding') {
-      showToast('Demo preview: favorites are saved on this device.');
-      return;
-    }
+  const handleSubmitFavorites = useCallback(
+    async (payload: {
+      guestName: string;
+      guestEmail: string;
+      note: string;
+      isPrintInquiry: boolean;
+    }) => {
+      if (galleryIdRef.current === 'builtin-demo-cebu-wedding') {
+        showToast('Demo preview: favorites are saved on this device.');
+        return;
+      }
 
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (currentUser) {
-      Object.assign(headers, await getAuthHeaders());
-    }
-    if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (currentUser) {
+        Object.assign(headers, await getAuthHeaders());
+      }
+      if (sessionToken) headers['X-Gallery-Session'] = sessionToken;
 
-    const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/favorites`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        sessionKey: getOrCreateGuestSessionKey(),
-        mediaIds: favoriteIds,
-        ...payload,
-      }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      showToast(err.error || 'Could not send favorites shortlist.');
-      throw new Error(err.error || 'Submission failed');
-    }
-    showToast('Your favorite photographs have been shared with the photographer.');
-  };
+      const res = await fetch(`/api/public/galleries/${encodeURIComponent(gallerySlug)}/favorites`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          sessionKey: getOrCreateGuestSessionKey(),
+          mediaIds: favoriteIdsRef.current,
+          ...payload,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Could not send favorites shortlist.');
+        throw new Error(err.error || 'Submission failed');
+      }
+      showToast('Your favorite photographs have been shared with the photographer.');
+    },
+    [currentUser, gallerySlug, getAuthHeaders, sessionToken, showToast],
+  );
 
   if (loading || !authReady) {
     return <BrandLoadingIndicator label="Opening gallery…" tone="light" fullScreen />;
@@ -388,14 +485,25 @@ export function PublicGalleryPage() {
             {data?.message ||
               'This gallery link is not published or is no longer active. Please reach out to your photographer if you need access.'}
           </p>
-          <div className="pt-2 flex flex-col items-center gap-4">
-            <Link
-              to="/"
-              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-[13px] font-medium bg-[#111114] text-white hover:opacity-90 transition-opacity"
-            >
-              <ArrowLeft className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" /> Return to Piclaya
-            </Link>
-            <PiclayaLogo variant="full" tone="light" size="xs" className="opacity-75" />
+          <div className="pt-2 flex flex-col items-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              {networkError && (
+                <button
+                  type="button"
+                  onClick={() => void fetchGallery()}
+                  className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-[13px] font-semibold bg-[#7020F8] text-white hover:bg-[#5814D4] transition-colors cursor-pointer"
+                >
+                  <RotateCw className="w-4 h-4" strokeWidth={1.8} aria-hidden="true" /> Try again
+                </button>
+              )}
+              <Link
+                to="/"
+                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-[13px] font-medium bg-[#111114] text-white hover:opacity-90 transition-opacity"
+              >
+                <ArrowLeft className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" /> Return to Piclaya
+              </Link>
+            </div>
+            <PiclayaLogo variant="full" tone="light" size="xs" className="opacity-75 pt-1" />
           </div>
         </div>
       </div>
@@ -542,14 +650,18 @@ export function PublicGalleryPage() {
       {toast && (
         <div
           aria-live="polite"
-          className="pc-surface-dark fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl bg-[#111114] text-white text-[13px] shadow-lg border border-white/14 max-w-xs"
+          style={{
+            bottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))',
+            right: 'calc(1.25rem + env(safe-area-inset-right, 0px))',
+          }}
+          className="pc-surface-dark fixed z-50 flex items-center gap-3 px-4 py-3 rounded-xl bg-[#111114] text-white text-[13px] shadow-lg border border-white/14 max-w-[min(20rem,calc(100vw-2rem))]"
         >
           <span>{toast}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
             aria-label="Dismiss"
-            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-white/15 transition-colors cursor-pointer shrink-0"
+            className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/15 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
           </button>

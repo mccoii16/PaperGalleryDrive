@@ -59,7 +59,7 @@ export function GalleryQrModal({
     >
       <div
         style={{
-          backgroundColor: theme.isDark ? '#18181D' : '#FFFFFF',
+          backgroundColor: theme.dropdownBg || (theme.isDark ? '#18181D' : '#FFFFFF'),
           color: theme.textPrimary,
           borderColor: theme.borderSubtle,
         }}
@@ -123,7 +123,7 @@ export function GalleryQrModal({
               onClick={onShareLink}
               style={{
                 backgroundColor: theme.accent,
-                color: '#FFFFFF',
+                color: theme.accentText || theme.primaryBtnText,
               }}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
@@ -206,7 +206,7 @@ export function GalleryFavoritesModal({
   };
 
   const inputStyle: React.CSSProperties = {
-    backgroundColor: theme.isDark ? '#111114' : '#FAF9FF',
+    backgroundColor: theme.inputBg || (theme.isDark ? '#111114' : '#FAF9FF'),
     borderColor: theme.borderSubtle,
     color: theme.textPrimary,
   };
@@ -223,7 +223,7 @@ export function GalleryFavoritesModal({
     >
       <div
         style={{
-          backgroundColor: theme.isDark ? '#18181D' : '#FFFFFF',
+          backgroundColor: theme.dropdownBg || (theme.isDark ? '#18181D' : '#FFFFFF'),
           color: theme.textPrimary,
           borderColor: theme.borderSubtle,
         }}
@@ -336,7 +336,10 @@ export function GalleryFavoritesModal({
               <button
                 type="submit"
                 disabled={submitting}
-                style={{ backgroundColor: theme.accent, color: '#FFFFFF' }}
+                style={{
+                  backgroundColor: theme.accent,
+                  color: theme.accentText || theme.primaryBtnText,
+                }}
                 className="px-5 py-2 rounded-lg text-[13px] font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
               >
                 {submitting ? 'Sending…' : 'Send favorites'}

@@ -10,12 +10,21 @@ import {
 } from 'lucide-react';
 import type { GalleryDesignConfig } from '../../types/gallery';
 import type { ResolvedGalleryTheme } from '../../utils/galleryGridUtils';
+import {
+  isStudioDesignActive,
+  resolveContentWidth,
+  resolveGalleryFontFamily,
+} from '../../utils/galleryDesignStudio';
+import { getFontSpec } from '../../utils/galleryFonts';
+import { normalizeBrandingConfig } from '../../utils/brandingEngine';
 import { PiclayaMark } from '../PiclayaLogo';
+import { GalleryBrandMark } from './GalleryBrandMark';
 
 interface GalleryHeaderProps {
   eventName: string;
   config: GalleryDesignConfig;
   theme: ResolvedGalleryTheme;
+  containerWidth?: number;
   isPreview: boolean;
   isSampleDemo: boolean;
   hasPhotos: boolean;
@@ -33,6 +42,7 @@ export function GalleryHeader({
   eventName,
   config,
   theme,
+  containerWidth,
   isPreview,
   isSampleDemo,
   hasPhotos,
@@ -82,10 +92,22 @@ export function GalleryHeader({
     };
   }, [shareMenuOpen, mobileMenuOpen]);
 
+  const isStudio = isStudioDesignActive(config);
+  const effectiveWidth = containerWidth ?? 1280;
+  const isCompactContainer = containerWidth !== undefined ? containerWidth < 640 : false;
+  const contentWidth = resolveContentWidth(config);
   const canShare = Boolean(onCopyLink || onShareLink || !isPreview);
   const canDownloadAll = Boolean(allowBulkDownload && onDownloadAll && hasPhotos);
+
+  const hasCustomBrandingConfig = Boolean(config.branding);
+  const branding = hasCustomBrandingConfig ? normalizeBrandingConfig(config) : null;
+  const showCustomNavBrand = Boolean(branding && branding.enabled && branding.showInNav);
+  const navAlignment =
+    showCustomNavBrand && !isCompactContainer ? branding!.navAlignment : 'left';
+
   const studioLabel = config.showBranding
-    ? (config.businessName || '').trim() || 'Piclaya'
+    ? (isStudio ? (config.logoText || config.businessName || '').trim() : (config.businessName || '').trim()) ||
+      'Piclaya'
     : eventName;
 
   const handleCopyClick = () => {
@@ -103,20 +125,58 @@ export function GalleryHeader({
       ? `Download (${selectedCount})`
       : 'Download all';
 
-  return (
-    <header
-      data-testid="gallery-header"
-      style={{
-        backgroundColor: theme.headerBg,
-        borderColor: theme.borderSubtle,
-        color: theme.textPrimary,
-      }}
-      className="w-full h-[68px] px-[3vw] border-b flex items-center justify-between gap-4 relative z-30"
-    >
-      {/* Left: Studio mark / custom logo + dynamic studio name */}
+  const renderBrandBlock = () => {
+    if (hasCustomBrandingConfig && branding) {
+      if (showCustomNavBrand) {
+        return (
+          <div className="flex items-center gap-2.5 min-w-0 max-w-full">
+            <GalleryBrandMark
+              branding={branding}
+              config={config}
+              theme={theme}
+              surfaceIsDark={theme.isDark}
+              location="nav"
+              alignment={navAlignment}
+              containerWidth={effectiveWidth}
+            />
+            {isSampleDemo && !isCompactContainer && navAlignment === 'left' && (
+              <span
+                data-testid="gallery-sample-indicator"
+                style={{ color: theme.textMuted }}
+                className="hidden md:inline text-[12px] font-normal whitespace-nowrap shrink-0"
+              >
+                Sample gallery
+              </span>
+            )}
+          </div>
+        );
+      }
+
+      // Branding is disabled or hidden from nav — show clean event title without forced studio branding
+      return (
+        <div className="flex items-baseline gap-2.5 min-w-0 max-w-full">
+          <span
+            style={{
+              color: theme.textPrimary,
+              fontFamily: isStudio ? resolveGalleryFontFamily(config.headingFont) : undefined,
+            }}
+            className={`${
+              isStudio && getFontSpec(config.headingFont).category !== 'sans'
+                ? 'text-[18px] font-medium tracking-[-0.01em]'
+                : 'text-[15px] sm:text-[16px] font-semibold tracking-[-0.02em]'
+            } leading-none truncate`}
+          >
+            {eventName}
+          </span>
+        </div>
+      );
+    }
+
+    // Legacy gallery without config.branding — preserve exact original behavior
+    return (
       <div className="flex items-center gap-2.5 min-w-0">
-        {config.showBranding && (
-          config.logoUrl && !customLogoError ? (
+        {config.showBranding &&
+          (config.logoUrl && !customLogoError ? (
             <img
               src={config.logoUrl}
               alt={studioLabel}
@@ -130,17 +190,23 @@ export function GalleryHeader({
               tone={theme.isDark ? 'dark' : 'light'}
               decorative
             />
-          )
-        )}
+          ))}
 
         <div className="flex items-baseline gap-2.5 min-w-0">
           <span
-            style={{ color: theme.textPrimary }}
-            className="text-[15px] sm:text-[16px] font-semibold tracking-[-0.02em] leading-none truncate"
+            style={{
+              color: theme.textPrimary,
+              fontFamily: isStudio ? resolveGalleryFontFamily(config.headingFont) : undefined,
+            }}
+            className={`${
+              isStudio && getFontSpec(config.headingFont).category !== 'sans'
+                ? 'text-[19px] font-medium tracking-[-0.01em]'
+                : 'text-[15px] sm:text-[16px] font-semibold tracking-[-0.02em]'
+            } leading-none truncate`}
           >
             {studioLabel}
           </span>
-          {isSampleDemo && (
+          {isSampleDemo && !isCompactContainer && (
             <span
               data-testid="gallery-sample-indicator"
               style={{ color: theme.textMuted }}
@@ -151,21 +217,63 @@ export function GalleryHeader({
           )}
         </div>
       </div>
+    );
+  };
 
-      {/* Right (Desktop): Slideshow, Share menu, Black Download all CTA */}
-      <div className="hidden sm:flex items-center gap-1.5 md:gap-2 shrink-0">
-        {hasPhotos && (
-          <button
-            type="button"
-            onClick={onStartSlideshow}
-            aria-label="Start slideshow"
-            style={{ color: theme.textPrimary }}
-            className="h-[38px] px-3 rounded-lg inline-flex items-center gap-2 text-[13px] font-medium hover:bg-current/6 transition-colors duration-150 whitespace-nowrap cursor-pointer"
+  return (
+    <header
+      data-testid="gallery-header"
+      data-brand-nav-align={navAlignment}
+      style={{
+        backgroundColor: theme.headerBg,
+        borderColor: theme.borderSubtle,
+        color: theme.textPrimary,
+        fontFamily: isStudio ? resolveGalleryFontFamily(config.bodyFont) : undefined,
+      }}
+      className="w-full h-[68px] border-b relative z-30"
+    >
+      <div
+        className={`h-full ${
+          navAlignment === 'center'
+            ? 'grid grid-cols-[1fr_auto_1fr] items-center gap-3'
+            : 'flex items-center justify-between gap-3 sm:gap-4'
+        } ${isStudio ? contentWidth.className : 'w-full px-[3vw]'}`}
+      >
+        {navAlignment === 'center' ? (
+          <>
+            <div className="min-w-0" aria-hidden="true" />
+            <div className="min-w-0 max-w-[42vw] flex items-center justify-center">
+              {renderBrandBlock()}
+            </div>
+          </>
+        ) : (
+          <div
+            className={`min-w-0 flex-1 flex items-center ${
+              navAlignment === 'right' ? 'justify-end pr-2' : 'justify-start'
+            }`}
           >
-            <Play className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span>Slideshow</span>
-          </button>
+            {renderBrandBlock()}
+          </div>
         )}
+
+        {/* Right (Desktop): Slideshow, Share menu, Download all CTA */}
+        <div
+          className={`${
+            isCompactContainer ? 'hidden' : 'hidden sm:flex'
+          } items-center justify-end gap-1.5 md:gap-2 shrink-0`}
+        >
+          {hasPhotos && (
+            <button
+              type="button"
+              onClick={onStartSlideshow}
+              aria-label="Start slideshow"
+              style={{ color: theme.textPrimary }}
+              className="h-[38px] px-3 rounded-lg inline-flex items-center gap-2 text-[13px] font-medium hover:bg-current/6 transition-colors duration-150 whitespace-nowrap cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span>Slideshow</span>
+            </button>
+          )}
 
         {canShare && (
           <div ref={shareMenuRef} className="relative">
@@ -187,7 +295,7 @@ export function GalleryHeader({
                 role="menu"
                 aria-label="Share options"
                 style={{
-                  backgroundColor: theme.isDark ? '#1B1B21' : '#FFFFFF',
+                  backgroundColor: theme.dropdownBg || (theme.isDark ? '#1B1B21' : '#FFFFFF'),
                   borderColor: theme.borderSubtle,
                   color: theme.textPrimary,
                 }}
@@ -260,110 +368,115 @@ export function GalleryHeader({
         )}
       </div>
 
-      {/* Right (Mobile < 640px): Primary action + accessible overflow menu with 44px targets */}
-      <div className="flex sm:hidden items-center gap-1.5 shrink-0">
-        {canDownloadAll && (
-          <button
-            type="button"
-            disabled={downloadingZip}
-            onClick={onDownloadAll}
-            aria-label={downloadLabel}
-            style={{
-              backgroundColor: theme.primaryBtnBg,
-              color: theme.primaryBtnText,
-            }}
-            className="min-h-[40px] px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span>{selectedCount > 0 ? `(${selectedCount})` : 'Download'}</span>
-          </button>
-        )}
-
-        {(hasPhotos || canShare) && (
-          <div ref={mobileMenuRef} className="relative">
+        {/* Right (Mobile < 640px): Primary action + accessible overflow menu with 44px targets */}
+        <div
+          className={`${
+            isCompactContainer ? 'flex' : 'flex sm:hidden'
+          } items-center gap-1.5 shrink-0`}
+        >
+          {canDownloadAll && (
             <button
               type="button"
-              onClick={() => setMobileMenuOpen((open) => !open)}
-              aria-label="Gallery actions menu"
-              aria-haspopup="menu"
-              aria-expanded={mobileMenuOpen}
-              style={{ color: theme.textPrimary, borderColor: theme.borderSubtle }}
-              className="w-11 h-11 rounded-lg border inline-flex items-center justify-center hover:bg-current/6 transition-colors cursor-pointer"
+              disabled={downloadingZip}
+              onClick={onDownloadAll}
+              aria-label={downloadLabel}
+              style={{
+                backgroundColor: theme.primaryBtnBg,
+                color: theme.primaryBtnText,
+              }}
+              className="min-h-[44px] px-2.5 sm:px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap cursor-pointer"
             >
-              <MoreHorizontal className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
+              <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span>{selectedCount > 0 ? `(${selectedCount})` : 'Download'}</span>
             </button>
+          )}
 
-            {mobileMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Gallery actions"
-                style={{
-                  backgroundColor: theme.isDark ? '#1B1B21' : '#FFFFFF',
-                  borderColor: theme.borderSubtle,
-                  color: theme.textPrimary,
-                }}
-                className="absolute right-0 mt-2 w-52 rounded-xl border py-1.5 shadow-[0_10px_28px_rgba(17,17,20,0.14)] z-40"
+          {(hasPhotos || canShare) && (
+            <div ref={mobileMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((open) => !open)}
+                aria-label="Gallery actions menu"
+                aria-haspopup="menu"
+                aria-expanded={mobileMenuOpen}
+                style={{ color: theme.textPrimary, borderColor: theme.borderSubtle }}
+                className="w-11 h-11 rounded-lg border inline-flex items-center justify-center hover:bg-current/6 transition-colors cursor-pointer"
               >
-                {hasPhotos && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onStartSlideshow();
-                    }}
-                    className="w-full min-h-[44px] px-4 py-2.5 text-left text-[13px] font-medium flex items-center gap-2.5 hover:bg-current/6 cursor-pointer"
-                  >
-                    <Play className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.75} aria-hidden="true" />
-                    <span>Slideshow</span>
-                  </button>
-                )}
+                <MoreHorizontal className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
+              </button>
 
-                {onCopyLink && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleCopyClick}
-                    className="w-full min-h-[44px] px-4 py-2.5 text-left text-[13px] font-medium flex items-center gap-2.5 hover:bg-current/6 cursor-pointer"
-                  >
-                    <Copy className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.75} aria-hidden="true" />
-                    <span>Copy gallery link</span>
-                  </button>
-                )}
+              {mobileMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Gallery actions"
+                  style={{
+                    backgroundColor: theme.dropdownBg || (theme.isDark ? '#1B1B21' : '#FFFFFF'),
+                    borderColor: theme.borderSubtle,
+                    color: theme.textPrimary,
+                  }}
+                  className="absolute right-0 mt-2 w-52 rounded-xl border py-1.5 shadow-[0_10px_28px_rgba(17,17,20,0.14)] z-40"
+                >
+                  {hasPhotos && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onStartSlideshow();
+                      }}
+                      className="w-full min-h-[44px] px-4 py-2.5 text-left text-[13px] font-medium flex items-center gap-2.5 hover:bg-current/6 cursor-pointer"
+                    >
+                      <Play className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.75} aria-hidden="true" />
+                      <span>Slideshow</span>
+                    </button>
+                  )}
 
-                {!isPreview && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onOpenQr();
-                    }}
-                    className="w-full min-h-[44px] px-4 py-2.5 text-left text-[13px] font-medium flex items-center gap-2.5 hover:bg-current/6 cursor-pointer"
-                  >
-                    <QrCode className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.75} aria-hidden="true" />
-                    <span>Show QR code</span>
-                  </button>
-                )}
+                  {onCopyLink && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleCopyClick}
+                      className="w-full min-h-[44px] px-4 py-2.5 text-left text-[13px] font-medium flex items-center gap-2.5 hover:bg-current/6 cursor-pointer"
+                    >
+                      <Copy className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.75} aria-hidden="true" />
+                      <span>Copy gallery link</span>
+                    </button>
+                  )}
 
-                {onShareLink && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onShareLink();
-                    }}
-                    className="w-full min-h-[44px] px-4 py-2.5 text-left text-[13px] font-medium flex items-center gap-2.5 hover:bg-current/6 cursor-pointer"
-                  >
-                    <Share2 className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.75} aria-hidden="true" />
-                    <span>Share link…</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+                  {!isPreview && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onOpenQr();
+                      }}
+                      className="w-full min-h-[44px] px-4 py-2.5 text-left text-[13px] font-medium flex items-center gap-2.5 hover:bg-current/6 cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.75} aria-hidden="true" />
+                      <span>Show QR code</span>
+                    </button>
+                  )}
+
+                  {onShareLink && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onShareLink();
+                      }}
+                      className="w-full min-h-[44px] px-4 py-2.5 text-left text-[13px] font-medium flex items-center gap-2.5 hover:bg-current/6 cursor-pointer"
+                    >
+                      <Share2 className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.75} aria-hidden="true" />
+                      <span>Share link…</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

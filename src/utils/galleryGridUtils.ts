@@ -29,9 +29,17 @@ export interface ResolvedGalleryTheme {
   textMuted: string;
   borderSubtle: string;
   accent: string;
+  accentText?: string;
   primaryBtnBg: string;
   primaryBtnText: string;
   tilePlaceholderBg: string;
+  dropdownBg?: string;
+  inputBg?: string;
+  lightboxBg?: string;
+  activeCollectionAccent?: string;
+  linkAccent?: string;
+  selectedAccent?: string;
+  decorativeAccent?: string;
 }
 
 /**

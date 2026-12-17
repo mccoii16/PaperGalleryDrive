@@ -7,6 +7,7 @@ import type {
   BillingInterval,
   BillingOrder,
   BillingPayment,
+  BrandAssetRecord,
   CheckoutBillingPeriod,
   DailyAnalyticsPoint,
   DriveFolderAuthorization,
@@ -50,6 +51,21 @@ import {
   isFeedbackStatus,
   sanitizeFeedbackPagePath,
 } from '../src/utils/feedbackUtils.js';
+import {
+  ALLOWED_BRAND_LOGO_MIME_TYPES,
+  buildGalleryBrandingPatchFromBrandKit,
+  extractBrandAssetIdsFromBranding,
+  isAccountBrandKitConfigured,
+  MAX_BRAND_LOGO_BYTES,
+  normalizeAccountBrandKit,
+  normalizeBrandingConfig,
+  validateSafeBrandWebsiteUrl,
+} from '../src/utils/brandingEngine.js';
+import {
+  buildGalleryFooterPatchFromBrandKit,
+  isAccountFooterDefaultsConfigured,
+  sanitizeFooterConfigForPersistence,
+} from '../src/utils/footerEngine.js';
 import {
   calculatePrepaidAccessEndDate,
   resolvePrepaidOffer,
@@ -126,6 +142,8 @@ export interface ServerStoreState {
   eventPasses: EventPassGrant[];
   // Authenticated user feedback & bug reports
   feedback: FeedbackSubmission[];
+  // Authorized photographer brand logo assets (owner-scoped metadata; binaries stored on disk)
+  brandAssets: BrandAssetRecord[];
   // Preserved non-destructively for migration auditing; no longer used for onboarding
   memberships: GalleryMembership[];
   invitations: LegacyGalleryInvitationRecord[];
@@ -1163,6 +1181,7 @@ function createInitialStore(): ServerStoreState {
     billingPayments: [],
     eventPasses: [],
     feedback: [],
+    brandAssets: [],
     memberships: [],
     invitations: [],
     pendingEmailAssignments: [],
@@ -1174,6 +1193,7 @@ const STORE_DATA_FILE = process.env.VERCEL
   : path.resolve(process.cwd(), '.papergallery-data.json');
 
 const REDIS_STATE_KEY = 'papergallery:studio_state:v1';
+const REDIS_BRAND_ASSET_PREFIX = 'papergallery:brand_asset:v1:';
 
 interface RemoteKvConfig {
   url: string;
@@ -1451,6 +1471,12 @@ function hydrateLoadedState(parsed: Partial<ServerStoreState>, fallback: ServerS
             pagePath: sanitizeFeedbackPagePath(item.pagePath),
           }))
       : [],
+    brandAssets: Array.isArray(parsed.brandAssets)
+      ? parsed.brandAssets.filter(
+          (a): a is BrandAssetRecord =>
+            Boolean(a && typeof a.id === 'string' && typeof a.ownerId === 'string' && typeof a.storageFilename === 'string'),
+        )
+      : [],
     // Non-destructively preserved legacy records
     memberships: Array.isArray(parsed.memberships) ? parsed.memberships : [],
     invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
@@ -1496,6 +1522,7 @@ export class GalleryServerStore {
         billingPayments: [],
         eventPasses: [],
         feedback: [],
+        brandAssets: [],
         memberships: [],
         invitations: [],
         pendingEmailAssignments: [],
@@ -1620,6 +1647,89 @@ export class GalleryServerStore {
     }
   }
 
+  private queueRemoteOperation(fn: (kv: RemoteKvConfig) => Promise<void>) {
+    const kv = getRemoteKvConfig();
+    if (!kv) return;
+    const prev = this.pendingRemoteWrite || Promise.resolve();
+    const next = prev.catch(() => undefined).then(() => fn(kv));
+    this.pendingRemoteWrite = next;
+  }
+
+  private async writeRemoteBrandAsset(kv: RemoteKvConfig, assetId: string, buffer: Buffer): Promise<void> {
+    try {
+      const res = await fetch(kv.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['SET', `${REDIS_BRAND_ASSET_PREFIX}${assetId}`, buffer.toString('base64')]),
+      });
+      if (!res.ok) {
+        this.lastRemoteError = `Remote brand asset write failed (${res.status})`;
+      }
+    } catch (err) {
+      this.lastRemoteError = err instanceof Error ? err.message : 'Unable to save brand asset to remote storage.';
+    }
+  }
+
+  private async deleteRemoteBrandAsset(kv: RemoteKvConfig, assetId: string): Promise<void> {
+    try {
+      await fetch(kv.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['DEL', `${REDIS_BRAND_ASSET_PREFIX}${assetId}`]),
+      });
+    } catch {
+      // Non-fatal cleanup error
+    }
+  }
+
+  async readBrandAssetBuffer(asset: BrandAssetRecord): Promise<Buffer | null> {
+    const filePath = this.resolveBrandAssetFilePath(asset);
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        return fs.readFileSync(filePath);
+      } catch {
+        // Fall through to remote KV lookup
+      }
+    }
+
+    const kv = getRemoteKvConfig();
+    if (!kv) return null;
+
+    try {
+      const res = await fetch(
+        `${kv.url}/get/${encodeURIComponent(`${REDIS_BRAND_ASSET_PREFIX}${asset.id}`)}`,
+        {
+          headers: { Authorization: `Bearer ${kv.token}` },
+          cache: 'no-store',
+        },
+      );
+      if (!res.ok) return null;
+      const body = (await res.json()) as { result?: string | null };
+      if (typeof body.result !== 'string' || body.result.length === 0) return null;
+      const buffer = Buffer.from(body.result, 'base64');
+      if (buffer.length === 0) return null;
+
+      // Warm local disk cache for subsequent requests on this container
+      if (filePath) {
+        try {
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
+          fs.writeFileSync(filePath, buffer);
+        } catch {
+          // Non-fatal cache write failure
+        }
+      }
+      return buffer;
+    } catch {
+      return null;
+    }
+  }
+
   private persistState() {
     try {
       const tmpPath = `${this.dataFilePath}.tmp`;
@@ -1629,12 +1739,7 @@ export class GalleryServerStore {
       // Non-fatal in read-only filesystems
     }
 
-    const kv = getRemoteKvConfig();
-    if (kv) {
-      const prev = this.pendingRemoteWrite || Promise.resolve();
-      const next = prev.catch(() => undefined).then(() => this.writeRemoteState(kv));
-      this.pendingRemoteWrite = next;
-    }
+    this.queueRemoteOperation((kv) => this.writeRemoteState(kv));
   }
 
   async flushPersistence(): Promise<void> {
@@ -2740,6 +2845,41 @@ export class GalleryServerStore {
         !normalized || isLegacyPublicGalleryHost(normalized) ? '' : normalized;
     }
 
+    // Reject raw base64/data: URLs on legacy logoUrl field too
+    if (typeof sanitized.logoUrl === 'string' && /^(data:|javascript:|vbscript:|blob:)/i.test(sanitized.logoUrl)) {
+      sanitized.logoUrl = '';
+    }
+
+    if (patch.brandKit && typeof patch.brandKit === 'object') {
+      const normalizedKit = normalizeAccountBrandKit(patch.brandKit, {
+        ...current,
+        ...sanitized,
+      });
+      // Enforce strict owner isolation on any referenced /api/brand-assets/:id
+      if (normalizedKit.lightLogo?.assetId && !this.isBrandAssetOwnedByUser(uid, normalizedKit.lightLogo.assetId)) {
+        normalizedKit.lightLogo = null;
+      }
+      if (normalizedKit.darkLogo?.assetId && !this.isBrandAssetOwnedByUser(uid, normalizedKit.darkLogo.assetId)) {
+        normalizedKit.darkLogo = null;
+      }
+      normalizedKit.updatedAt = nowIso;
+      sanitized.brandKit = normalizedKit;
+      // Keep top-level workspace studio profile fields cleanly in sync when Brand Kit provides them
+      if (normalizedKit.businessName && !sanitized.businessName) {
+        sanitized.businessName = normalizedKit.businessName;
+      }
+      if (normalizedKit.websiteUrl && sanitized.websiteUrl === undefined) {
+        sanitized.websiteUrl = normalizedKit.websiteUrl;
+      }
+      if (normalizedKit.lightLogo?.url) {
+        sanitized.logoUrl = normalizedKit.lightLogo.url;
+      } else if (normalizedKit.darkLogo?.url) {
+        sanitized.logoUrl = normalizedKit.darkLogo.url;
+      } else if (patch.brandKit.lightLogo === null && patch.brandKit.darkLogo === null) {
+        sanitized.logoUrl = '';
+      }
+    }
+
     const updated: AppSettings = {
       ...current,
       ...sanitized,
@@ -2749,6 +2889,253 @@ export class GalleryServerStore {
     this.state.workspaceSettingsByUser[uid] = updated;
     this.persistState();
     return { ...updated };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Authorized Brand Logo Asset Storage (Owner-Isolated, Reference-Safe)
+  // ---------------------------------------------------------------------------
+
+  private getBrandAssetsRootDir(): string {
+    return path.resolve(path.dirname(this.dataFilePath), 'brand-assets');
+  }
+
+  private getOwnerBrandAssetDirSegment(ownerId: string): string {
+    return crypto.createHash('sha256').update(ownerId).digest('hex').slice(0, 24);
+  }
+
+  resolveBrandAssetFilePath(asset: BrandAssetRecord): string | null {
+    const rootDir = this.getBrandAssetsRootDir();
+    const ownerDir = this.getOwnerBrandAssetDirSegment(asset.ownerId);
+    const safeFilename = path.basename(asset.storageFilename);
+    if (!/^[a-zA-Z0-9_-]+\.(png|webp|jpg)$/.test(safeFilename)) return null;
+    const resolved = path.resolve(rootDir, ownerDir, safeFilename);
+    if (!resolved.startsWith(rootDir + path.sep)) return null;
+    return resolved;
+  }
+
+  validateLogoImageBuffer(
+    buffer: Buffer,
+    mimeType: string,
+  ): { ok: true; mimeType: 'image/png' | 'image/webp' | 'image/jpeg'; ext: 'png' | 'webp' | 'jpg'; width?: number; height?: number } | { ok: false; status: number; error: string } {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      return { ok: false, status: 400, error: 'Logo file is empty.' };
+    }
+    if (buffer.length > MAX_BRAND_LOGO_BYTES) {
+      return { ok: false, status: 413, error: 'Logo file exceeds the 2 MB maximum size.' };
+    }
+
+    const normalizedMime = mimeType.toLowerCase().split(';')[0].trim();
+    if (!ALLOWED_BRAND_LOGO_MIME_TYPES.includes(normalizedMime as 'image/png' | 'image/webp' | 'image/jpeg')) {
+      return { ok: false, status: 400, error: 'Unsupported logo format. Please upload PNG, WebP, or JPEG.' };
+    }
+
+    // Verify true binary magic bytes (reject spoofed SVG/HTML/script files)
+    if (normalizedMime === 'image/png') {
+      const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (buffer.length < 24 || !buffer.subarray(0, 8).equals(pngSig)) {
+        return { ok: false, status: 400, error: 'Invalid PNG logo file.' };
+      }
+      const width = buffer.readUInt32BE(16);
+      const height = buffer.readUInt32BE(20);
+      return {
+        ok: true,
+        mimeType: 'image/png',
+        ext: 'png',
+        width: width > 0 && width <= 12000 ? width : undefined,
+        height: height > 0 && height <= 12000 ? height : undefined,
+      };
+    }
+
+    if (normalizedMime === 'image/webp') {
+      if (
+        buffer.length < 16 ||
+        buffer.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+        buffer.subarray(8, 12).toString('ascii') !== 'WEBP'
+      ) {
+        return { ok: false, status: 400, error: 'Invalid WebP logo file.' };
+      }
+      return { ok: true, mimeType: 'image/webp', ext: 'webp' };
+    }
+
+    // image/jpeg
+    if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) {
+      return { ok: false, status: 400, error: 'Invalid JPEG logo file.' };
+    }
+    return { ok: true, mimeType: 'image/jpeg', ext: 'jpg' };
+  }
+
+  createBrandAsset(
+    ownerId: string,
+    input: {
+      buffer: Buffer;
+      mimeType: string;
+      filename?: string;
+      variantHint?: 'light' | 'dark';
+    },
+    nowIso: string = new Date().toISOString(),
+  ): { ok: true; asset: BrandAssetRecord & { url: string } } | { ok: false; status: number; error: string } {
+    const check = this.validateLogoImageBuffer(input.buffer, input.mimeType);
+    if (!check.ok) return check;
+
+    const id = `ba_${crypto.randomBytes(10).toString('hex')}`;
+    const storageFilename = `${id}.${check.ext}`;
+    const rawName = (input.filename || `logo.${check.ext}`).replace(/[\r\n\\/:*?"<>|]+/g, '_').trim();
+    const safeDisplayName = rawName.slice(0, 120) || `logo.${check.ext}`;
+
+    const record: BrandAssetRecord = {
+      id,
+      ownerId,
+      filename: safeDisplayName,
+      mimeType: check.mimeType,
+      sizeBytes: input.buffer.length,
+      width: check.width,
+      height: check.height,
+      variantHint: input.variantHint === 'dark' ? 'dark' : input.variantHint === 'light' ? 'light' : undefined,
+      storageFilename,
+      createdAt: nowIso,
+    };
+
+    const filePath = this.resolveBrandAssetFilePath(record);
+    if (!filePath) {
+      return { ok: false, status: 500, error: 'Unable to store brand logo safely.' };
+    }
+
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, input.buffer);
+    } catch {
+      return { ok: false, status: 500, error: 'Failed to persist brand logo to storage.' };
+    }
+
+    this.state.brandAssets.unshift(record);
+    this.queueRemoteOperation((kv) => this.writeRemoteBrandAsset(kv, record.id, input.buffer));
+    this.persistState();
+
+    return {
+      ok: true,
+      asset: {
+        ...record,
+        url: `/api/brand-assets/${record.id}`,
+      },
+    };
+  }
+
+  listBrandAssetsForUser(ownerId: string): Array<BrandAssetRecord & { url: string }> {
+    return this.state.brandAssets
+      .filter((a) => a.ownerId === ownerId)
+      .map((a) => ({ ...a, url: `/api/brand-assets/${a.id}` }));
+  }
+
+  getBrandAssetById(assetId: string): BrandAssetRecord | undefined {
+    if (!/^[a-zA-Z0-9_-]{6,120}$/.test(assetId)) return undefined;
+    return this.state.brandAssets.find((a) => a.id === assetId);
+  }
+
+  isBrandAssetOwnedByUser(ownerId: string, assetId: string): boolean {
+    const asset = this.getBrandAssetById(assetId);
+    return Boolean(asset && asset.ownerId === ownerId);
+  }
+
+  countBrandAssetReferences(ownerId: string, assetId: string): number {
+    let count = 0;
+    const settings = this.state.workspaceSettingsByUser[ownerId];
+    if (settings?.brandKit) {
+      const kitIds = extractBrandAssetIdsFromBranding(settings.brandKit);
+      if (kitIds.includes(assetId)) count += 1;
+    }
+    if (settings?.logoUrl && settings.logoUrl.endsWith(`/api/brand-assets/${assetId}`)) {
+      count += 1;
+    }
+    for (const gal of this.state.galleries) {
+      if (gal.ownerId !== ownerId) continue;
+      const draftIds = extractBrandAssetIdsFromBranding(gal.draftConfig?.branding);
+      if (draftIds.includes(assetId) || gal.draftConfig?.logoUrl?.endsWith(`/api/brand-assets/${assetId}`)) {
+        count += 1;
+      }
+      const pubIds = extractBrandAssetIdsFromBranding(gal.publishedConfig?.branding);
+      if (pubIds.includes(assetId) || gal.publishedConfig?.logoUrl?.endsWith(`/api/brand-assets/${assetId}`)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  deleteBrandAssetIfUnused(
+    ownerId: string,
+    assetId: string,
+  ): { ok: true; deletedFile: boolean; inUseCount: number } | { ok: false; status: number; error: string } {
+    const asset = this.getBrandAssetById(assetId);
+    if (!asset) {
+      return { ok: false, status: 404, error: 'Brand logo asset not found.' };
+    }
+    if (asset.ownerId !== ownerId) {
+      return { ok: false, status: 403, error: 'You do not have permission to delete this brand logo.' };
+    }
+
+    const inUseCount = this.countBrandAssetReferences(ownerId, assetId);
+    if (inUseCount > 0) {
+      // Preserve shared logo file while still referenced by another gallery or Account Brand Kit
+      return { ok: true, deletedFile: false, inUseCount };
+    }
+
+    const filePath = this.resolveBrandAssetFilePath(asset);
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+        // Ignore filesystem unlink errors if already gone
+      }
+    }
+    this.state.brandAssets = this.state.brandAssets.filter((a) => a.id !== assetId);
+    this.queueRemoteOperation((kv) => this.deleteRemoteBrandAsset(kv, assetId));
+    this.persistState();
+    return { ok: true, deletedFile: true, inUseCount: 0 };
+  }
+
+  private sanitizeDesignConfigForOwner(
+    ownerId: string,
+    config: GalleryDesignConfig,
+  ): { ok: true; config: GalleryDesignConfig } | { ok: false; status: number; error: string } {
+    const next: GalleryDesignConfig = { ...config };
+
+    // Reject raw base64/data: URLs in legacy logoUrl field
+    if (typeof next.logoUrl === 'string' && /^(data:|javascript:|vbscript:|blob:)/i.test(next.logoUrl.trim())) {
+      next.logoUrl = '';
+    }
+    if (typeof next.websiteUrl === 'string' && next.websiteUrl.trim()) {
+      const urlCheck = validateSafeBrandWebsiteUrl(next.websiteUrl);
+      next.websiteUrl = urlCheck.valid ? urlCheck.normalized : '';
+    }
+
+    if (next.branding !== undefined) {
+      // Check raw asset ownership before normalization so cross-tenant attachment fails explicitly with 403
+      const rawIds = extractBrandAssetIdsFromBranding(next.branding);
+      for (const assetId of rawIds) {
+        const asset = this.getBrandAssetById(assetId);
+        if (asset && asset.ownerId !== ownerId) {
+          return {
+            ok: false,
+            status: 403,
+            error: 'You cannot attach a brand logo owned by another account.',
+          };
+        }
+      }
+      const normalizedBranding = normalizeBrandingConfig(next);
+      // Drop any unknown/foreign assetId references safely
+      if (normalizedBranding.lightLogo?.assetId && !this.isBrandAssetOwnedByUser(ownerId, normalizedBranding.lightLogo.assetId)) {
+        normalizedBranding.lightLogo = null;
+      }
+      if (normalizedBranding.darkLogo?.assetId && !this.isBrandAssetOwnedByUser(ownerId, normalizedBranding.darkLogo.assetId)) {
+        normalizedBranding.darkLogo = null;
+      }
+      next.branding = normalizedBranding;
+    }
+
+    if (next.footer !== undefined) {
+      next.footer = sanitizeFooterConfigForPersistence(next);
+    }
+
+    return { ok: true, config: next };
   }
 
   private appendOwnerMediaToken(url: string, ownerMediaToken?: string): string {
@@ -2836,6 +3223,7 @@ export class GalleryServerStore {
       driveAuthorizations: this.state.driveAuthorizations
         .filter((a) => a.ownerId === freshUser.uid)
         .map((a) => ({ ...a })),
+      brandAssets: this.listBrandAssetsForUser(freshUser.uid),
       persistence: this.getPersistenceStatus(),
     };
   }
@@ -3072,10 +3460,41 @@ export class GalleryServerStore {
 
     const ownerSettings = this.getWorkspaceSettings(owner.uid);
     const defaultDesign = createDefaultDesignConfig(ownerSettings, input.media[0]?.id || '');
-    const draftConfig: GalleryDesignConfig = {
+    let mergedDraftConfig: GalleryDesignConfig = {
       ...defaultDesign,
       ...(input.gallery.draftConfig || {}),
     };
+
+    // Copy-on-create: if user enabled Account Brand Kit auto-apply for new galleries
+    // and no explicit gallery branding was supplied, apply a copy of the Brand Kit.
+    if (
+      !input.gallery.draftConfig?.branding &&
+      ownerSettings.brandKit?.applyToNewGalleries &&
+      isAccountBrandKitConfigured(ownerSettings.brandKit)
+    ) {
+      mergedDraftConfig = {
+        ...mergedDraftConfig,
+        ...buildGalleryBrandingPatchFromBrandKit(ownerSettings.brandKit, mergedDraftConfig, nowIso),
+      };
+    }
+
+    // Copy-on-create: if user configured reusable footer defaults in Brand Kit and enabled auto-apply
+    if (
+      !input.gallery.draftConfig?.footer &&
+      ownerSettings.brandKit?.applyToNewGalleries &&
+      isAccountFooterDefaultsConfigured(ownerSettings.brandKit.footerDefaults)
+    ) {
+      mergedDraftConfig = {
+        ...mergedDraftConfig,
+        ...buildGalleryFooterPatchFromBrandKit(ownerSettings.brandKit, mergedDraftConfig),
+      };
+    }
+
+    const sanitizedDraft = this.sanitizeDesignConfigForOwner(owner.uid, mergedDraftConfig);
+    if (!sanitizedDraft.ok) {
+      return { ok: false, status: sanitizedDraft.status, error: sanitizedDraft.error };
+    }
+    const draftConfig = sanitizedDraft.config;
 
     const newGallery: InternalGallery = {
       ...input.gallery,
@@ -3260,7 +3679,12 @@ export class GalleryServerStore {
     }
 
     if (patch.draftConfig) {
-      gallery.draftConfig = { ...gallery.draftConfig, ...patch.draftConfig };
+      const mergedDraft: GalleryDesignConfig = { ...gallery.draftConfig, ...patch.draftConfig };
+      const sanitizedDraft = this.sanitizeDesignConfigForOwner(ownerUid, mergedDraft);
+      if (!sanitizedDraft.ok) {
+        return { ok: false, status: sanitizedDraft.status, error: sanitizedDraft.error };
+      }
+      gallery.draftConfig = sanitizedDraft.config;
       if (gallery.status === 'published') {
         gallery.hasUnpublishedChanges = true;
       }

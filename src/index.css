@@ -515,12 +515,16 @@
 .pc-tile-img {
   transform: scale(1);
   transform-origin: center center;
-  transition: transform 450ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
-  will-change: transform;
+  transition: transform 450ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, filter 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .pc-tile:hover .pc-tile-img {
+    will-change: transform;
+  }
+
+  /* Legacy hover zoom (preserved for galleries without Phase 3A motion config) */
+  .pc-gallery-root:not([data-motion-mode="studio"]) .pc-tile:hover .pc-tile-img {
     transform: scale(1.055);
   }
 
@@ -531,7 +535,7 @@
 }
 
 /* Keyboard focus equivalent without triggering sticky hover zoom on touch taps */
-.pc-tile:has(:focus-visible) .pc-tile-img {
+.pc-gallery-root:not([data-motion-mode="studio"]) .pc-tile:has(:focus-visible) .pc-tile-img {
   transform: scale(1.055);
 }
 
@@ -544,6 +548,439 @@
   .pc-tile-actions {
     opacity: 1;
   }
+
+  /* Touch-comfortable slider thumbs on phones and tablets */
+  input[type="range"]::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+  }
+
+  input[type="range"]::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+  }
+}
+
+/* ==========================================================================
+   Phase 3A — Motion & Effects Studio (Scoped strictly inside .pc-gallery-root)
+   Compositor-only transforms, opacity, clip-path & filter; zero layout shift.
+   ========================================================================== */
+
+/* 1. Cover Motion Layer Keyframes */
+@keyframes pcCmSoftFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pcCmZoom {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(var(--pc-cm-scale, 1.05));
+  }
+}
+
+@keyframes pcCmPullback {
+  from {
+    transform: scale(var(--pc-cm-scale, 1.05));
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes pcCmCurtainLeft {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes pcCmCurtainRight {
+  from {
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes pcCmCurtainTop {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes pcCmCurtainBottom {
+  from {
+    clip-path: inset(100% 0 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes pcCmKenBurns {
+  from {
+    transform: scale(var(--pc-cm-kb-start, 1.05))
+      translate3d(calc(var(--pc-cm-kb-pan, 1.8%) * -1), calc(var(--pc-cm-kb-pan, 1.8%) * -0.45), 0);
+  }
+  to {
+    transform: scale(var(--pc-cm-kb-end, 1.1))
+      translate3d(var(--pc-cm-kb-pan, 1.8%), calc(var(--pc-cm-kb-pan, 1.8%) * 0.45), 0);
+  }
+}
+
+.pc-cm-soft-fade {
+  animation-name: pcCmSoftFade;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-cm-cinematic-zoom {
+  animation-name: pcCmZoom;
+  animation-timing-function: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  animation-fill-mode: both;
+  will-change: transform;
+}
+
+.pc-cm-cinematic-pullback {
+  animation-name: pcCmPullback;
+  animation-timing-function: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  animation-fill-mode: both;
+  will-change: transform;
+}
+
+.pc-cm-curtain-left {
+  animation-name: pcCmCurtainLeft;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-cm-curtain-right {
+  animation-name: pcCmCurtainRight;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-cm-curtain-top {
+  animation-name: pcCmCurtainTop;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-cm-curtain-bottom {
+  animation-name: pcCmCurtainBottom;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-cm-ken-burns {
+  animation-name: pcCmKenBurns;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: both;
+  will-change: transform;
+}
+
+.pc-cm-parallax {
+  transform: translate3d(0, var(--pc-cm-parallax-y, 0px), 0) scale(var(--pc-cm-parallax-scale, 1.09));
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.pc-gallery-root [data-motion-paused="true"] {
+  animation-play-state: paused !important;
+}
+
+/* 2. Cover Text Motion Keyframes */
+@keyframes pcTmSoftFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pcTmFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--pc-tm-dist, 16px), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pcTmMaskReveal {
+  from {
+    opacity: 0.01;
+    clip-path: inset(0 0 100% 0);
+    transform: translate3d(0, var(--pc-tm-dist, 16px), 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pcTmTokenReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--pc-tm-dist, 12px), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pcTmBlurToFocus {
+  from {
+    opacity: 0;
+    filter: blur(7px);
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pc-tm-soft-fade {
+  animation-name: pcTmSoftFade;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-tm-fade-up {
+  animation-name: pcTmFadeUp;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-tm-mask-reveal {
+  animation-name: pcTmMaskReveal;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-tm-token {
+  display: inline-block;
+  animation-name: pcTmTokenReveal;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-tm-blur-to-focus {
+  animation-name: pcTmBlurToFocus;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+/* 3. Gallery Scroll Reveal Keyframes */
+@keyframes pcGrStaggeredFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pcGrSoftRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--pc-gr-dist, 16px), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pcGrScaleReveal {
+  from {
+    opacity: 0;
+    transform: scale(var(--pc-gr-scale, 0.96));
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pcGrCurtainReveal {
+  from {
+    opacity: 0.25;
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes pcGrAltLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(calc(var(--pc-gr-dist, 14px) * -0.85), 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pcGrAltRight {
+  from {
+    opacity: 0;
+    transform: translate3d(calc(var(--pc-gr-dist, 14px) * 0.85), 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pc-gr-staggered-fade {
+  animation-name: pcGrStaggeredFade;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-gr-soft-rise {
+  animation-name: pcGrSoftRise;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-gr-scale-reveal {
+  animation-name: pcGrScaleReveal;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-gr-curtain-reveal {
+  animation-name: pcGrCurtainReveal;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-gr-alternating-left {
+  animation-name: pcGrAltLeft;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pc-gr-alternating-right {
+  animation-name: pcGrAltRight;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+/* 4. Studio Desktop Hover Effects (Pointer-capable devices only; touch stays clean) */
+.pc-gallery-root[data-motion-mode="studio"] .pc-tile {
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pc-tile-dark-veil {
+  opacity: 0;
+  pointer-events: none;
+  background: rgba(8, 8, 12, 0.24);
+  transition: opacity 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* Gentle Zoom (1.02 - 1.05x) */
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="gentle-zoom"] .pc-tile:hover .pc-tile-img,
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="gentle-zoom"] .pc-tile:has(:focus-visible) .pc-tile-img {
+    transform: scale(var(--pc-hover-zoom, 1.035));
+  }
+
+  /* Soft Shadow */
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="soft-shadow"] .pc-tile:hover,
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="soft-shadow"] .pc-tile:has(:focus-visible) {
+    box-shadow: 0 14px 32px -10px rgba(17, 17, 20, 0.24), 0 4px 12px -4px rgba(17, 17, 20, 0.12);
+  }
+  .pc-gallery-root.pc-surface-dark[data-motion-mode="studio"][data-hover-effect="soft-shadow"] .pc-tile:hover,
+  .pc-gallery-root.pc-surface-dark[data-motion-mode="studio"][data-hover-effect="soft-shadow"] .pc-tile:has(:focus-visible) {
+    box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  }
+
+  /* Floating Lift (2px - 6px) */
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="floating-lift"] .pc-tile:hover,
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="floating-lift"] .pc-tile:has(:focus-visible) {
+    transform: translate3d(0, calc(-1 * var(--pc-hover-lift, 4px)), 0);
+    box-shadow: 0 14px 28px -10px rgba(17, 17, 20, 0.2);
+  }
+  .pc-gallery-root.pc-surface-dark[data-motion-mode="studio"][data-hover-effect="floating-lift"] .pc-tile:hover,
+  .pc-gallery-root.pc-surface-dark[data-motion-mode="studio"][data-hover-effect="floating-lift"] .pc-tile:has(:focus-visible) {
+    box-shadow: 0 16px 32px -10px rgba(0, 0, 0, 0.58);
+  }
+
+  /* Focus Mode — subtly dims sibling tiles without obscuring them */
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="focus-mode"] .pc-gallery-grid-hover-scope:has(.pc-tile:hover) .pc-tile:not(:hover) {
+    opacity: var(--pc-hover-focus-dim, 0.72);
+  }
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="focus-mode"] .pc-tile:hover {
+    opacity: 1;
+  }
+
+  /* Grayscale to Color — visual display filter only, never alters Drive/download files */
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="grayscale-to-color"] .pc-tile-img {
+    filter: grayscale(100%);
+  }
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="grayscale-to-color"] .pc-tile:hover .pc-tile-img,
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="grayscale-to-color"] .pc-tile:has(:focus-visible) .pc-tile-img {
+    filter: grayscale(0%);
+  }
+
+  /* Subtle Dark Overlay */
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="subtle-dark-overlay"] .pc-tile:hover .pc-tile-dark-veil,
+  .pc-gallery-root[data-motion-mode="studio"][data-hover-effect="subtle-dark-overlay"] .pc-tile:has(:focus-visible) .pc-tile-dark-veil {
+    opacity: 1;
+  }
+}
+
+/* ==========================================================================
+   Phase 3B — Premium Slideshow Cinematic Subtle Zoom (Compositor-only)
+   ========================================================================== */
+@keyframes pcSlCinematicZoom {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.045);
+  }
+}
+
+.pc-sl-cinematic-zoom {
+  animation-name: pcSlCinematicZoom;
+  animation-duration: var(--pc-sl-zoom-dur, 6000ms);
+  animation-timing-function: ease-out;
+  animation-fill-mode: forwards;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.pc-sl-cinematic-zoom[data-motion-paused="true"] {
+  animation-play-state: paused !important;
 }
 
 /* Custom slim thumbnail size range slider */
@@ -638,13 +1075,37 @@
   .pc-menu-pop,
   .pc-auth-form-in,
   .pc-auth-panel-in,
-  .pc-auth-photo-in {
+  .pc-auth-photo-in,
+  .pc-cm-soft-fade,
+  .pc-cm-cinematic-zoom,
+  .pc-cm-cinematic-pullback,
+  .pc-cm-curtain-left,
+  .pc-cm-curtain-right,
+  .pc-cm-curtain-top,
+  .pc-cm-curtain-bottom,
+  .pc-cm-ken-burns,
+  .pc-cm-parallax,
+  .pc-tm-soft-fade,
+  .pc-tm-fade-up,
+  .pc-tm-mask-reveal,
+  .pc-tm-token,
+  .pc-tm-blur-to-focus,
+  .pc-gr-staggered-fade,
+  .pc-gr-soft-rise,
+  .pc-gr-scale-reveal,
+  .pc-gr-curtain-reveal,
+  .pc-gr-alternating-left,
+  .pc-gr-alternating-right,
+  .pc-sl-cinematic-zoom {
     opacity: 1 !important;
     transform: none !important;
     clip-path: none !important;
+    filter: none !important;
     animation: none !important;
   }
 
+  .pc-tile,
+  .pc-tile:hover,
   .pc-tile-img,
   .pc-tile:hover .pc-tile-img,
   .pc-tile:focus-within .pc-tile-img,

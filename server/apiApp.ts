@@ -1391,6 +1391,104 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   app.patch('/api/admin/settings', handleUpdateWorkspaceSettings);
 
   // ---------------------------------------------------------------------------
+  // Authorized Brand Logo Asset Upload, Listing, Reference-Safe Delete & Delivery
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/workspace/brand-assets', async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, assets: store.listBrandAssetsForUser(user.uid) });
+  });
+
+  app.post(
+    '/api/workspace/brand-assets',
+    express.raw({
+      type: ['image/png', 'image/webp', 'image/jpeg', 'application/octet-stream'],
+      limit: '2mb',
+    }),
+    async (req, res) => {
+      const user = await requireActiveUser(req, res);
+      if (!user) return;
+
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const declaredMime = String(
+        req.headers['x-brand-mime-type'] || req.headers['content-type'] || '',
+      )
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      const rawFilename = String(req.headers['x-brand-filename'] || '').trim();
+      let decodedFilename = rawFilename;
+      try {
+        if (rawFilename) decodedFilename = decodeURIComponent(rawFilename);
+      } catch {
+        decodedFilename = rawFilename;
+      }
+      const rawVariant = String(req.headers['x-brand-variant'] || '').trim().toLowerCase();
+      const variantHint =
+        rawVariant === 'dark' ? 'dark' : rawVariant === 'light' ? 'light' : undefined;
+
+      const created = store.createBrandAsset(
+        user.uid,
+        {
+          buffer,
+          mimeType: declaredMime,
+          filename: decodedFilename || undefined,
+          variantHint,
+        },
+        getNowIso(),
+      );
+
+      if (!created.ok) {
+        res.status(created.status).json({ error: created.error });
+        return;
+      }
+
+      await store.flushPersistence();
+      res.status(201).json({ ok: true, asset: created.asset });
+    },
+  );
+
+  app.delete('/api/workspace/brand-assets/:assetId', async (req, res) => {
+    const user = await requireActiveUser(req, res);
+    if (!user) return;
+
+    const assetId = String(req.params.assetId || '').trim();
+    const result = store.deleteBrandAssetIfUnused(user.uid, assetId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    await store.flushPersistence();
+    res.json(result);
+  });
+
+  app.get('/api/brand-assets/:assetId', async (req, res) => {
+    const assetId = String(req.params.assetId || '').trim();
+    const asset = store.getBrandAssetById(assetId);
+    if (!asset) {
+      res.status(404).json({ error: 'Logo asset not found.' });
+      return;
+    }
+
+    const buffer = await store.readBrandAssetBuffer(asset);
+    if (!buffer) {
+      res.status(404).json({ error: 'Logo file not found.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', asset.mimeType);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.status(200).send(buffer);
+  });
+
+  // ---------------------------------------------------------------------------
   // Prepaid Billing, PayMongo Hosted Checkout & Signed Webhook Confirmation
   // ---------------------------------------------------------------------------
 
@@ -2000,6 +2098,21 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     await store.flushPersistence();
     res.json({ ok: true, feedback: result.feedback });
   });
+
+  app.use(
+    (
+      err: { status?: number; type?: string; message?: string },
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+        res.status(413).json({ error: 'Uploaded file exceeds the maximum allowed size (2 MB).' });
+        return;
+      }
+      next(err);
+    },
+  );
 
   return app;
 }

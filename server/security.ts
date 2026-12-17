@@ -17,7 +17,10 @@ function resolveSessionSecret(): string {
   return crypto.randomBytes(32).toString('hex');
 }
 
-const SESSION_SIGNING_SECRET = resolveSessionSecret();
+let sessionKey: string | undefined;
+function sessionSigningSecret() {
+  return sessionKey ??= resolveSessionSecret();
+}
 
 const SCRYPT_KEYLEN = 64;
 
@@ -59,7 +62,7 @@ export function issueGallerySessionToken(slug: string, ttlMinutes: number = 120)
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const signature = crypto
-    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .createHmac('sha256', sessionSigningSecret())
     .update(encoded)
     .digest('base64url');
   return {
@@ -78,7 +81,7 @@ export function verifyGallerySessionToken(token: string | undefined | null, expe
   if (!encoded || !providedSig) return false;
 
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .createHmac('sha256', sessionSigningSecret())
     .update(encoded)
     .digest('base64url');
 
@@ -247,7 +250,7 @@ export function issueMediaAccessToken(
     exp: Date.now() + ttlMinutes * 60 * 1000,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(encoded).digest('base64url');
+  const sig = crypto.createHmac('sha256', sessionSigningSecret()).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
 
@@ -264,7 +267,7 @@ export function verifyMediaAccessToken(
   if (!encoded || !providedSig) return null;
 
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .createHmac('sha256', sessionSigningSecret())
     .update(encoded)
     .digest('base64url');
 
@@ -299,7 +302,7 @@ export function issueAdminMediaToken(uid: string, ttlMinutes: number = 60): stri
     exp: Date.now() + ttlMinutes * 60 * 1000,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(encoded).digest('base64url');
+  const sig = crypto.createHmac('sha256', sessionSigningSecret()).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
 
@@ -313,7 +316,7 @@ export function verifyAdminMediaToken(token: string | null | undefined): { uid: 
   if (!encoded || !providedSig) return null;
 
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .createHmac('sha256', sessionSigningSecret())
     .update(encoded)
     .digest('base64url');
 

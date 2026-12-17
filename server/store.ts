@@ -1201,7 +1201,14 @@ interface RemoteKvConfig {
   provider: string;
 }
 
+export const readOnlyPreview = process.env.PICLAYA_READ_ONLY === 'true';
+
 function getRemoteKvConfig(): RemoteKvConfig | null {
+  if (readOnlyPreview) {
+    const url = (process.env.KV_REST_API_URL || '').trim().replace(/\/+$/, '');
+    const token = (process.env.KV_REST_API_READ_ONLY_TOKEN || '').trim();
+    return url && token ? { url, token, provider: 'Upstash Redis (read-only)' } : null;
+  }
   const upstashUrl = (process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (upstashUrl && upstashToken) {
@@ -1533,6 +1540,7 @@ export class GalleryServerStore {
 
   private loadLocalFileOrInitial(): ServerStoreState {
     const fallback = this.createSeedState();
+    if (readOnlyPreview) return fallback;
     try {
       if (fs.existsSync(this.dataFilePath)) {
         const raw = fs.readFileSync(this.dataFilePath, 'utf8');
@@ -1605,9 +1613,12 @@ export class GalleryServerStore {
         if (typeof body.result === 'string' && body.result.length > 2) {
           const parsed = JSON.parse(body.result) as Partial<ServerStoreState>;
           const hydrated = hydrateLoadedState(parsed, this.createSeedState());
+          if (!hydrated && readOnlyPreview) throw new Error('Invalid Redis state');
           if (hydrated) {
             this.state = hydrated;
           }
+        } else if (readOnlyPreview) {
+          throw new Error('Missing Redis state');
         } else if (this.remoteHydratedAt === 0) {
           await this.writeRemoteState(kv);
         }
@@ -1648,6 +1659,7 @@ export class GalleryServerStore {
   }
 
   private queueRemoteOperation(fn: (kv: RemoteKvConfig) => Promise<void>) {
+    if (readOnlyPreview) return;
     const kv = getRemoteKvConfig();
     if (!kv) return;
     const prev = this.pendingRemoteWrite || Promise.resolve();
@@ -1731,6 +1743,7 @@ export class GalleryServerStore {
   }
 
   private persistState() {
+    if (readOnlyPreview) return;
     try {
       const tmpPath = `${this.dataFilePath}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(this.state), 'utf8');

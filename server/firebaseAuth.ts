@@ -245,7 +245,10 @@ export async function deleteFirebaseAuthUser(uid: string): Promise<FirebaseAuthD
   }
 
   try {
-    const { google } = await import('googleapis');
+    // The read-only Worker omits the large Admin SDK and cannot delete accounts.
+    const { google } = process.env.PICLAYA_READ_ONLY === 'true'
+      ? { google: null } : await import('googleapis');
+    if (!google) return { configured: false, attempted: false, deleted: false };
     const auth = new google.auth.JWT({
       email: creds.clientEmail,
       key: creds.privateKey,

@@ -1,12 +1,9 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import * as archiverNs from 'archiver';
-import { galleryStore, GalleryServerStore } from './store.js';
+import { ZipArchive } from 'archiver';
+import { galleryStore, GalleryServerStore, readOnlyPreview } from './store.js';
 
-const createZipArchive = (
-  (archiverNs as unknown as { default?: typeof archiverNs }).default ?? archiverNs
-) as unknown as (format: 'zip', options?: { zlib?: { level?: number } }) => archiverNs.Archiver;
 import {
   driveProvider,
   GoogleDriveServiceAccountProvider,
@@ -178,6 +175,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     galleryId: string,
     opts: { force?: boolean } = {},
   ): Promise<{ addedCount: number; removedCount: number; totalVisible: number; changed: boolean; syncedAt: string } | null> {
+    if (readOnlyPreview) return null;
     const gallery = store.findGalleryById(galleryId);
     if (!gallery) return null;
     if (!gallery.driveFolderId || gallery.isSampleDemo) return null;
@@ -234,6 +232,21 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   }
 
   const app = express();
+  if (readOnlyPreview) {
+    app.use((req, res, next) => {
+      res.setHeader('X-Piclaya-Mode', 'read-only');
+      const allowedPost = req.method === 'POST' && (
+        req.path === '/api/auth/session' ||
+        /^\/api\/public\/galleries\/[^/]+\/(unlock|download-zip)$/.test(req.path)
+      );
+      if (!['GET', 'HEAD'].includes(req.method) && !allowedPost) {
+        res.status(403).json({ error: 'Cloudflare preview is read-only. Changes are disabled.' });
+        return;
+      }
+      next();
+    });
+  }
+
   // Capture exact raw request body before JSON parsing so PayMongo webhook HMAC signatures verify cleanly
   app.use(
     express.json({
@@ -245,12 +258,23 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   );
 
   // Ensure remote persistence (Upstash Redis / Vercel KV) is hydrated before serving requests
-  app.use('/api', async (req, _res, next) => {
+  app.use('/api', async (req, res, next) => {
     try {
       const isMutation = req.method !== 'GET' && req.method !== 'HEAD';
-      await store.ensureHydrated(isMutation);
+      await store.ensureHydrated(isMutation && !readOnlyPreview);
+      if (readOnlyPreview) {
+        const status = store.getPersistenceStatus();
+        if (status.mode !== 'redis' || status.lastError) {
+          res.status(503).json({ ok: false, error: status.mode !== 'redis'
+            ? 'Preview Redis credentials missing.' : 'Preview Redis read failed.' });
+          return;
+        }
+      }
     } catch {
-      // Non-fatal; local fallback remains available
+      if (readOnlyPreview) {
+        res.status(503).json({ ok: false, error: 'Preview storage unavailable.' });
+        return;
+      }
     }
     next();
   });
@@ -794,7 +818,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     res.setHeader('Content-Disposition', `attachment; filename="${archiveName}"`);
     res.setHeader('Cache-Control', 'no-store');
 
-    const archive = createZipArchive('zip', { zlib: { level: 1 } });
+    const archive = new ZipArchive({ store: true });
     archive.on('error', () => {
       if (!res.headersSent) {
         res.status(500).json({ error: 'Failed to create ZIP archive.' });
